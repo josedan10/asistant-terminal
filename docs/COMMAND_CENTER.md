@@ -1,4 +1,4 @@
-# Command Center ("Jarvis") — Product & Architecture
+# Rook Command Center — Product & Architecture
 
 ## Vision
 
@@ -45,7 +45,7 @@ plan. They build on top of the command center and come later.
 
 **Rule:** Rust owns all state and all bytes. The WebView only gets what it is displaying.
 
-The Rust core runs as a background daemon, **`jarvisd`**. The Tauri app connects to it over local IPC,
+The Rust core runs as a background daemon, **`rookd`**. The Tauri app connects to it over local IPC,
 so agents and the task backlog keep running with the window closed. The daemon also syncs with the
 cloud service so the mobile app works. See `REMOTE_AND_MOBILE.md`.
 

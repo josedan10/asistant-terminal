@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Jarvis",
+  "productName": "Rook",
   "version": "0.0.1",
-  "identifier": "dev.jarvis.desktop",
+  "identifier": "dev.rook.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Jarvis",
+        "title": "Rook",
         "width": 1200,
         "height": 800,
         "minWidth": 720,

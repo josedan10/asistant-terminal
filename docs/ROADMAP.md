@@ -17,7 +17,7 @@ Each phase ends with something usable and the memory benchmark passing.
 - Spikes also cover the context tools (Serena, Context7): maintenance, license, memory use, per-session MCP config
 - Exit: empty app under the idle memory budget; adapter matrix filled in; security CI green
 
-## Phase 1 – Core daemon (`jarvisd`, Rust)
+## Phase 1 – Core daemon (`rookd`, Rust)
 
 - Runs as a background service (launchd/systemd); the desktop UI connects over local IPC
 - Session Manager + state machine; PTY host with ring buffers (portable-pty)
@@ -62,10 +62,10 @@ Each phase ends with something usable and the memory benchmark passing.
 ## Phase 6 – Task backlog & autonomous runner
 
 - Task model + backlog in the cloud; leases with heartbeat
-- Task Runner in `jarvisd`: claim → worktree/branch → dispatch (rule-based) → monitor → push branch / open PR → `review`
+- Task Runner in `rookd`: claim → worktree/branch → dispatch (rule-based) → monitor → push branch / open PR → `review`
 - Autonomy levels (`supervised` / `auto_safe` / `full`), budgets (USD, tokens, time), timeouts, global kill switch
 - Token usage rolled up per task (all sessions + subagents); usage alerts; defer tasks when an agent's plan window is ≥ 90%
-- Context Packs per task (repo map + candidate files + decisions) and the jarvis MCP
+- Context Packs per task (repo map + candidate files + decisions) and the rook MCP
 - OS sandbox + network egress allowlist for unattended tasks; prompt-injection fixture suite in CI
 - Security Watch layer 2 (AI advisory watch) runs as a recurring backlog task
 - Backlog view on desktop
@@ -81,7 +81,7 @@ Each phase ends with something usable and the memory benchmark passing.
 
 ## Phase 8 – External MCP gateway (ChatGPT, Claude & other assistants)
 
-- Local MCP server in `jarvisd` (stdio/localhost): projects, outline, code search/read (opt-in, redacted), tasks, decisions
+- Local MCP server in `rookd` (stdio/localhost): projects, outline, code search/read (opt-in, redacted), tasks, decisions
 - Remote MCP endpoint on the sync service with OAuth 2.1, per-client scopes, revocation, rate limits, audit log
 - `create_task` lands as needing confirmation; no approvals, shell or autonomy changes over MCP
 - Exit: from a Claude or ChatGPT chat, browse a project and queue a task that your computer runs after one-tap confirmation

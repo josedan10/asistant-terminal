@@ -1,6 +1,6 @@
 [package]
-name = "jarvis-relay"
-description = "Jarvis cloud relay: daemon WSS and remote MCP endpoint"
+name = "rook-relay"
+description = "Rook cloud relay: daemon WSS and remote MCP endpoint"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

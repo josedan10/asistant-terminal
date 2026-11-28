@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { App } from "./App.tsx";
 
 describe("App", () => {
-  it("renders the Mission Control placeholder", () => {
+  it("renders the Rook Mission Control placeholder", () => {
     render(<App />);
-    expect(screen.getByRole("heading", { name: "Mission Control" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Rook Mission Control" })).toBeTruthy();
   });
 });

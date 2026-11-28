@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use jarvis_protocol::*;
+use rook_protocol::*;
 
 #[test]
 fn unknown_type_tag_is_an_error_not_a_panic() {

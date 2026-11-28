@@ -1,5 +1,5 @@
 ---
-source: crates/jarvis-protocol/tests/wire.rs
+source: crates/rook-protocol/tests/wire.rs
 expression: events
 ---
 [

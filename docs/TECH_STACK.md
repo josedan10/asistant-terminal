@@ -1,8 +1,10 @@
 # Tech Stack
 
-The decided stack for every part of Jarvis. Versions are the latest stable releases checked on
+The decided stack for every part of Rook. Versions are the latest stable releases checked on
 **2026-11-27** (npm and crates.io); pin exact versions in lockfiles. Items marked 🔬 must be
 confirmed by a Phase 0 spike before we depend on them.
+
+**Every dependency is pinned to an exact version:** npm `x.y.z`, Cargo `=x.y.z`, GitHub Actions by commit SHA, and git dependencies by `rev`. `pnpm add` saves exact versions (`savePrefix: ""`). The `exact-versions` check enforces this in CI. Dependabot proposes the bumps.
 
 Selection rules: **low memory first**, one language per layer, official SDKs over community ones,
 and every dependency must pass `cargo-deny` / OSV.
@@ -12,13 +14,13 @@ and every dependency must pass `cargo-deny` / OSV.
 ```text
 asistant-terminal/
 ├── crates/
-│   ├── jarvisd/          # background daemon: sessions, PTY, store, runner, policy, sync client, MCP
-│   ├── jarvis-protocol/  # shared types (AgentEvent, Task, Command…) → exported to TS via ts-rs
-│   ├── jarvis-adapters/  # one module per agent kind + fixture-based tests
-│   ├── jarvis-context/   # Context Broker: tree-sitter repo map, packs, ignore rules
-│   └── jarvis-relay/     # cloud relay service: daemon WSS, remote MCP endpoint
+│   ├── rookd/          # background daemon: sessions, PTY, store, runner, policy, sync client, MCP
+│   ├── rook-protocol/  # shared types (AgentEvent, Task, Command…) → exported to TS via ts-rs
+│   ├── rook-adapters/  # one module per agent kind + fixture-based tests
+│   ├── rook-context/   # Context Broker: tree-sitter repo map, packs, ignore rules
+│   └── rook-relay/     # cloud relay service: daemon WSS, remote MCP endpoint
 ├── apps/
-│   ├── desktop/          # Tauri 2 shell + React UI (an IPC client of jarvisd)
+│   ├── desktop/          # Tauri 2 shell + React UI (an IPC client of rookd)
 │   └── mobile/           # Expo / React Native app
 ├── packages/
 │   ├── protocol/         # generated TS types + zod schemas for untrusted boundaries
@@ -40,7 +42,7 @@ asistant-terminal/
 | Git hooks          | **lefthook**                             | fmt, lint, gitleaks on commit                           |
 | Commits            | Conventional Commits                     | Changelogs later                                        |
 
-## Daemon & core (Rust): `jarvisd`
+## Daemon & core (Rust): `rookd`
 
 | Concern                 | Crate                                              | Version    | Why                                                                                            |
 | ----------------------- | -------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------- |
@@ -50,7 +52,7 @@ asistant-terminal/
 | Storage                 | `rusqlite` (bundled, WAL) + `rusqlite_migration`   | 0.43 / 2.9 | Lighter than an async ORM; one writer thread                                                   |
 | Serialization           | `serde`, `serde_json`                              | latest     |                                                                                                |
 | Type export to TS       | `ts-rs`                                            | 12.0       | Rust structs are the single source of truth for the protocol                                   |
-| MCP (server and client) | **`rmcp`** (official Rust MCP SDK)                 | 3.12       | Internal jarvis MCP + external gateway (stdio, Streamable HTTP)                                |
+| MCP (server and client) | **`rmcp`** (official Rust MCP SDK)                 | 3.12       | Internal rook MCP + external gateway (stdio, Streamable HTTP)                                  |
 | Process/resource stats  | `sysinfo`                                          | 0.40       | RSS/CPU per process tree                                                                       |
 | Keep awake              | `keepawake`                                        | 0.6        | Cross-platform sleep inhibition while tasks run                                                |
 | Run as a service        | `service-manager`                                  | 0.11       | launchd / systemd / Windows service install                                                    |
@@ -100,13 +102,13 @@ asistant-terminal/
 
 ## Cloud
 
-| Piece                | Choice                                                                             | Why                                                                                                                |
-| -------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Auth, DB, realtime   | **Supabase** (Postgres + Auth with MFA + Realtime + RLS)                           | Mobile uses it directly; RLS enforces per-user isolation                                                           |
-| Relay service        | **`jarvis-relay`**: Rust, `axum` 0.8 + `tokio-tungstenite` + `rmcp`, on **Fly.io** | Long-lived WSS to daemons, which serverless can't hold; hosts the remote MCP endpoint; same language as the daemon |
-| DB access from relay | `sqlx` (Postgres)                                                                  | Validates Supabase JWTs, writes snapshots/commands                                                                 |
-| Push sender          | Supabase Edge Function → Expo Push API                                             |                                                                                                                    |
-| Remote MCP auth      | OAuth 2.1 per the MCP authorization spec                                           | 🔬 Decide between Supabase Auth as the authorization server and a dedicated one                                    |
+| Piece                | Choice                                                                           | Why                                                                                                                |
+| -------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Auth, DB, realtime   | **Supabase** (Postgres + Auth with MFA + Realtime + RLS)                         | Mobile uses it directly; RLS enforces per-user isolation                                                           |
+| Relay service        | **`rook-relay`**: Rust, `axum` 0.8 + `tokio-tungstenite` + `rmcp`, on **Fly.io** | Long-lived WSS to daemons, which serverless can't hold; hosts the remote MCP endpoint; same language as the daemon |
+| DB access from relay | `sqlx` (Postgres)                                                                | Validates Supabase JWTs, writes snapshots/commands                                                                 |
+| Push sender          | Supabase Edge Function → Expo Push API                                           |                                                                                                                    |
+| Remote MCP auth      | OAuth 2.1 per the MCP authorization spec                                         | 🔬 Decide between Supabase Auth as the authorization server and a dedicated one                                    |
 
 ## Agent integrations (adapters)
 
@@ -130,7 +132,7 @@ for several agents.
 | ---------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Code navigation MCP    | **Serena** (run with `uvx`)                               | 🔬 Uses language servers, which can be **memory-heavy** (rust-analyzer). Start them lazily per project, shut them down when idle, and count them in the RSS monitor |
 | Library docs MCP       | **Context7**                                              | 🔬 Remote or `npx`; pin the version                                                                                                                                 |
-| Repo map               | Our own (`jarvis-context`, tree-sitter)                   |                                                                                                                                                                     |
+| Repo map               | Our own (`rook-context`, tree-sitter)                     |                                                                                                                                                                     |
 | Semantic index (later) | `sqlite-vec` + small local embedding model through Ollama | Only if needed                                                                                                                                                      |
 
 ## Testing & quality
@@ -170,9 +172,9 @@ for several agents.
 
 **Project skills to write** (in `.claude/skills/`, mirrored for the other agents):
 
-- `jarvis-adapter`: how to add an agent adapter (record fixtures → snapshot tests → tier mapping)
-- `jarvis-perf`: memory-budget rules and how to run `just bench`
-- `jarvis-security`: threat-model checklist (T1–T11) for any change touching policy, sync, MCP or adapters
+- `rook-adapter`: how to add an agent adapter (record fixtures → snapshot tests → tier mapping)
+- `rook-perf`: memory-budget rules and how to run `just bench`
+- `rook-security`: threat-model checklist (T1–T11) for any change touching policy, sync, MCP or adapters
 
 ## Rejected alternatives (and why)
 

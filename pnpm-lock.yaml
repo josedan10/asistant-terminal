@@ -194,7 +194,7 @@ importers:
 
   apps/desktop:
     dependencies:
-      '@jarvis/protocol':
+      '@rook/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
       '@tauri-apps/api':
@@ -214,22 +214,22 @@ importers:
         specifier: 2.12.6
         version: 2.12.6
       '@testing-library/react':
-        specifier: ^16
+        specifier: 16.3.3
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@types/node':
-        specifier: ^24
+        specifier: 24.19.2
         version: 24.19.2
       '@types/react':
-        specifier: ^19
+        specifier: 19.3.0
         version: 19.3.0
       '@types/react-dom':
-        specifier: ^19
+        specifier: 19.3.0
         version: 19.3.0(@types/react@19.3.0)
       '@vitejs/plugin-react':
-        specifier: ^6
+        specifier: 6.3.0
         version: 6.3.0(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       jsdom:
-        specifier: ^27
+        specifier: 27.4.0
         version: 27.4.0
       tailwindcss:
         specifier: 4.3.5
@@ -247,7 +247,7 @@ importers:
   packages/protocol:
     devDependencies:
       '@types/node':
-        specifier: ^24
+        specifier: 24.19.2
         version: 24.19.2
       typescript:
         specifier: 7.0.2
@@ -259,17 +259,17 @@ importers:
   tools/checks:
     dependencies:
       smol-toml:
-        specifier: ^1
+        specifier: 1.9.1
         version: 1.9.1
       yaml:
-        specifier: ^2
+        specifier: 2.9.1
         version: 2.9.1
     devDependencies:
       '@types/node':
-        specifier: ^24
+        specifier: 24.19.2
         version: 24.19.2
       tsx:
-        specifier: ^4
+        specifier: 4.23.15
         version: 4.23.15
       typescript:
         specifier: 7.0.2

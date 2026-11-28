@@ -1799,47 +1799,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
-name = "jarvis-adapters"
-version = "0.0.1"
-dependencies = [
- "jarvis-protocol",
-]
-
-[[package]]
-name = "jarvis-context"
-version = "0.0.1"
-
-[[package]]
-name = "jarvis-protocol"
-version = "0.0.1"
-dependencies = [
- "insta",
- "proptest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "ts-rs",
-]
-
-[[package]]
-name = "jarvis-relay"
-version = "0.0.1"
-dependencies = [
- "assert_cmd",
- "clap",
- "predicates",
-]
-
-[[package]]
-name = "jarvisd"
-version = "0.0.1"
-dependencies = [
- "assert_cmd",
- "clap",
- "predicates",
-]
-
-[[package]]
 name = "javascriptcore-rs"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3045,6 +3004,47 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
+]
+
+[[package]]
+name = "rook-adapters"
+version = "0.0.1"
+dependencies = [
+ "rook-protocol",
+]
+
+[[package]]
+name = "rook-context"
+version = "0.0.1"
+
+[[package]]
+name = "rook-protocol"
+version = "0.0.1"
+dependencies = [
+ "insta",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ts-rs",
+]
+
+[[package]]
+name = "rook-relay"
+version = "0.0.1"
+dependencies = [
+ "assert_cmd",
+ "clap",
+ "predicates",
+]
+
+[[package]]
+name = "rookd"
+version = "0.0.1"
+dependencies = [
+ "assert_cmd",
+ "clap",
+ "predicates",
 ]
 
 [[package]]

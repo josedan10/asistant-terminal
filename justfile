@@ -1,7 +1,7 @@
-# Jarvis task runner. Run `just` to list recipes.
+# Rook task runner. Run `just` to list recipes.
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-checks := "pnpm --filter @jarvis/checks exec tsx src/cli.ts"
+checks := "pnpm --filter @rook/checks exec tsx src/cli.ts"
 
 default:
     @just --list
@@ -43,7 +43,7 @@ fmt:
 # Regenerate TS protocol types from Rust
 gen:
     rm -rf packages/protocol/src/generated
-    TS_RS_EXPORT_DIR="{{justfile_directory()}}/packages/protocol/src/generated" cargo test -p jarvis-protocol --lib export_bindings --quiet
+    TS_RS_EXPORT_DIR="{{justfile_directory()}}/packages/protocol/src/generated" cargo test -p rook-protocol --lib export_bindings --quiet
     cd packages/protocol/src/generated && ls *.ts | sort | sed 's/\.ts$//' | awk '{print "export type * from \"./" $0 "\";"}' > index.tmp && mv index.tmp index.ts
 
 # Fail if generated TS types are out of date
@@ -56,13 +56,14 @@ audit:
     {{checks}} tauri-hardening
     {{checks}} workflow-lint
     {{checks}} ignore-policy
+    {{checks}} exact-versions
     cargo deny check
     osv-scanner scan source -r . --config osv-scanner.toml
     gitleaks git --no-banner --redact
 
 # Memory benchmark (Phase 0, Track B)
 bench *args:
-    cargo run -p jarvis-bench --release -- {{args}}
+    cargo run -p rook-bench --release -- {{args}}
 
 # Sanitize a raw agent capture into a fixture
 sanitize raw out agent version:

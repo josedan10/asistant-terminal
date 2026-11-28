@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use jarvis_protocol::*;
+use rook_protocol::*;
 
 pub fn full_usage() -> UsageEvent {
     UsageEvent {

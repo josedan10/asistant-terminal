@@ -17,7 +17,7 @@ The agents run in different CLIs, so the common interface is **MCP**. Claude Cod
 Cursor, Gemini CLI and most others support MCP servers, which means one context layer can serve
 every agent.
 
-## Architecture: Context Broker (inside `jarvisd`)
+## Architecture: Context Broker (inside `rookd`)
 
 ```text
 Task ──▶ Context Broker ──▶ (1) Context Pack (brief, ~1–3k tokens) ──▶ agent prompt / AGENTS.md
@@ -25,7 +25,7 @@ Task ──▶ Context Broker ──▶ (1) Context Pack (brief, ~1–3k tokens)
               ├──▶ (2) MCP config injected at launch ──▶ agent pulls on demand:
               │        • code-nav MCP (symbols, references, definitions)
               │        • docs MCP (up-to-date library docs, version-pinned)
-              │        • jarvis MCP (decisions, task info, sibling-task results)
+              │        • rook MCP (decisions, task info, sibling-task results)
               │
               └──▶ (3) Scope rules: ignore lists + read allowlist per task
 ```
@@ -44,13 +44,13 @@ Built by the daemon before dispatch:
 
 ### 2. Retrieval tools (MCP), the recommended stack
 
-| Need                              | Recommendation                                                            | Why                                                                                                                         |
-| --------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Code navigation                   | **Serena** (LSP-backed MCP: find symbol, references, symbol-level edits)  | The agent reads a function instead of a whole file; works across languages through language servers; agent-agnostic via MCP |
-| Repo map / outline                | **tree-sitter** in Rust (our own module)                                  | Fast, local, low memory; no embedding service required                                                                      |
-| Library docs                      | **Context7** (MCP, version-specific docs)                                 | Stops agents from pulling outdated docs or dumping whole READMEs                                                            |
-| Semantic search (optional, later) | Local embeddings index (e.g. sqlite-vec + a small local embedding model)  | Only if symbol and keyword search prove not to be enough; see `RAG_MODULE.md`                                               |
-| Project memory                    | **jarvis MCP** (ours): `get_decisions`, `get_task`, `get_sibling_results` | Shares orchestrator and memory context without copying it into every prompt                                                 |
+| Need                              | Recommendation                                                           | Why                                                                                                                         |
+| --------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| Code navigation                   | **Serena** (LSP-backed MCP: find symbol, references, symbol-level edits) | The agent reads a function instead of a whole file; works across languages through language servers; agent-agnostic via MCP |
+| Repo map / outline                | **tree-sitter** in Rust (our own module)                                 | Fast, local, low memory; no embedding service required                                                                      |
+| Library docs                      | **Context7** (MCP, version-specific docs)                                | Stops agents from pulling outdated docs or dumping whole READMEs                                                            |
+| Semantic search (optional, later) | Local embeddings index (e.g. sqlite-vec + a small local embedding model) | Only if symbol and keyword search prove not to be enough; see `RAG_MODULE.md`                                               |
+| Project memory                    | **rook MCP** (ours): `get_decisions`, `get_task`, `get_sibling_results`  | Shares orchestrator and memory context without copying it into every prompt                                                 |
 
 > ⚠️ Verify these in the Phase 0 spikes: current maintenance status, license, memory use, and how
 > each agent CLI loads per-session MCP config. Pin versions. Every MCP server is part of the attack
@@ -90,6 +90,6 @@ improving the success rate.
 ## Rollout
 
 - **Phase 2:** ignore lists + MCP config injection (Serena, Context7) for each adapter.
-- **Phase 6:** Context Packs for backlog tasks (repo map + candidate files + decisions); the jarvis MCP.
+- **Phase 6:** Context Packs for backlog tasks (repo map + candidate files + decisions); the rook MCP.
 - **Phase 11:** decisions from memory feed the pack; context-efficiency metrics drive tuning.
 - **Later:** optional local semantic index.

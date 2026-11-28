@@ -1,4 +1,4 @@
-//! Shared protocol types for Jarvis.
+//! Shared protocol types for Rook.
 //!
 //! Rust is the single source of truth: TypeScript bindings in `packages/protocol`
 //! are generated from these types with `just gen` (ts-rs).

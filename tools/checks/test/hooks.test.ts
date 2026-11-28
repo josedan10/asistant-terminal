@@ -19,7 +19,7 @@ const fakeAwsKey = () => {
 };
 
 describe("pre-commit hook", () => {
-  const dir = mkdtempSync(join(tmpdir(), "jarvis-hook-"));
+  const dir = mkdtempSync(join(tmpdir(), "rook-hook-"));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("runs gitleaks on staged changes", () => {
@@ -36,7 +36,7 @@ describe("pre-commit hook", () => {
   });
 
   it.skipIf(!hasGitleaks && !process.env.REQUIRE_TOOLS)("allows clean staged changes", () => {
-    const clean = mkdtempSync(join(tmpdir(), "jarvis-hook-clean-"));
+    const clean = mkdtempSync(join(tmpdir(), "rook-hook-clean-"));
     execFileSync("git", ["init", "-q", clean]);
     writeFileSync(join(clean, "readme.md"), "hello\n");
     execFileSync("git", ["-C", clean, "add", "."]);

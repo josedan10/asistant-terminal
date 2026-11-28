@@ -1,6 +1,6 @@
 [package]
-name = "jarvis-protocol"
-description = "Shared event, usage and plan types for Jarvis (source of truth for TS bindings)"
+name = "rook-protocol"
+description = "Shared event, usage and plan types for Rook (source of truth for TS bindings)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

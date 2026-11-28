@@ -1,6 +1,6 @@
 [package]
-name = "jarvis-adapters"
-description = "Agent adapters: normalize each agent's output into AgentEvents"
+name = "rook-context"
+description = "Context Broker: repo maps, context packs and scope rules"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,6 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-jarvis-protocol = { path = "../jarvis-protocol" }
+
 [lints]
 workspace = true

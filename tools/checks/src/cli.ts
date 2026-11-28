@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { checkExactVersions } from "./exact-versions.ts";
 import { checkIgnorePolicy } from "./ignore-policy.ts";
 import { checkNodeVersion } from "./node-version.ts";
 import type { CheckResult } from "./result.ts";
@@ -27,6 +28,7 @@ const checks: Record<string, Check> = {
       JSON.parse(readFileSync(resolve(root, "tools/checks/policy/workflows.json"), "utf8")),
     ),
   "ignore-policy": () => checkIgnorePolicy(root),
+  "exact-versions": () => checkExactVersions(root),
 };
 
 export function register(name: string, check: Check): void {

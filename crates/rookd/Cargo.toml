@@ -1,6 +1,6 @@
 [package]
-name = "jarvisd"
-description = "Jarvis background daemon: sessions, PTY, store, runner, sync"
+name = "rookd"
+description = "Rook background daemon: sessions, PTY, store, runner, sync"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

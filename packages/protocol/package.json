@@ -1,5 +1,5 @@
 {
-  "name": "@jarvis/protocol",
+  "name": "@rook/protocol",
   "private": true,
   "type": "module",
   "main": "src/index.ts",
@@ -9,7 +9,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {
-    "@types/node": "^24",
+    "@types/node": "24.19.2",
     "typescript": "7.0.2",
     "vitest": "5.1.1"
   }

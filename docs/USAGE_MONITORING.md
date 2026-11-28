@@ -17,7 +17,7 @@ an estimate as fact.
 | #   | Source                                                                                                        | Gives                                                                                                       | Notes                                                                           |
 | --- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | 1   | **Agent event stream** (tier-1 adapters)                                                                      | Per-turn/session tokens, often cost; sometimes rate-limit / plan-window info                                | Most accurate and real-time                                                     |
-| 2   | **Agent local session logs** (e.g. Claude Code and Codex keep JSONL transcripts in the user's home directory) | Per-message tokens and model, including sessions started outside Jarvis                                     | Read-only parsing; formats change, so pin by agent version                      |
+| 2   | **Agent local session logs** (e.g. Claude Code and Codex keep JSONL transcripts in the user's home directory) | Per-message tokens and model, including sessions started outside Rook                                       | Read-only parsing; formats change, so pin by agent version                      |
 | 3   | **Agent status commands** (e.g. a `/status`- or `/usage`-style view)                                          | Plan window % and reset time                                                                                | Only if they can be queried non-interactively; 🔬 spike                         |
 | 4   | **Provider usage APIs** (Anthropic and OpenAI admin/usage APIs)                                               | Authoritative spend for **API-key** billing                                                                 | Not available for subscription plans; needs admin keys (stored in the keychain) |
 | 5   | **Estimation**                                                                                                | Cost from tokens × a versioned price table; plan % from tokens in the rolling window ÷ the known plan limit | Always labelled `estimated`                                                     |
@@ -35,7 +35,7 @@ matrix in `docs/spikes/ADAPTER_MATRIX.md`:
 | opencode + Ollama (local) | 🔬                 | $0 (local) | n/a                   | events / Ollama counts        |
 | Antigravity               | 🔬                 | 🔬         | 🔬                    | observe only                  |
 
-## Data model (extends `jarvis-protocol`)
+## Data model (extends `rook-protocol`)
 
 ```ts
 type UsageSource = "reported" | "parsed_log" | "provider_api" | "estimated";
@@ -103,7 +103,7 @@ project, agent, model and day. They are computed incrementally, so the UI never 
 
 ## Rollout
 
-- **Phase 0:** spikes fill in the usage capability matrix; `jarvis-protocol` v0 includes
+- **Phase 0:** spikes fill in the usage capability matrix; `rook-protocol` v0 includes
   `UsageEvent` + `PlanUsageSnapshot`.
 - **Phase 1:** usage tables + incremental rollups in the store; versioned price table.
 - **Phase 2:** the Claude Code and Codex adapters emit usage (and plan info where exposed); log

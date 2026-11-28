@@ -10,7 +10,7 @@ const run = !hasDeny && !process.env.REQUIRE_TOOLS ? it.skip : it;
 
 /** Run cargo-deny with the repo's real deny.toml against a copied fixture workspace. */
 function denyFixture(name: string, check: "advisories" | "licenses") {
-  const dir = mkdtempSync(join(tmpdir(), `jarvis-deny-${name}-`));
+  const dir = mkdtempSync(join(tmpdir(), `rook-deny-${name}-`));
   try {
     cpSync(join(import.meta.dirname, "fixtures/deny", name), dir, { recursive: true });
     cpSync(join(root, "deny.toml"), join(dir, "deny.toml")); // the real policy under test

@@ -21,7 +21,7 @@ let dir = "";
 afterEach(() => dir && rmSync(dir, { recursive: true, force: true }));
 
 function repoWithGenerated(): string {
-  dir = mkdtempSync(join(tmpdir(), "jarvis-drift-"));
+  dir = mkdtempSync(join(tmpdir(), "rook-drift-"));
   // Isolate from the user's global git config (signing, hooks) so the test is fast and deterministic.
   const git = (...a: string[]) =>
     execFileSync(

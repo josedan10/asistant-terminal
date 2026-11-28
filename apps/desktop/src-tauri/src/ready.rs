@@ -1,9 +1,9 @@
-//! Readiness signal consumed by the memory benchmark (`jarvis-bench`).
+//! Readiness signal consumed by the memory benchmark (`rook-bench`).
 
 /// Prefix the benchmark waits for on stdout.
-pub const READY_PREFIX: &str = "JARVIS_READY";
+pub const READY_PREFIX: &str = "ROOK_READY";
 
-/// The benchmark sets `JARVIS_BENCH=1`; nothing is printed otherwise.
+/// The benchmark sets `ROOK_BENCH=1`; nothing is printed otherwise.
 pub fn bench_enabled(value: Option<&str>) -> bool {
     matches!(value, Some("1") | Some("true"))
 }
@@ -18,7 +18,7 @@ mod tests {
 
     #[test]
     fn ready_line_has_prefix_and_ms() {
-        assert_eq!(ready_line(812), "JARVIS_READY 812");
+        assert_eq!(ready_line(812), "ROOK_READY 812");
     }
 
     #[test]

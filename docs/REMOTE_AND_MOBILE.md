@@ -17,7 +17,7 @@ the two, so the computer only ever makes outbound connections: no open ports and
 ```text
    📱 Mobile app                    ☁️  Sync service                     💻 Computer (worker)
  ┌──────────────┐   HTTPS/WSS   ┌────────────────────┐   WSS (outbound)  ┌──────────────────────┐
- │ Task backlog  │──────────────▶│ Auth (OAuth + MFA) │◀──────────────────│ jarvisd (daemon)     │
+ │ Task backlog  │──────────────▶│ Auth (OAuth + MFA) │◀──────────────────│ rookd (daemon)     │
  │ Board/progress│◀──────────────│ Devices registry   │──────────────────▶│  • Session Manager    │
  │ Approvals     │   realtime    │ Tasks (backlog)    │  task claims,     │  • Task Runner        │
  │ Push notifs   │               │ Session snapshots  │  commands         │  • Adapters / PTY     │
@@ -32,7 +32,7 @@ the two, so the computer only ever makes outbound connections: no open ports and
 
 ### Key architectural change: split daemon and UI
 
-The Rust core becomes a background daemon, **`jarvisd`** (launchd on macOS, systemd user service
+The Rust core becomes a background daemon, **`rookd`** (launchd on macOS, systemd user service
 on Linux, Windows service later). The Tauri app is just one client of it, connecting over local IPC
 (Unix socket or named pipe).
 
@@ -93,13 +93,13 @@ interface Task {
 }
 ```
 
-### Pickup loop (Task Runner in `jarvisd`)
+### Pickup loop (Task Runner in `rookd`)
 
 1. Have a free slot? (Concurrency limit per computer, for example 3 agents, plus a memory and CPU
    headroom check.)
 2. Atomically claim the highest-priority `ready` task whose dependencies are done, for a project
    that exists on this computer. Take a lease and renew it with heartbeats.
-3. Create a **git worktree and branch per task** (`jarvis/<task-id>`). Never work on the main branch.
+3. Create a **git worktree and branch per task** (`rook/<task-id>`). Never work on the main branch.
 4. Dispatch to an agent: the preferred agent if set, otherwise rule-based routing. The full
    multi-agent orchestrator comes later and replaces this step.
 5. Stream progress to the cloud. On an approval request, apply the task's autonomy policy (below)

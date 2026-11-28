@@ -3,7 +3,7 @@ use predicates::prelude::*;
 
 #[test]
 fn prints_version() {
-    Command::cargo_bin("jarvisd")
+    Command::cargo_bin("rook-relay")
         .unwrap()
         .arg("--version")
         .assert()
@@ -13,7 +13,7 @@ fn prints_version() {
 
 #[test]
 fn rejects_unknown_flags() {
-    Command::cargo_bin("jarvisd")
+    Command::cargo_bin("rook-relay")
         .unwrap()
         .arg("--nope")
         .assert()

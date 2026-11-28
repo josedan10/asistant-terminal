@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 /**
  * Tell the backend the first frame has painted. The backend only prints the
- * `JARVIS_READY` line when `JARVIS_BENCH=1`, which the memory benchmark waits for.
+ * `ROOK_READY` line when `ROOK_BENCH=1`, which the memory benchmark waits for.
  */
 export function reportReady(
   start: number = performance.timeOrigin,

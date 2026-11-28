@@ -1,8 +1,8 @@
 //! Agent adapters (Phase 2). Phase 0 holds recorded fixtures and their tests.
 
-pub use jarvis_protocol::AgentKind;
+pub use rook_protocol::AgentKind;
 
-/// Agents Jarvis plans to support, in adapter-matrix order.
+/// Agents Rook plans to support, in adapter-matrix order.
 pub const SUPPORTED_AGENTS: [AgentKind; 7] = [
     AgentKind::Claude,
     AgentKind::Codex,

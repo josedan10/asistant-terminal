@@ -55,7 +55,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec biome ci .
       - run: pnpm -r --if-present typecheck
-      - run: pnpm -r --filter '!@jarvis/checks' --if-present test
+      - run: pnpm -r --filter '!@rook/checks' --if-present test
 
   protocol-drift:
     runs-on: ubuntu-latest
@@ -97,12 +97,13 @@ jobs:
           curl -sSfL "${base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" | grep " ${file}$" | sha256sum -c -
           tar xzf "${file}" gitleaks && sudo install gitleaks /usr/local/bin/
       - name: Check tests (tool-dependent tests required)
-        run: pnpm --filter @jarvis/checks test
+        run: pnpm --filter @rook/checks test
         env:
           REQUIRE_TOOLS: "1"
-      - run: pnpm --filter @jarvis/checks check tauri-hardening
-      - run: pnpm --filter @jarvis/checks check workflow-lint
-      - run: pnpm --filter @jarvis/checks check ignore-policy
+      - run: pnpm --filter @rook/checks check tauri-hardening
+      - run: pnpm --filter @rook/checks check workflow-lint
+      - run: pnpm --filter @rook/checks check ignore-policy
+      - run: pnpm --filter @rook/checks check exact-versions
 
   desktop:
     name: desktop (${{ matrix.os }})

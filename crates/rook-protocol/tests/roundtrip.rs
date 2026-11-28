@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use jarvis_protocol::*;
+use rook_protocol::*;
 
 #[test]
 fn every_event_variant_roundtrips() {

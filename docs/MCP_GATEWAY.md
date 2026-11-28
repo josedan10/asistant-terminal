@@ -1,4 +1,4 @@
-# External MCP Gateway: use Jarvis from ChatGPT, Claude and other assistants
+# External MCP Gateway: use Rook from ChatGPT, Claude and other assistants
 
 ## Goal
 
@@ -23,21 +23,21 @@ This is the same command surface the phone uses, offered through a standard prot
         │ stdio / localhost HTTP                           │ HTTPS (Streamable HTTP) + OAuth 2.1
         ▼                                                  ▼
  ┌───────────────┐                              ┌──────────────────────────┐
- │ jarvisd MCP   │◀──── same tools/policy ─────▶│ Sync service MCP endpoint │
+ │ rookd MCP   │◀──── same tools/policy ─────▶│ Sync service MCP endpoint │
  │ (local)       │                              │ (cloud, relays to daemon) │
  └───────────────┘                              └────────────┬─────────────┘
                                                              │ existing outbound WSS
                                                              ▼
-                                                        jarvisd (computer)
+                                                        rookd (computer)
 ```
 
-- **Local:** `jarvisd` serves MCP over stdio or a localhost-only port. It needs no cloud.
+- **Local:** `rookd` serves MCP over stdio or a localhost-only port. It needs no cloud.
 - **Remote:** web chat apps can only reach public HTTPS endpoints, so the **sync service** hosts the
   MCP endpoint and relays calls to the computer over the connection that already exists.
   Authentication uses the MCP authorization flow (OAuth 2.1), so each assistant connects as a
   separately authorized, revocable client.
 
-> This is distinct from the **internal** jarvis MCP in `CONTEXT_OPTIMIZATION.md`, which serves the
+> This is distinct from the **internal** rook MCP in `CONTEXT_OPTIMIZATION.md`, which serves the
 > agents _we_ launch. The two share code but have different tool sets and trust levels.
 
 ## Tools
@@ -84,7 +84,7 @@ for example from a web page it just browsed.
 
 ## Rollout
 
-- **Phase 8:** local MCP server in `jarvisd` (read tools + `create_task` with confirmation); then
+- **Phase 8:** local MCP server in `rookd` (read tools + `create_task` with confirmation); then
   the remote endpoint on the sync service with OAuth 2.1, per-client scopes and the audit log.
   Verify it against Claude (desktop and web) and ChatGPT, whose connector support and limits need
   checking at the time.

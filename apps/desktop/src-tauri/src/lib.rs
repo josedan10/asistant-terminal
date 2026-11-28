@@ -2,7 +2,7 @@ mod ready;
 
 #[tauri::command]
 fn app_ready(ms: u64) {
-    if ready::bench_enabled(std::env::var("JARVIS_BENCH").ok().as_deref()) {
+    if ready::bench_enabled(std::env::var("ROOK_BENCH").ok().as_deref()) {
         println!("{}", ready::ready_line(ms));
     }
 }
@@ -12,5 +12,5 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![app_ready])
         .run(tauri::generate_context!())
-        .expect("error while running Jarvis");
+        .expect("error while running Rook");
 }

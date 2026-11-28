@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-description = "Jarvis desktop shell (Tauri) — a client of jarvisd"
+description = "Rook desktop shell (Tauri) — a client of rookd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,10 +12,10 @@ name = "desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.6", features = [] }
+tauri-build = { version = "=2.7.6", features = [] }
 
 [dependencies]
-tauri = { version = "2.12", features = [] }
+tauri = { version = "=2.12.7", features = [] }
 
 [lints]
 workspace = true
