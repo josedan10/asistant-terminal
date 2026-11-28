@@ -47,6 +47,8 @@ impl Sampler {
         self.sys
             .processes()
             .values()
+            // Linux exposes threads as tasks with the process's memory; count processes only.
+            .filter(|p| p.thread_kind().is_none())
             .map(|p| {
                 let pid = p.pid().as_u32();
                 ProcInfo {
@@ -92,6 +94,37 @@ fn responsible_pid(_pid: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Linux lists threads as tasks; each reports the whole process's memory,
+    /// so counting them would multiply the total (found: 13.9 GB "across 105 processes").
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn snapshot_excludes_threads() {
+        let me = std::process::id();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let threads: Vec<_> = (0..3)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                })
+            })
+            .collect();
+        let procs = Sampler::new().unwrap().snapshot();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        let mine: Vec<_> = procs
+            .iter()
+            .filter(|p| p.ppid == me)
+            .map(|p| p.pid)
+            .collect();
+        assert!(
+            mine.is_empty(),
+            "threads were listed as child processes: {mine:?}"
+        );
+    }
 
     #[test]
     fn snapshot_contains_current_process_with_memory() {
