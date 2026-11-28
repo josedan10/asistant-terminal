@@ -114,6 +114,6 @@ Each phase ends with something usable and the memory benchmark passing.
 
 - End-to-end encryption of synced content
 - Multiple worker computers with capability-based task routing
-- Optional local semantic code index (`RAG_MODULE.md`), embeddings for memory retrieval
+- Optional **local-only** semantic code index (no cloud RAG; `RAG_MODULE.md`), embeddings for memory retrieval
 - Container sandbox option for agents
 - Cost budgets and alerts per project

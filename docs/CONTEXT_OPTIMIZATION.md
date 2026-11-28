@@ -92,4 +92,4 @@ improving the success rate.
 - **Phase 2:** ignore lists + MCP config injection (Serena, Context7) for each adapter.
 - **Phase 6:** Context Packs for backlog tasks (repo map + candidate files + decisions); the rook MCP.
 - **Phase 11:** decisions from memory feed the pack; context-efficiency metrics drive tuning.
-- **Later:** optional local semantic index.
+- **Later:** optional local semantic index. **No cloud RAG:** code and code embeddings never leave the device (see `RAG_MODULE.md`).
