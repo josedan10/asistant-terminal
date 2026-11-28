@@ -32,15 +32,15 @@ asistant-terminal/
 
 ## Toolchain
 
-| Tool               | Choice                                   | Notes                                                   |
-| ------------------ | ---------------------------------------- | ------------------------------------------------------- |
-| Rust               | stable, edition 2024, Cargo workspace    | Installed (1.100)                                       |
-| Node               | **24 LTS** (via nvm, pinned in `.nvmrc`) | Installed (24.22)                                       |
-| JS package manager | **pnpm** workspaces                      | Already installed                                       |
-| Task runner        | **just**                                 | One `just dev`, `just test`, `just bench`, `just audit` |
-| Python             | **uv** (only to run Serena)              | Already installed                                       |
-| Git hooks          | **lefthook**                             | fmt, lint, gitleaks on commit                           |
-| Commits            | Conventional Commits                     | Changelogs later                                        |
+| Tool               | Choice                                        | Notes                                                   |
+| ------------------ | --------------------------------------------- | ------------------------------------------------------- |
+| Rust               | stable, edition 2024, Cargo workspace         | Installed (1.100)                                       |
+| Node               | **24 LTS** (via nvm, pinned in `.nvmrc`)      | Installed (24.22)                                       |
+| JS package manager | **pnpm** workspaces                           | Already installed                                       |
+| Task runner        | **just**                                      | One `just dev`, `just test`, `just bench`, `just audit` |
+| Python             | **uv** (optional: user-installed MCP servers) | Already installed                                       |
+| Git hooks          | **lefthook**                                  | fmt, lint, gitleaks on commit                           |
+| Commits            | Conventional Commits                          | Changelogs later                                        |
 
 ## Daemon & core (Rust): `rookd`
 
@@ -112,28 +112,32 @@ asistant-terminal/
 
 ## Agent integrations (adapters)
 
-| Agent         | Interface                                                                                             | Tier | Status |
-| ------------- | ----------------------------------------------------------------------------------------------------- | ---- | ------ |
-| Claude Code   | `claude -p --output-format stream-json` + hooks (subagent start/stop) + OTel                          | 1    | 🔬     |
-| Codex         | `codex exec --json` (also app-server / MCP-server modes)                                              | 1    | 🔬     |
-| Cursor        | `cursor-agent -p --output-format stream-json`                                                         | 1    | 🔬     |
-| Gemini CLI    | stream-JSON output or ACP                                                                             | 1    | 🔬     |
-| Junie         | Junie CLI if it has a headless mode, otherwise PTY                                                    | 1–2  | 🔬     |
-| Antigravity   | Logs / OTel / file watching (IDE-bound)                                                               | 3    | 🔬     |
-| Local models  | **Ollama** as the model server. Harness: **Codex `--oss`** (reuses the Codex adapter) or **opencode** | 1    | 🔬     |
-| Any other CLI | Generic PTY adapter                                                                                   | 2    | —      |
+| Agent         | Interface                                                                                                                     | Tier | Status                         |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------ |
+| Claude Code   | `claude -p "…" --output-format stream-json --verbose --strict-mcp-config --mcp-config …`; plan windows via `rate_limit_event` | 1    | ✅ (spike)                     |
+| Codex         | `codex exec --json --sandbox …` + session log (`rate_limits`)                                                                 | 1    | ✅ (spike)                     |
+| Cursor        | `agent -p --output-format stream-json --trust --mode plan` (CLI command `agent`)                                              | 1    | ✅ (spike)                     |
+| Gemini CLI    | `--acp` / `-o stream-json`; **personal accounts no longer supported → use Antigravity**                                       | 1    | ⚠️ API-key/Vertex only         |
+| Junie         | `--output-format=json-stream` / `--acp`, isolated locations                                                                   | 1    | ⏳ blocked (JetBrains account) |
+| Antigravity   | **`agy -p --output-format stream-json --mode plan`** / `agy acp` (real CLI)                                                   | 1    | ✅ (spike)                     |
+| Local models  | **Ollama** + Codex `--oss` (isolated `CODEX_HOME`) or opencode `run --format json`; coder model, `num_ctx` ≥ 16k              | 1    | ✅ plumbing / ⚠️ model quality |
+| Any other CLI | Generic PTY adapter                                                                                                           | 2    | —                              |
 
-**ACP (Agent Client Protocol)** is evaluated in the spikes as a possible single tier-1 interface
-for several agents.
+**ACP verdict (spikes):** native stream adapters for Claude Code and Codex, plus one generic ACP client
+adapter for Junie, Antigravity, Gemini and future agents. See `docs/spikes/ADAPTER_MATRIX.md`.
+
+**Every agent runs with an isolated Rook profile** (MCP servers, hooks, skills, settings). The spikes showed
+agents using the user's global MCP servers (writes into the user's memory store), hooks and skills
+(57k–79k tokens for a one-line read).
 
 ## Context layer
 
-| Piece                  | Choice                                                    | Notes                                                                                                                                                               |
-| ---------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Code navigation MCP    | **Serena** (run with `uvx`)                               | 🔬 Uses language servers, which can be **memory-heavy** (rust-analyzer). Start them lazily per project, shut them down when idle, and count them in the RSS monitor |
-| Library docs MCP       | **Context7**                                              | 🔬 Remote or `npx`; pin the version                                                                                                                                 |
-| Repo map               | Our own (`rook-context`, tree-sitter)                     |                                                                                                                                                                     |
-| Semantic index (later) | `sqlite-vec` + small local embedding model through Ollama | Only if needed                                                                                                                                                      |
+| Piece                  | Choice                                                                                                   | Notes                                                                                                 |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Code navigation        | **Own** tree-sitter repo map + ripgrep in `rook-context`; language servers on demand, stopped when idle  | Serena **rejected**: GPL-3.0, host Python REPL tool, 445 MB idle (see `docs/spikes/context-tools.md`) |
+| Library docs MCP       | **Context7** via its remote HTTP endpoint (0 MB local); pin `@upstash/context7-mcp@4.7.3` if run locally | ✅ MIT; opt-in per project; never send code in queries                                                |
+| Repo map               | Our own (`rook-context`, tree-sitter)                                                                    |                                                                                                       |
+| Semantic index (later) | `sqlite-vec` + small local embedding model through Ollama                                                | Only if needed                                                                                        |
 
 ## Testing & quality
 

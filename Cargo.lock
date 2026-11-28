@@ -3029,7 +3029,9 @@ dependencies = [
 name = "rook-adapters"
 version = "0.0.1"
 dependencies = [
+ "regex",
  "rook-protocol",
+ "serde_json",
 ]
 
 [[package]]

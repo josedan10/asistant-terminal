@@ -104,6 +104,7 @@ jobs:
       - run: pnpm --filter @rook/checks check workflow-lint
       - run: pnpm --filter @rook/checks check ignore-policy
       - run: pnpm --filter @rook/checks check exact-versions
+      - run: pnpm --filter @rook/checks check spike-lint
 
   desktop:
     name: desktop (${{ matrix.os }})

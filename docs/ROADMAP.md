@@ -28,6 +28,7 @@ Each phase ends with something usable and the memory benchmark passing.
 - Keeps the computer awake while agents run
 - Generic PTY adapter (tier 2), so any CLI can run supervised
 - Clean agent environment (allowlisted env vars) + policy engine skeleton
+- **Isolated agent profiles** (MCP, hooks, skills, settings per agent), with a test that no user-global server is reachable (spike finding)
 - Exit: sessions survive closing the UI; events persist; budget holds
 
 ## Phase 2 – First structured adapters
@@ -35,7 +36,8 @@ Each phase ends with something usable and the memory benchmark passing.
 - Claude Code adapter (structured output + hooks for subagents)
 - Codex adapter
 - Usage events (tokens, cache, cost, plan info where exposed) + log-parser fallback
-- Context Broker v1: shared ignore lists + MCP config injection (Serena, Context7) per adapter
+- Generic ACP client adapter (Junie, Antigravity, Gemini API-key accounts)
+- Context Broker v1: shared ignore lists, rook code-nav MCP (tree-sitter + ripgrep), Context7 per adapter
 - Exit: both report tool calls, subagents and usage in the normalized model
 
 ## Phase 3 – Mission Control UI (desktop MVP: use it daily from here)
