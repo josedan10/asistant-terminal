@@ -76,3 +76,13 @@ describe("workflow-lint", () => {
     ).toHaveLength(2);
   });
 });
+
+describe("workflow-lint: bench job", () => {
+  it("requires the memory benchmark job in ci.yml", () => {
+    const wf = load("ci.yml");
+    delete wf.jobs.bench;
+    expect(lintWorkflow("ci.yml", wf, policy.workflows["ci.yml"]).join()).toMatch(
+      /missing required job "bench"/,
+    );
+  });
+});

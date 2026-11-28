@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Rook memory benchmark report",
+  "type": "object",
+  "required": [
+    "os",
+    "method",
+    "gitSha",
+    "budgetMb",
+    "samples",
+    "processes",
+    "totalP50Mb",
+    "totalMaxMb",
+    "gate"
+  ],
+  "properties": {
+    "os": { "type": "string", "enum": ["linux", "macos", "windows"] },
+    "method": { "type": "string" },
+    "gitSha": { "type": "string" },
+    "budgetMb": { "type": "number", "minimum": 0 },
+    "samples": { "type": "integer", "minimum": 1 },
+    "processes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["pid", "name", "p50Bytes", "maxBytes"],
+        "properties": {
+          "pid": { "type": "integer" },
+          "name": { "type": "string" },
+          "p50Bytes": { "type": "integer", "minimum": 0 },
+          "maxBytes": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "totalP50Mb": { "type": "number", "minimum": 0 },
+    "totalMaxMb": { "type": "number", "minimum": 0 },
+    "gate": { "type": "string", "enum": ["pass", "warn", "fail"] }
+  }
+}
