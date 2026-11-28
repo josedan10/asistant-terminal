@@ -44,13 +44,14 @@ Built by the daemon before dispatch:
 
 ### 2. Retrieval tools (MCP), the recommended stack
 
-| Need                              | Recommendation                                                           | Why                                                                                                                         |
-| --------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| Code navigation                   | **Serena** (LSP-backed MCP: find symbol, references, symbol-level edits) | The agent reads a function instead of a whole file; works across languages through language servers; agent-agnostic via MCP |
-| Repo map / outline                | **tree-sitter** in Rust (our own module)                                 | Fast, local, low memory; no embedding service required                                                                      |
-| Library docs                      | **Context7** (MCP, version-specific docs)                                | Stops agents from pulling outdated docs or dumping whole READMEs                                                            |
-| Semantic search (optional, later) | Local embeddings index (e.g. sqlite-vec + a small local embedding model) | Only if symbol and keyword search prove not to be enough; see `RAG_MODULE.md`                                               |
-| Project memory                    | **rook MCP** (ours): `get_decisions`, `get_task`, `get_sibling_results`  | Shares orchestrator and memory context without copying it into every prompt                                                 |
+| Need                              | Recommendation                                                                                                                                                                                        | Why                                                                                                                    |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Code navigation                   | **Own lean code nav** in `rook-context`: tree-sitter repo map + ripgrep, served by the rook MCP; language servers on demand, stopped when idle                                                        | Serena rejected in the spikes: GPL-3.0, its v2 tool runs arbitrary Python on the host, 445 MB idle                     |
+| Deep code index (optional)        | **Serena as a batch indexer** run by `rookd` daily (idle, on AC power) plus incremental re-index of changed files at task start; exported to Rook's SQLite index and served read-only by the rook MCP | 0 MB resident between runs (Rook repo: 38 s, 1.3 GB peak); agents never get Serena's REPL; opt-in; never bundled (GPL) |
+| Repo map / outline                | **tree-sitter** in Rust (our own module)                                                                                                                                                              | Fast, local, low memory; no embedding service required                                                                 |
+| Library docs                      | **Context7** via the remote endpoint (0 MB local), opt-in per project                                                                                                                                 | MIT; stops agents from pulling outdated docs; never send code in queries                                               |
+| Semantic search (optional, later) | Local embeddings index (e.g. sqlite-vec + a small local embedding model)                                                                                                                              | Only if symbol and keyword search prove not to be enough; see `RAG_MODULE.md`                                          |
+| Project memory                    | **rook MCP** (ours): `get_decisions`, `get_task`, `get_sibling_results`                                                                                                                               | Shares orchestrator and memory context without copying it into every prompt                                            |
 
 > ⚠️ Verify these in the Phase 0 spikes: current maintenance status, license, memory use, and how
 > each agent CLI loads per-session MCP config. Pin versions. Every MCP server is part of the attack
@@ -89,7 +90,7 @@ improving the success rate.
 
 ## Rollout
 
-- **Phase 2:** ignore lists + MCP config injection (Serena, Context7) for each adapter.
+- **Phase 2:** isolated agent profiles, ignore lists, the rook code-nav MCP and Context7 injection for each adapter.
 - **Phase 6:** Context Packs for backlog tasks (repo map + candidate files + decisions); the rook MCP.
 - **Phase 11:** decisions from memory feed the pack; context-efficiency metrics drive tuning.
 - **Later:** optional local semantic index. **No cloud RAG:** code and code embeddings never leave the device (see `RAG_MODULE.md`).

@@ -34,6 +34,14 @@ a phone. Security is a **core feature with an owner in every phase**, not a fina
 **Core rule:** the model never enforces security. Every security decision (approve, deny, sandbox,
 egress) is made by deterministic code in `rookd`. The model can only _request_ actions.
 
+## Spike findings (2026-11-28)
+
+- Antigravity's default print mode **edited a file without asking**. Rook always passes an explicit restricted
+  mode and its policy engine is authoritative.
+- Agents inherit the user's global MCP servers and hooks (Codex wrote into the user's memory store). Agents run
+  only with an isolated Rook profile (T4).
+- Serena v2's MCP tool runs arbitrary Python on the host, so it is not used by default (T1/T4).
+
 ## Sandboxing agents (defence in depth)
 
 1. Git worktree per task (already in the plan).

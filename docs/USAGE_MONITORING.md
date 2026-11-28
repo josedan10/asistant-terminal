@@ -22,18 +22,21 @@ an estimate as fact.
 | 4   | **Provider usage APIs** (Anthropic and OpenAI admin/usage APIs)                                               | Authoritative spend for **API-key** billing                                                                 | Not available for subscription plans; needs admin keys (stored in the keychain) |
 | 5   | **Estimation**                                                                                                | Cost from tokens × a versioned price table; plan % from tokens in the rolling window ÷ the known plan limit | Always labelled `estimated`                                                     |
 
-What each agent exposes is captured in the **Phase 0 spikes** and recorded as a usage capability
+What each agent exposes is captured in the **Phase 0 spikes** (done; see `docs/spikes/ADAPTER_MATRIX.md`) and recorded as a usage capability
 matrix in `docs/spikes/ADAPTER_MATRIX.md`:
 
-| Agent                     | Tokens per session | Cost       | Plan window % / reset | Source                        |
-| ------------------------- | ------------------ | ---------- | --------------------- | ----------------------------- |
-| Claude Code               | 🔬                 | 🔬         | 🔬                    | events / transcripts / status |
-| Codex                     | 🔬                 | 🔬         | 🔬                    | events / session logs         |
-| Cursor                    | 🔬                 | 🔬         | 🔬                    | events / dashboard only?      |
-| Gemini CLI                | 🔬                 | 🔬         | 🔬                    | stream-json stats             |
-| Junie                     | 🔬                 | 🔬         | 🔬                    | —                             |
-| opencode + Ollama (local) | 🔬                 | $0 (local) | n/a                   | events / Ollama counts        |
-| Antigravity               | 🔬                 | 🔬         | 🔬                    | observe only                  |
+| Agent                           | Tokens per session           | Cost          | Plan window % / reset              | Source                        |
+| ------------------------------- | ---------------------------- | ------------- | ---------------------------------- | ----------------------------- |
+| Claude Code                     | reported                     | reported      | reported (`rate_limit_event`)      | stream (+ transcripts)        |
+| Codex                           | reported                     | estimated     | parsed_log (session `rate_limits`) | stream + session log          |
+| Cursor                          | unverified                   | unverified    | unverified                         | not logged in during spike    |
+| Gemini CLI                      | unverified                   | unverified    | unverified                         | personal accounts unsupported |
+| Junie                           | unverified (`llmUsage`)      | unverified    | unverified                         | account blocked during spike  |
+| Local (Codex/opencode + Ollama) | reported                     | reported ($0) | unavailable                        | stream                        |
+| Antigravity                     | reported (per step + result) | estimated     | unverified                         | stream                        |
+
+> Accounting traps (spikes): Claude `result.usage` is the **last turn only**, so use `modelUsage` (includes
+> subagents). Codex loses a cancelled turn's usage from the stream; it's only in the session log.
 
 ## Data model (extends `rook-protocol`)
 

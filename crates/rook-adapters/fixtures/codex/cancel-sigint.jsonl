@@ -1,0 +1,4 @@
+{"_fixture":{"agent":"codex","version":"0.172.0","capturedAt":"2026-11-28","command":"codex exec --json ... then SIGINT"}}
+{"type":"thread.started","thread_id":"01a2236b-9979-7182-963c-4d7f349fb616"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Exceeded skills context budget. All skill descriptions were removed and 96 additional skills were not included in the model-visible skills list."}}

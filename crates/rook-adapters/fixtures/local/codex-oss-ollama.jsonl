@@ -1,0 +1,6 @@
+{"_fixture":{"agent":"local","version":"codex 0.172.0 + ollama 0.40.19 llama3.1 8k","capturedAt":"2026-11-28","command":"CODEX_HOME=<isolated> codex exec --json --oss --local-provider ollama -m <llama3.1 8k ctx>"}}
+{"type":"thread.started","thread_id":"01a2236e-0729-7ea2-9920-f17915026ca1"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `rook-spike-llama3.1-8k:latest` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"It seems like the tool call response failed to parse the arguments. The \"tty\" parameter is expected to be a boolean value, but it was given as a string \"True\".\n\nLet me retry the command with the correct boolean value:\n\n{\"name\": \"exec_command\", \"parameters\": {\"cmd\":\"cat README.md\",\"sandbox_permissions\":\"use_default\",\"shell\":\"zsh\",\"tty\":true,\"workdir\":\"<WORKSPACE>/sample-repo\"}}"}}
+{"type":"turn.completed","usage":{"input_tokens":4554,"cached_input_tokens":52,"cache_write_input_tokens":0,"output_tokens":232,"reasoning_output_tokens":0}}
