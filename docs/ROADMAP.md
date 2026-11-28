@@ -17,6 +17,8 @@ Each phase ends with something usable and the memory benchmark passing.
 - Spikes also cover the context tools (Serena, Context7): maintenance, license, memory use, per-session MCP config
 - Exit: empty app under the idle memory budget; adapter matrix filled in; security CI green
 
+- Measured idle memory (2026-11-28): macOS ~71 MB; Linux ~200 MB on CI (WebKitGTK). Linux CI gate set to a 220 MB baseline; target stays 120 MB.
+
 ## Phase 1 – Core daemon (`rookd`, Rust)
 
 - Runs as a background service (launchd/systemd); the desktop UI connects over local IPC
@@ -111,6 +113,8 @@ Each phase ends with something usable and the memory benchmark passing.
 - Editor pane (CodeMirror 6), git UI (diffs, PRs), drag & drop, highlight-to-context, theming
 
 ## Later
+
+- **Linux memory work (120 MB target):** have the app itself disable the DMA-BUF renderer when appropriate, tune the WebKitGTK cache model and hardware-acceleration policy, then lower the `bench/budgets.toml` Linux baseline step by step
 
 - End-to-end encryption of synced content
 - Multiple worker computers with capability-based task routing

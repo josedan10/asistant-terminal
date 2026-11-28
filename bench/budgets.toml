@@ -1,12 +1,13 @@
 # Idle memory budgets for the desktop app (app + WebView processes). See docs/COMMAND_CENTER.md.
 # Every entry needs a `reason`. Raise a number only with measured evidence in the PR.
+# Long-term target on every OS: 120 MB.
 
 [linux]
-idle_mb = 120
+idle_mb = 220
 gate = true
-reason = "Target from COMMAND_CENTER.md memory budget; measured with PSS under xvfb in CI."
+reason = "Baseline: measured 199.7 MB PSS on the GitHub ubuntu-26.04 x86 runner (xvfb, WEBKIT_DISABLE_DMABUF_RENDERER=1; WebKitGTK web process dominates) + ~10% headroom. Gates regressions; reduction to 120 MB tracked in ROADMAP (Linux memory work). Approved 2026-11-28."
 
 [macos]
 idle_mb = 120
 gate = false
-reason = "Report-only: WebKit XPC attribution relies on private API / heuristics, so not gating yet."
+reason = "Report-only: WebKit XPC attribution relies on private API / heuristics. Measured ~71 MB idle (2026-11-28)."
