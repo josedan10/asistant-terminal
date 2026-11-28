@@ -116,7 +116,7 @@ asistant-terminal/
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------ |
 | Claude Code   | `claude -p "…" --output-format stream-json --verbose --strict-mcp-config --mcp-config …`; plan windows via `rate_limit_event` | 1    | ✅ (spike)                     |
 | Codex         | `codex exec --json --sandbox …` + session log (`rate_limits`)                                                                 | 1    | ✅ (spike)                     |
-| Cursor        | `cursor-agent -p --output-format stream-json`                                                                                 | 1    | ⏳ unverified (not logged in)  |
+| Cursor        | `agent -p --output-format stream-json --trust --mode plan` (CLI command `agent`)                                              | 1    | ⏳ unverified (not logged in)  |
 | Gemini CLI    | `--acp` / `-o stream-json`; **personal accounts no longer supported → use Antigravity**                                       | 1    | ⚠️ API-key/Vertex only         |
 | Junie         | `--output-format=json-stream` / `--acp`, isolated locations                                                                   | 1    | ⏳ blocked (JetBrains account) |
 | Antigravity   | **`agy -p --output-format stream-json --mode plan`** / `agy acp` (real CLI)                                                   | 1    | ✅ (spike)                     |
