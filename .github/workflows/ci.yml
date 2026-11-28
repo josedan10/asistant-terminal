@@ -147,6 +147,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build release desktop app
         run: pnpm --filter desktop tauri build --no-bundle
+      - name: Allow unprivileged user namespaces (WebKitGTK's bubblewrap sandbox needs them)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Idle memory benchmark (gated by bench/budgets.toml)
         env:
           # Headless WebKitGTK: the DMA-BUF renderer can stall without a GPU (known Tauri issue).
