@@ -1,0 +1,171 @@
+//! End-to-end runs of the bench binary against tiny shell "apps".
+use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
+
+use assert_cmd::Command;
+
+struct Tmp(PathBuf);
+impl Tmp {
+    fn new(tag: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("rook-bench-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Tmp(p)
+    }
+    fn budgets(&self, idle_mb: f64, gate: bool) -> PathBuf {
+        let path = self.0.join("budgets.toml");
+        let os = std::env::consts::OS;
+        std::fs::write(
+            &path,
+            format!("[{os}]\nidle_mb = {idle_mb}\ngate = {gate}\nreason = \"test\"\n"),
+        )
+        .unwrap();
+        path
+    }
+    fn reports(&self) -> Vec<PathBuf> {
+        let out = self.0.join("out");
+        std::fs::read_dir(&out)
+            .map(|d| d.map(|e| e.unwrap().path()).collect())
+            .unwrap_or_default()
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn bench(tmp: &Tmp, budgets: &Path, script: &str, extra: &[&str]) -> assert_cmd::assert::Assert {
+    let mut cmd = Command::cargo_bin("rook-bench").unwrap();
+    cmd.args(["--app", "/bin/sh", "--budgets"])
+        .arg(budgets)
+        .arg("--out-dir")
+        .arg(tmp.0.join("out"))
+        .args([
+            "--settle-secs",
+            "0",
+            "--sample-secs",
+            "1",
+            "--interval-ms",
+            "100",
+        ])
+        .args(if extra.contains(&"--ready-timeout-secs") {
+            &[][..]
+        } else {
+            &["--ready-timeout-secs", "5"][..]
+        })
+        .args(extra)
+        .args(["--", "-c", script])
+        .timeout(std::time::Duration::from_secs(30));
+    cmd.assert()
+}
+
+/// A `sleep` command unique to this test process, so leftover processes from other
+/// runs can never satisfy (or break) the liveness checks.
+fn unique_sleep(base: u32) -> String {
+    format!("sleep {base}.{:06}", std::process::id() % 1_000_000)
+}
+
+fn alive(pattern: &str) -> bool {
+    StdCommand::new("pgrep")
+        .args(["-f", pattern])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[test]
+fn report_produced_including_child_processes_and_tree_cleaned_up() {
+    let tmp = Tmp::new("ok");
+    let budgets = tmp.budgets(100_000.0, true);
+    // The child `sleep` stands in for a WebView process.
+    let child = unique_sleep(41);
+    bench(
+        &tmp,
+        &budgets,
+        &format!("{child} & sleep 0.3; echo ROOK_READY 5; wait"),
+        &[],
+    )
+    .success();
+
+    let reports = tmp.reports();
+    assert_eq!(reports.len(), 1, "exactly one report");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&reports[0]).unwrap()).unwrap();
+    assert!(json["totalP50Mb"].as_f64().unwrap() > 0.0);
+    assert!(json["samples"].as_u64().unwrap() >= 1);
+    assert_eq!(json["gate"], "pass");
+    let names: Vec<&str> = json["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.contains("sleep")),
+        "child process counted: {names:?}"
+    );
+    assert!(json["processes"].as_array().unwrap().len() >= 2);
+    assert!(
+        !alive(&child),
+        "app process tree must be stopped after the run"
+    );
+}
+
+#[test]
+fn over_budget_in_enforce_mode_exits_1_and_still_writes_report() {
+    let tmp = Tmp::new("fail");
+    let budgets = tmp.budgets(0.001, true);
+    bench(&tmp, &budgets, "echo ROOK_READY 1; sleep 41.5", &[]).code(1);
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&tmp.reports()[0]).unwrap()).unwrap();
+    assert_eq!(json["gate"], "fail");
+}
+
+#[test]
+fn over_budget_in_report_only_mode_warns_and_succeeds() {
+    let tmp = Tmp::new("warn");
+    let budgets = tmp.budgets(0.001, false);
+    bench(&tmp, &budgets, "echo ROOK_READY 1; sleep 41.75", &[]).success();
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&tmp.reports()[0]).unwrap()).unwrap();
+    assert_eq!(json["gate"], "warn");
+}
+
+#[test]
+fn ready_timeout_fails_without_a_report() {
+    let tmp = Tmp::new("timeout");
+    let budgets = tmp.budgets(100_000.0, true);
+    let app = unique_sleep(42);
+    bench(&tmp, &budgets, &app, &["--ready-timeout-secs", "1"])
+        .code(2)
+        .stderr(predicates::str::contains("ROOK_READY"));
+    assert!(tmp.reports().is_empty());
+    assert!(!alive(&app), "timed-out app must be stopped");
+}
+
+#[test]
+fn app_exiting_before_ready_fails_fast() {
+    let tmp = Tmp::new("exit");
+    let budgets = tmp.budgets(100_000.0, true);
+    bench(&tmp, &budgets, "exit 3", &[])
+        .code(2)
+        .stderr(predicates::str::contains("exited"));
+    assert!(tmp.reports().is_empty());
+}
+
+#[test]
+fn missing_binary_fails_without_a_report() {
+    let tmp = Tmp::new("missing");
+    let budgets = tmp.budgets(100_000.0, true);
+    Command::cargo_bin("rook-bench")
+        .unwrap()
+        .args(["--app", "/nonexistent/rook-desktop", "--budgets"])
+        .arg(&budgets)
+        .arg("--out-dir")
+        .arg(tmp.0.join("out"))
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains("/nonexistent/rook-desktop"));
+    assert!(tmp.reports().is_empty());
+}

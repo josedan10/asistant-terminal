@@ -1,0 +1,12 @@
+# Idle memory budgets for the desktop app (app + WebView processes). See docs/COMMAND_CENTER.md.
+# Every entry needs a `reason`. Raise a number only with measured evidence in the PR.
+
+[linux]
+idle_mb = 120
+gate = true
+reason = "Target from COMMAND_CENTER.md memory budget; measured with PSS under xvfb in CI."
+
+[macos]
+idle_mb = 120
+gate = false
+reason = "Report-only: WebKit XPC attribution relies on private API / heuristics, so not gating yet."
