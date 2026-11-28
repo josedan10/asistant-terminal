@@ -4,6 +4,7 @@ import {
   checkIgnorePolicy,
   denyIgnores,
   gitleaksIgnores,
+  inlineSuppressions,
   osvIgnores,
   semgrepIgnores,
 } from "../src/ignore-policy.ts";
@@ -50,5 +51,34 @@ describe("ignore-policy", () => {
     expect(semgrepIgnores("# reason: build output. review-by: 2027-01-01\ndist/\n")).toEqual([]);
     // a justification covers only the next pattern
     expect(semgrepIgnores("# reason: x review-by: 2027-01-01\na/\nb/\n")).toHaveLength(1);
+  });
+});
+
+describe("ignore-policy: inline nosemgrep", () => {
+  const RULE = "// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage";
+
+  it("rejects an unjustified inline suppression", () => {
+    const v = inlineSuppressions("src/a.rs", `fn f() {\n    ${RULE}\n    unsafe { g() };\n}\n`);
+    expect(v).toHaveLength(1);
+    expect(v[0]).toContain("src/a.rs:2");
+  });
+
+  it("accepts a reason + review-by on the line above", () => {
+    const src = `// reason: FFI audited. review-by: 2027-06-01\n${RULE}\nunsafe { g() };\n`;
+    expect(inlineSuppressions("src/a.rs", src)).toEqual([]);
+  });
+
+  it("accepts a justification on the same line", () => {
+    const src = `x(); // nosemgrep: some.rule -- reason: test-only. review-by: 2027-01-01\n`;
+    expect(inlineSuppressions("src/a.ts", src)).toEqual([]);
+  });
+
+  it("does not accept a justification that is too far away", () => {
+    const src = `// reason: x review-by: 2027-01-01\na();\nb();\nc();\n${RULE}\n`;
+    expect(inlineSuppressions("src/a.rs", src)).toHaveLength(1);
+  });
+
+  it("also checks hash comments (yaml, shell)", () => {
+    expect(inlineSuppressions(".github/x.yml", "run: x # nosemgrep: r\n")).toHaveLength(1);
   });
 });

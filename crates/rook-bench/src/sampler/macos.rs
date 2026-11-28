@@ -12,13 +12,17 @@ unsafe extern "C" {
 /// Physical footprint in bytes, or None if the process is gone / not accessible.
 pub fn phys_footprint(pid: u32) -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
-    // SAFETY: `info` is a properly sized, writable rusage_info_v4 and the flavor matches it.
-    let rc =
-        unsafe { proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
+    let buf: *mut c_void = info.as_mut_ptr().cast();
+    // SAFETY: `buf` points to a properly sized, writable rusage_info_v4 and the flavor matches it.
+    // reason: required FFI (libproc/dlsym), audited with SAFETY notes. review-by: 2027-06-01
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let rc = unsafe { proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V4, buf) };
     if rc != 0 {
         return None;
     }
     // SAFETY: proc_pid_rusage returned 0, so the struct was fully initialized.
+    // reason: required FFI (libproc/dlsym), audited with SAFETY notes. review-by: 2027-06-01
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     Some(unsafe { info.assume_init() }.ri_phys_footprint)
 }
 
@@ -32,16 +36,22 @@ fn responsible_fn() -> Option<ResponsibleFn> {
         const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
         let name: &CStr = c"responsibility_get_pid_responsible_for_pid";
         // SAFETY: dlsym with RTLD_DEFAULT and a NUL-terminated name has no other preconditions.
+        // reason: required FFI (libproc/dlsym), audited with SAFETY notes. review-by: 2027-06-01
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let ptr = unsafe { libc::dlsym(RTLD_DEFAULT, name.as_ptr()) };
         (!ptr.is_null()).then_some(ptr as usize)
     });
     // SAFETY: the symbol has the C signature `pid_t f(pid_t)`.
+    // reason: required FFI (libproc/dlsym), audited with SAFETY notes. review-by: 2027-06-01
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     addr.map(|a| unsafe { std::mem::transmute::<usize, ResponsibleFn>(a) })
 }
 
 pub fn responsible_pid(pid: u32) -> Option<u32> {
     let f = responsible_fn()?;
     // SAFETY: plain integer in/out call.
+    // reason: required FFI (libproc/dlsym), audited with SAFETY notes. review-by: 2027-06-01
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let r = unsafe { f(pid as c_int) };
     (r > 0).then_some(r as u32)
 }

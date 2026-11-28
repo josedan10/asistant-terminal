@@ -4,13 +4,15 @@ use std::process::Command as StdCommand;
 
 use assert_cmd::Command;
 
-struct Tmp(PathBuf);
+/// A securely created, uniquely named temp dir (removed on drop).
+struct Tmp(PathBuf, #[allow(dead_code)] tempfile::TempDir);
 impl Tmp {
     fn new(tag: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("rook-bench-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
-        Tmp(p)
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("rook-bench-{tag}-"))
+            .tempdir()
+            .unwrap();
+        Tmp(dir.path().to_path_buf(), dir)
     }
     fn budgets(&self, idle_mb: f64, gate: bool) -> PathBuf {
         let path = self.0.join("budgets.toml");
@@ -27,11 +29,6 @@ impl Tmp {
         std::fs::read_dir(&out)
             .map(|d| d.map(|e| e.unwrap().path()).collect())
             .unwrap_or_default()
-    }
-}
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -168,4 +165,19 @@ fn missing_binary_fails_without_a_report() {
         .code(2)
         .stderr(predicates::str::contains("/nonexistent/rook-desktop"));
     assert!(tmp.reports().is_empty());
+}
+
+#[test]
+fn ready_failure_includes_the_apps_stderr_tail() {
+    let tmp = Tmp::new("stderr");
+    let budgets = tmp.budgets(100_000.0, true);
+    let app = unique_sleep(43);
+    bench(
+        &tmp,
+        &budgets,
+        &format!("echo 'webkit: renderer stalled' >&2; {app}"),
+        &["--ready-timeout-secs", "1"],
+    )
+    .code(2)
+    .stderr(predicates::str::contains("webkit: renderer stalled"));
 }
