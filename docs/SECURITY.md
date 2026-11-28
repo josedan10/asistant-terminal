@@ -36,7 +36,7 @@ egress) is made by deterministic code in `rookd`. The model can only _request_ a
 
 ## Spike findings (2026-11-28)
 
-- Antigravity's default print mode **edited a file without asking**. Rook always passes an explicit restricted
+- Antigravity's and Cursor's default headless modes **edited files without asking** (Cursor also ran a shell write). Rook always passes an explicit restricted
   mode and its policy engine is authoritative.
 - Agents inherit the user's global MCP servers and hooks (Codex wrote into the user's memory store). Agents run
   only with an isolated Rook profile (T4).

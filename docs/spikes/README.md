@@ -13,8 +13,8 @@ Reports: [claude](claude.md) · [codex](codex.md) · [cursor](cursor.md) · [gem
    - Global skills cost **57k–79k input tokens** for a one-line read. An isolated Codex home cut that by **95%**.
    - This becomes a Phase 1/2 requirement: a per-agent **Rook profile** (MCP, hooks, skills, settings) and a CI test
      that no user-global server is reachable.
-2. **Headless defaults differ, and one is unsafe.** Claude denies edits, and Codex's read-only sandbox blocks them, but
-   **Antigravity's default print mode edited a file without asking**. Rook always passes an explicit
+2. **Headless defaults differ, and two are unsafe.** Claude denies edits, and Codex's read-only sandbox blocks them, but
+   **Antigravity and Cursor edited files without asking in their default modes** (Cursor also ran a shell write). Rook always passes an explicit
    restricted mode, and its policy engine is authoritative (`SECURITY.md` T2).
 3. **Usage accounting has traps.** Claude's `result.usage` is the last turn only (use `modelUsage`, which includes
    subagents). Codex loses a cancelled turn's usage from the stream (it's only in the session log). Antigravity

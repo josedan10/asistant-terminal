@@ -29,7 +29,7 @@ matrix in `docs/spikes/ADAPTER_MATRIX.md`:
 | ------------------------------- | ---------------------------- | ------------- | ---------------------------------- | ----------------------------- |
 | Claude Code                     | reported                     | reported      | reported (`rate_limit_event`)      | stream (+ transcripts)        |
 | Codex                           | reported                     | estimated     | parsed_log (session `rate_limits`) | stream + session log          |
-| Cursor                          | unverified                   | unverified    | unverified                         | not logged in during spike    |
+| Cursor                          | reported                     | estimated     | unavailable                        | stream (`result.usage`)       |
 | Gemini CLI                      | unverified                   | unverified    | unverified                         | personal accounts unsupported |
 | Junie                           | unverified (`llmUsage`)      | unverified    | unverified                         | account blocked during spike  |
 | Local (Codex/opencode + Ollama) | reported                     | reported ($0) | unavailable                        | stream                        |

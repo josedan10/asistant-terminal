@@ -1,51 +1,68 @@
 # Spike: Cursor CLI
 
-> **Unverified:** the Cursor CLI was not logged in on 2026-11-28 (`agent status` → "Not logged in").
-> Use the **`agent`** command (2026.11.22). `cursor-agent` is an older install (2026.01.23). Everything below comes
-> from `agent --help`. Re-run the live capture after `agent login` or with `CURSOR_API_KEY` / `--api-key`.
+> Captured 2026-11-28 with the **`agent`** command (2026.11.22). `cursor-agent` 2026.01.23 is an older install.
+> Fixtures: `crates/rook-adapters/fixtures/cursor/` (basic in plan mode, default-mode edit, SIGINT).
 
 ## Invocation
 
-`agent -p "<prompt>" --output-format stream-json --trust --workspace <dir> --mode plan [--stream-partial-output] [--model <m>]`.
-`--trust` skips the workspace-trust prompt in headless runs. `--mode plan` keeps it read-only.
+```bash
+agent -p "<prompt>" --output-format stream-json --trust --workspace <dir> --mode plan [--model <m>]
+```
+
+- `--trust` skips the workspace-trust prompt in headless runs. `--mode plan` keeps the run read-only.
+- `--stream-partial-output` adds text deltas. Auth comes from `agent login` or `CURSOR_API_KEY` / `--api-key`.
+- **Isolation gap:** the user's global `engram` MCP server loaded and was called (`mem_context`, a read).
 
 ## Event schema
 
-Unverified: no live capture yet. `stream-json` exists, and `--stream-partial-output` adds text deltas.
+NDJSON:
+
+- `system/init{session_id, model ("Auto"), permissionMode, cwd, apiKeySource}`
+- `user`
+- `thinking/delta`, `thinking/completed`
+- `assistant`
+- `tool_call/started` and `tool_call/completed`, with `tool_call.{readToolCall|globToolCall|shellToolCall|editToolCall|
+  mcpToolCall|getMcpToolsToolCall}{args, result}`
+- `result/success{duration_ms, session_id, request_id, usage}`
 
 ## Subagents
 
-Unverified: no subagent flag is documented in `--help`. Needs a live capture.
+N/A: not observed. Both runs were single-agent and no subagent event types appeared.
 
 ## Approvals
 
-Unverified. Documented: `--mode plan`, `-f/--force` ("force allow commands unless explicitly denied"),
-`--sandbox <mode>`, and `--approve-mcps`. Rook must never pass `--force`; it should use the sandbox plus its own policy engine.
+**Security finding: the default mode ran a shell command (`printf … >> NOTES.md`) and an edit with no approval**,
+even without `--force`. Rook must always pass `--mode plan` for read-only tasks (and never `--force`), and its
+policy engine is authoritative. `init.permissionMode` reports the active mode.
 
 ## Token usage
 
-Unverified: no live capture yet.
+Reported. `result.usage{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens}`. Basic read:
+25,151 in / 295 out / 7,424 cache read / 185 reasoning.
 
 ## Cost
 
-Unverified: no live capture yet.
+Unavailable in the stream, so it is **estimated** from tokens. Cursor plans are request-based, so cost per request
+also needs the plan's pricing.
 
 ## Plan usage
 
-Unverified: no live capture yet. Cursor plans are request-based, so this probably needs an estimate or the dashboard.
+Unavailable in the stream. There are no plan or quota fields; Cursor's dashboard is the only source found.
 
 ## MCP injection
 
-Unverified. `--approve-mcps` exists; how per-session config works is unknown.
+Global servers load by default (the user's `engram`). `--approve-mcps` auto-approves servers. Per-session
+config through a Rook-owned workspace or profile `mcp.json` is unverified (Phase 2).
 
 ## Cancel/Resume
 
-Unverified for cancel. Resume: `--resume [chatId]` and `--continue` are documented.
+SIGINT exits with code **130** and **no `result`** event, so the cancelled turn's usage is lost (as with Codex).
+Resume: `--resume [chatId]` / `--continue`.
 
 ## Process memory
 
-Unverified: not measured, because no session could start.
+**355–721 MB** peak.
 
 ## Version
 
-`agent 2026.11.22-e9042b2` (`cursor-agent 2026.01.23` is an older install).
+`agent 2026.11.22-e9042b2`.

@@ -8,7 +8,7 @@
 | ----------- | ---- | ------------------------------------------------ | -------------------------------------------------------- | ------- | ---------- | ---------- | ----------- |
 | claude      | 1    | 2.1.332                                          | `-p --output-format stream-json --verbose`               | adapter | reported   | reported   | reported    |
 | codex       | 1    | 0.172.0                                          | `exec --json` + session log                              | adapter | reported   | estimated  | parsed_log  |
-| cursor      | 1    | 2026.11.22                                       | `agent -p --output-format stream-json`                   | no      | unverified | unverified | unverified  |
+| cursor      | 1    | 2026.11.22                                       | `agent -p --output-format stream-json`                   | no      | reported   | estimated  | unavailable |
 | gemini      | 1    | 0.71.1                                           | `--acp` / `-o stream-json` (API-key accounts only)       | yes     | unverified | unverified | unverified  |
 | junie       | 1    | 26.11.3                                          | `--output-format=json-stream` / `--acp`                  | yes     | unverified | unverified | unverified  |
 | local       | 1    | codex 0.172.0 / opencode 1.2.24 + ollama 0.40.19 | `codex exec --oss --json` / `opencode run --format json` | no      | reported   | reported   | unavailable |
@@ -30,7 +30,6 @@ data. So:
 
 | Agent  | Blocker                                    | Action                                                             |
 | ------ | ------------------------------------------ | ------------------------------------------------------------------ |
-| cursor | Not logged in                              | `agent login` (or `CURSOR_API_KEY`), then re-run the capture       |
 | gemini | Personal accounts no longer supported      | Use Antigravity, or an API key / Vertex                            |
 | junie  | JetBrains profile name empty; license NONE | Fill in the name at account.jetbrains.com; check the Junie license |
 | local  | `llama3.1` 8B can't drive agent tools      | Pull a tool-capable coder model; `num_ctx` ≥ 16k                   |

@@ -5,7 +5,15 @@ use std::path::{Path, PathBuf};
 use regex::Regex;
 use serde_json::Value;
 
-const AGENTS: [&str; 6] = ["claude", "codex", "gemini", "junie", "local", "antigravity"];
+const AGENTS: [&str; 7] = [
+    "claude",
+    "codex",
+    "cursor",
+    "gemini",
+    "junie",
+    "local",
+    "antigravity",
+];
 
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
@@ -212,6 +220,50 @@ fn codex_cancel_has_no_turn_completed() {
     let ev = events("codex/cancel-sigint.jsonl");
     assert!(
         !ev.iter().any(|e| e["type"] == "turn.completed"),
+        "usage is lost on cancel"
+    );
+}
+
+#[test]
+fn cursor_reports_result_usage_and_typed_tool_calls() {
+    let ev = events("cursor/basic-tool-call.jsonl");
+    let init = ev.iter().find(|e| e["type"] == "system").unwrap();
+    assert!(init["permissionMode"].is_string());
+    assert!(
+        ev.iter()
+            .any(|e| e["type"] == "tool_call" && e["tool_call"]["readToolCall"].is_object())
+    );
+    let r = ev.iter().find(|e| e["type"] == "result").unwrap();
+    for k in [
+        "inputTokens",
+        "outputTokens",
+        "cacheReadTokens",
+        "cacheWriteTokens",
+        "reasoningTokens",
+    ] {
+        assert!(r["usage"][k].as_u64().is_some(), "missing {k}");
+    }
+}
+
+#[test]
+fn cursor_default_mode_runs_shell_and_edits_without_approval() {
+    // Security finding: Rook must always launch Cursor with --mode plan and enforce its own policy.
+    let ev = events("cursor/default-mode-edits-without-approval.jsonl");
+    let done = |kind: &str| {
+        ev.iter().any(|e| {
+            e["type"] == "tool_call"
+                && e["subtype"] == "completed"
+                && e["tool_call"][kind].is_object()
+        })
+    };
+    assert!(done("shellToolCall") || done("editToolCall"));
+}
+
+#[test]
+fn cursor_cancel_has_no_result() {
+    let ev = events("cursor/cancel-sigint.jsonl");
+    assert!(
+        !ev.iter().any(|e| e["type"] == "result"),
         "usage is lost on cancel"
     );
 }
