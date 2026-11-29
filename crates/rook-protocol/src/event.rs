@@ -13,6 +13,7 @@ pub enum AgentKind {
     Gemini,
     Antigravity,
     Junie,
+    Grok,
     Local,
     Generic,
 }

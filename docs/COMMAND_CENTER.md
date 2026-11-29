@@ -3,7 +3,7 @@
 ## Vision
 
 This is a terminal built to supervise agents. From one window you can launch, watch, steer and stop
-coding agents (Claude Code, Codex, Cursor, Gemini/Antigravity, Junie and local models) and their
+coding agents (Claude Code, Codex, Cursor, Gemini/Antigravity, Junie, Grok and local models) and their
 subagents. You see what each one is doing and what it needs from you.
 
 The three pillars, in priority order:
@@ -83,6 +83,7 @@ type AgentKind =
   | "gemini"
   | "antigravity"
   | "junie"
+  | "grok"
   | "local"
   | "generic";
 
