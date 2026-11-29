@@ -1,6 +1,6 @@
 # Agent Orchestrator Design
 
-> Superseded in part by `COMMAND_CENTER.md` (adapter tiers, event model). Orchestrator work is now Phase 6.
+> Superseded in part by `COMMAND_CENTER.md` (adapter tiers, event model). Orchestrator work is now Phase 6. Role assignments and fallbacks: `AGENT_ROLES.md`.
 
 ## Goal
 

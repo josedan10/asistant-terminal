@@ -66,7 +66,7 @@ Each phase ends with something usable and the memory benchmark passing.
 ## Phase 6 – Task backlog & autonomous runner
 
 - Task model + backlog in the cloud; leases with heartbeat
-- Task Runner in `rookd`: claim → worktree/branch → dispatch (rule-based) → monitor → push branch / open PR → `review`
+- Task Runner in `rookd`: claim → worktree/branch → dispatch by role profile (`AGENT_ROLES.md`) → monitor → push branch / open PR → `review`
 - Autonomy levels (`supervised` / `auto_safe` / `full`), budgets (USD, tokens, time), timeouts, global kill switch
 - Token usage rolled up per task (all sessions + subagents); usage alerts; defer tasks when an agent's plan window is ≥ 90%
 - Context Packs per task (repo map + candidate files + decisions) and the rook MCP

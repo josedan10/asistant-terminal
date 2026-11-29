@@ -105,6 +105,7 @@ jobs:
       - run: pnpm --filter @rook/checks check ignore-policy
       - run: pnpm --filter @rook/checks check exact-versions
       - run: pnpm --filter @rook/checks check spike-lint
+      - run: pnpm --filter @rook/checks check agent-roles
 
   desktop:
     name: desktop (${{ matrix.os }})

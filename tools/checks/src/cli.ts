@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { checkAgentRoles } from "./agent-roles.ts";
 import { checkExactVersions } from "./exact-versions.ts";
 import { checkIgnorePolicy } from "./ignore-policy.ts";
 import { checkNodeVersion } from "./node-version.ts";
@@ -35,6 +36,7 @@ const checks: Record<string, Check> = {
   sanitize: (args) => sanitizeFile(args),
   "review-gate": (args) => reviewGate(args),
   "spike-lint": () => checkSpikes(root),
+  "agent-roles": () => checkAgentRoles(root),
 };
 
 export function register(name: string, check: Check): void {
