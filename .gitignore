@@ -10,3 +10,4 @@ target/
 bench/out/
 apps/desktop/src-tauri/gen/
 *.tsbuildinfo
+.rook-review/
