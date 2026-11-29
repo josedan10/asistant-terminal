@@ -26,6 +26,13 @@
         "codeql": {},
         "zizmor": {}
       }
+    },
+    "ai-review.yml": {
+      "triggers": ["pull_request"],
+      "jobs": {
+        "grok-review": {},
+        "post-review": {}
+      }
     }
   },
   "dependabotEcosystems": ["cargo", "npm", "github-actions"]

@@ -42,6 +42,23 @@ egress) is made by deterministic code in `rookd`. The model can only _request_ a
   only with an isolated Rook profile (T4).
 - Serena v2's MCP tool runs arbitrary Python on the host, so it is not used by default (T1/T4).
 
+## AI code review in CI (`ai-review.yml`)
+
+Grok Build reviews pull requests, **limited to the changed code**. It is advisory, never blocking.
+
+- **Scope is enforced by code, not the prompt:** `review-gate` parses the diff and drops every finding that isn't on
+  an added/changed line. New pushes review only the new commits.
+- **Prompt injection (T1):** the diff and files are untrusted data. Grok runs with read-only tools (`read_file`,
+  `grep`, `list_dir`), no shell, subagents, memory or web, and an 8-turn / 15-minute limit. Its output is schema-validated,
+  capped at 20 comments, and `@mentions` are neutralized.
+- **Privilege split:** the job that runs Grok has `contents: read` only and gets just `XAI_API_KEY`. A separate
+  `post-review` job (the only one with `pull-requests: write`) posts the gated result and never runs Grok or repository code.
+  Checkout does not persist credentials. `workflow-lint` fails CI if an AI step can read a GitHub token (step, job or
+  workflow `env`).
+- **Supply chain (T8):** the `grok` binary is pinned to a version and verified against its SHA-256.
+- **Forks and drafts are skipped** (no secrets on fork PRs). The job is a no-op when `XAI_API_KEY` isn't set.
+- **Data:** the PR diff is sent to xAI. Don't enable it on repositories whose code may not leave GitHub.
+
 ## Sandboxing agents (defence in depth)
 
 1. Git worktree per task (already in the plan).

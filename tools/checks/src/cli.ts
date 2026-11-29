@@ -5,6 +5,7 @@ import { checkExactVersions } from "./exact-versions.ts";
 import { checkIgnorePolicy } from "./ignore-policy.ts";
 import { checkNodeVersion } from "./node-version.ts";
 import type { CheckResult } from "./result.ts";
+import { reviewGate } from "./review/gate.ts";
 import { sanitizeFile } from "./sanitize.ts";
 import { checkSpikes } from "./spike-lint.ts";
 import { checkTauriHardening, loadTauriInput } from "./tauri-hardening.ts";
@@ -32,6 +33,7 @@ const checks: Record<string, Check> = {
   "ignore-policy": () => checkIgnorePolicy(root),
   "exact-versions": () => checkExactVersions(root),
   sanitize: (args) => sanitizeFile(args),
+  "review-gate": (args) => reviewGate(args),
   "spike-lint": () => checkSpikes(root),
 };
 
