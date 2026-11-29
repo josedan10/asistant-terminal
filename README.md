@@ -4,7 +4,7 @@ Lightweight, cross-platform terminal built with **Tauri**, with **Rook** as its 
 
 A mobile app lets you monitor progress and queue backlog tasks that your connected computer picks up and works through while you're away. Any MCP-capable assistant (ChatGPT, Claude, …) can connect to it to browse your projects and queue tasks.
 
-See `docs/COMMAND_CENTER.md`, `docs/REMOTE_AND_MOBILE.md`, `docs/CONTEXT_OPTIMIZATION.md`, `docs/MCP_GATEWAY.md`, `docs/SECURITY.md`, `docs/USAGE_MONITORING.md` and `docs/ROADMAP.md`.
+See `docs/COMMAND_CENTER.md`, `docs/REMOTE_AND_MOBILE.md`, `docs/CONTEXT_OPTIMIZATION.md`, `docs/MCP_GATEWAY.md`, `docs/SECURITY.md`, `docs/USAGE_MONITORING.md`, `docs/AGENT_ROLES.md` and `docs/ROADMAP.md`.
 
 ## Features (planned)
 
