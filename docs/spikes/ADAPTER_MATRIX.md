@@ -11,7 +11,7 @@
 | cursor      | 1    | 2026.11.22                                       | `agent -p --output-format stream-json`                        | no      | reported   | estimated  | unavailable |
 | gemini      | 1    | 0.71.1                                           | `--acp` / `-o stream-json` (API-key accounts only)            | yes     | unverified | unverified | unverified  |
 | junie       | 1    | 26.11.3                                          | `--output-format=json-stream` / `--acp`                       | yes     | unverified | unverified | unverified  |
-| grok        | 1    | 1.0.92                                           | `grok -p --output-format streaming-json` / `grok agent stdio` | yes     | reported   | estimated  | unverified  |
+| grok        | 1    | 1.0.92                                           | `grok -p --output-format streaming-json` / `grok agent stdio` | yes     | reported   | reported   | unverified  |
 | local       | 1    | codex 0.172.0 / opencode 1.2.24 + ollama 0.40.19 | `codex exec --oss --json` / `opencode run --format json`      | no      | reported   | reported   | unavailable |
 | antigravity | 1    | 1.5.19                                           | `agy -p --output-format stream-json` / `agy acp`              | yes     | reported   | estimated  | unverified  |
 

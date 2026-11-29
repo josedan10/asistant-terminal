@@ -65,7 +65,9 @@ Reported, per response (`usage` / `response_completed`), per turn (`turn_complet
 
 ## Cost
 
-Unavailable: no cost fields. It is **estimated** from tokens and the xAI price table.
+Reported in **`--output-format json`** mode: `total_cost_usd` (plus `total_cost_usd_ticks` and `modelUsage`). For example,
+an AI review of a ~700-line diff cost **$0.57** with `grok-4.7-build-fast` at low effort. The `streaming-json`
+and ACP streams carry tokens but no cost, so the adapter reads cost from the final JSON result or estimates it.
 
 ## Plan usage
 
@@ -89,7 +91,9 @@ SIGINT exits with code **130**, but still emits `end{stopReason:"cancelled", usa
 
 ## Version
 
-`grok 1.0.92 (b06756fd6256)`, model `grok-4.7`.
+`grok 1.0.92 (b06756fd6256)`, model `grok-4.7`. Models: `grok-4.7`, `grok-4.7-build-fast`, `grok-4.6`, `grok-4.5`
+(`grok models`). `grok-4.7` at default effort can reason for >10 min on large prompts, so use `--effort` and/or
+`grok-4.7-build-fast` for bounded jobs.
 
 ## Grok Bot
 
