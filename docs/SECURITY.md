@@ -62,6 +62,13 @@ Grok Build reviews pull requests, **limited to the changed code**. It is advisor
 - **Forks and drafts are skipped** (no secrets on fork PRs). The job is a no-op when `XAI_API_KEY` isn't set.
 - **Data:** the PR diff is sent to xAI. Don't enable it on repositories whose code may not leave GitHub.
 
+## Codex code review (GitHub integration)
+
+Codex (included in the ChatGPT plan) also reviews pull requests through its GitHub integration, outside our
+workflows. It reviews the PR diff, posts only P0/P1 issues, and follows `## Code Review Rules` in `AGENTS.md`
+(changed lines only, security first). Nothing enforces the scope in code here, so its comments stay advisory, like
+the Grok review. Enable at chatgpt.com/settings/code-review; trigger manually with `@codex review`.
+
 ## Sandboxing agents (defence in depth)
 
 1. Git worktree per task (already in the plan).
