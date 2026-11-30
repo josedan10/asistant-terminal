@@ -107,3 +107,10 @@ mod props {
         }
     }
 }
+
+#[test]
+fn grok_is_a_supported_agent_kind() {
+    let k: AgentKind = serde_json::from_str("\"grok\"").unwrap();
+    assert_eq!(k, AgentKind::Grok);
+    assert_eq!(serde_json::to_string(&AgentKind::Grok).unwrap(), "\"grok\"");
+}
