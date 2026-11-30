@@ -6,7 +6,7 @@ Each phase ends with something usable and the memory benchmark passing.
 
 ## Phase 0 – Foundation & integration spikes
 
-- Monorepo per `TECH_STACK.md`; toolchain: rustup (Rust stable), Node 24 LTS, pnpm, just, lefthook
+- Monorepo per `TECH_STACK.md`; toolchain: rustup (Rust stable), Node 26 LTS, pnpm, just, lefthook
 - Scaffold Tauri 2 + React + TS + Vite (see `TAURI_SETUP.md`)
 - Memory/perf benchmark harness (RSS, frame time) in CI from day one
 - **Spikes (time-boxed, a written note for each):** for Claude Code, Codex, Cursor CLI, Gemini CLI,
