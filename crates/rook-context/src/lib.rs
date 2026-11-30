@@ -1,5 +1,6 @@
 //! Context Broker (Phase 2+): builds lean, task-scoped context for agents.
 
+pub mod mcp;
 pub mod outline;
 pub mod read;
 pub mod scope;
