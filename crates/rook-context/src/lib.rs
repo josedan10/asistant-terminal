@@ -1,5 +1,7 @@
 //! Context Broker (Phase 2+): builds lean, task-scoped context for agents.
 
+pub mod scope;
+
 /// Default token budget for a task's context pack brief.
 pub const DEFAULT_PACK_TOKEN_BUDGET: usize = 3_000;
 
