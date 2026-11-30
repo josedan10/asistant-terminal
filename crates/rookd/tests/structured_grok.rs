@@ -70,6 +70,7 @@ fn env(tools: Vec<ToolRule>, timeout_secs: Option<u64>) -> Env {
         }],
         tools,
         approval_timeout_secs: timeout_secs,
+        ..Default::default()
     };
     let parent = vec![
         (

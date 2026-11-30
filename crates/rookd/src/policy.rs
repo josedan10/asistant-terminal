@@ -9,8 +9,12 @@
 //! Tool rules (`tools`) settle an agent's permission requests the same way: the first rule whose
 //! `tool` equals the tool's name decides; no match means the request waits in the approvals
 //! inbox, for at most `approvalTimeoutSecs` (then it is denied).
+//!
+//! Context7 (remote library docs, R12) is off unless a project opts in: `context7Projects` lists
+//! absolute project directories, and sessions whose cwd is inside one get the Context7 MCP server.
+//! The list lives in the user's policy, so a repository cannot opt itself in.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +53,9 @@ pub struct Policy {
     pub tools: Vec<ToolRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_timeout_secs: Option<u64>,
+    /// Projects (absolute directories) whose sessions get the Context7 docs MCP server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context7_projects: Vec<PathBuf>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,6 +79,7 @@ impl Default for Policy {
                 .collect(),
             tools: Vec::new(),
             approval_timeout_secs: None,
+            context7_projects: Vec::new(),
         }
     }
 }
@@ -132,6 +140,19 @@ impl Policy {
                 .unwrap_or(APPROVAL_TIMEOUT_SECS)
                 .max(1),
         )
+    }
+
+    /// Whether a session working in `cwd` gets Context7: `cwd` is inside an opted-in project.
+    /// Paths are compared after resolving symlinks and `..`; relative entries never match.
+    pub fn context7_for(&self, cwd: &Path) -> bool {
+        let Ok(cwd) = cwd.canonicalize() else {
+            return false;
+        };
+        self.context7_projects
+            .iter()
+            .filter(|p| p.is_absolute())
+            .filter_map(|p| p.canonicalize().ok())
+            .any(|p| cwd.starts_with(p))
     }
 
     fn verdict(&self, program: &str, cwd: &Path, worktree: &Path) -> Verdict {
@@ -267,5 +288,29 @@ mod tests {
             ..Policy::default()
         };
         assert_eq!(zero.approval_timeout(), std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn context7_is_only_for_opted_in_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let other = dir.path().join("application");
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let path = dir.path().join("policy.json");
+        let json = serde_json::json!({"rules": [], "context7Projects": [app, "relative/app"]});
+        std::fs::write(&path, json.to_string()).unwrap();
+        let p = Policy::load(&path).unwrap();
+        assert!(p.context7_for(&app));
+        assert!(p.context7_for(&app.join("src")));
+        assert!(p.context7_for(&app.join("src/../src")));
+        assert!(
+            !p.context7_for(&other),
+            "a shared name prefix is not inside"
+        );
+        assert!(!p.context7_for(dir.path()));
+        assert!(!p.context7_for(&dir.path().join("relative/app")));
+        assert!(!p.context7_for(&app.join("missing")));
+        assert!(!Policy::default().context7_for(&app), "off by default");
     }
 }
