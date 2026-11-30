@@ -12,7 +12,7 @@ See `docs/COMMAND_CENTER.md`, `docs/REMOTE_AND_MOBILE.md`, `docs/CONTEXT_OPTIMIZ
 - Lightweight editor (CodeMirror)
 - AI panel with:
   - Free model for instruction improvement (human-in-the-loop)
-  - Multi-agent support (Claude, Grok, Gemini, Codex, Junie)
+  - Multi-agent support (Claude, Codex, Cursor, Grok, Antigravity)
   - Orchestrator for task routing
 - Drag & drop files
 - Highlight code and send to AI context
