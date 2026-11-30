@@ -73,8 +73,9 @@ fn service(paths: &Paths, action: ServiceAction) -> ExitCode {
             std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?,
         );
         Ok(Spec {
-            // Reviewed: the path is canonicalized and `check_exe` below refuses binaries other
-            // users could replace, so the service never runs an attacker-controlled file.
+            // The path is canonicalized and `check_exe` below refuses binaries other users could
+            // replace, so the service never runs an attacker-controlled file.
+            // reason: service file must name this binary; guarded by check_exe. review-by: 2027-05-30
             // nosemgrep: rust.lang.security.current-exe.current-exe
             exe: std::env::current_exe()?.canonicalize()?,
             rook_home: std::env::var_os("ROOK_HOME").map(Into::into),
