@@ -43,6 +43,11 @@ pub fn all_kinds() -> Vec<EventKind> {
             action: "rm -rf build".into(),
             risk: Some(Risk::High),
         },
+        EventKind::ApprovalResolved {
+            id: "a1".into(),
+            allowed: false,
+            by: Decider::Timeout,
+        },
         EventKind::PermissionDenied {
             id: "t2".into(),
             tool: "Edit".into(),

@@ -46,6 +46,20 @@ pub enum Risk {
     High,
 }
 
+/// Who settled an approval request.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Decider {
+    /// A person, from the approvals inbox.
+    User,
+    /// A policy rule, without asking.
+    Policy,
+    /// Nobody answered in time: denied.
+    Timeout,
+    /// The session ended first: denied.
+    SessionEnded,
+}
+
 /// A normalized event emitted by any agent adapter.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +114,12 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         risk: Option<Risk>,
+    },
+    /// The answer to an [`EventKind::ApprovalRequest`] with the same id.
+    ApprovalResolved {
+        id: String,
+        allowed: bool,
+        by: Decider,
     },
     /// The agent's own permission system refused a tool call (no approval was asked).
     PermissionDenied {

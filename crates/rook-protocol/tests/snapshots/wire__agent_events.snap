@@ -77,6 +77,18 @@ expression: events
     "agent": "claude",
     "ts": 1764000000000,
     "kind": {
+      "type": "approval_resolved",
+      "id": "a1",
+      "allowed": false,
+      "by": "timeout"
+    }
+  },
+  {
+    "sessionId": "s1",
+    "parentId": "p0",
+    "agent": "claude",
+    "ts": 1764000000000,
+    "kind": {
       "type": "permission_denied",
       "id": "t2",
       "tool": "Edit",
