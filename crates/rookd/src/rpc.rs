@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use rook_adapters::codex::Sandbox;
 use rook_protocol::AgentKind;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -135,6 +136,8 @@ struct StartParams {
     adapter: Option<Adapter>,
     prompt: Option<String>,
     model: Option<String>,
+    /// Codex only: `read-only` (default) or `workspace-write`.
+    sandbox: Option<Sandbox>,
     cwd: PathBuf,
     worktree: Option<PathBuf>,
     #[serde(default)]
@@ -197,8 +200,8 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
         (Some(_), Some(_)) => return bad("give either command or adapter, not both"),
         (None, None) => return bad("command or adapter is required"),
         (Some(command), None) => {
-            if p.prompt.is_some() || p.model.is_some() {
-                return bad("prompt and model go with an adapter");
+            if p.prompt.is_some() || p.model.is_some() || p.sandbox.is_some() {
+                return bad("prompt, model and sandbox go with an adapter");
             }
             let Some(agent) = p.agent else {
                 return bad("agent is required with command");
@@ -208,6 +211,9 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
         (None, Some(adapter)) => {
             if p.agent.is_some_and(|a| a != adapter.agent()) {
                 return bad("agent does not match the adapter");
+            }
+            if p.sandbox.is_some() && adapter != Adapter::Codex {
+                return bad("sandbox only applies to the codex adapter");
             }
             let Some(prompt) = p.prompt.filter(|s| !s.trim().is_empty()) else {
                 return bad("prompt is required with an adapter");
@@ -219,7 +225,10 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
             if p.model.as_deref().is_some_and(|m| !valid_model(m)) {
                 return bad("model must be an id like claude-sonnet-5-5");
             }
-            (adapter.agent(), adapter.argv(&prompt, p.model.as_deref()))
+            (
+                adapter.agent(),
+                adapter.argv(&prompt, p.model.as_deref(), p.sandbox),
+            )
         }
     };
     if argv.is_empty() || argv.iter().any(|a| a.contains('\0')) {
