@@ -46,6 +46,9 @@ egress) is made by deterministic code in `rookd`. The model can only _request_ a
 
 Grok Build reviews pull requests, **limited to the changed code**. It is advisory, never blocking.
 
+> **Disabled for now** (2026-11-29): the xAI API is billed separately from the Grok subscription, so the workflow is
+> turned off (`gh workflow disable ai-review`). Re-enable with `gh workflow enable ai-review` after setting `XAI_API_KEY`.
+
 - **Scope is enforced by code, not the prompt:** `review-gate` parses the diff and drops every finding that isn't on
   an added/changed line. New pushes review only the new commits.
 - **Prompt injection (T1):** the diff and files are untrusted data. Grok runs with read-only tools (`read_file`,

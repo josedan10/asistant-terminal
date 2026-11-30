@@ -92,4 +92,4 @@ the validator tells you if a change breaks a rule. Add profiles freely; `default
 
 - Plan windows for Grok, Cursor and Antigravity aren't exposed; Phase 2+ adapters count tokens per role
   and day and the orchestrator applies a per-agent daily budget instead.
-- Junie returns to the pool once its JetBrains license is fixed (see `spikes/junie.md`).
+- Junie is omitted for now: the check rejects it in any profile (spike notes kept in `spikes/junie.md`).
