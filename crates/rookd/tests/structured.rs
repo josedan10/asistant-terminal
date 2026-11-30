@@ -92,6 +92,7 @@ fn req(e: &Env, extra: &[(&str, String)]) -> StartRequest {
         cols: 80,
         isolate: true,
         adapter: Some(Adapter::Claude),
+        prompt: None,
     }
 }
 

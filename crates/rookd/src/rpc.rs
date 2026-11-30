@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
 use crate::PROTOCOL_VERSION;
+use crate::approvals::ApprovalError;
 use crate::b64;
 use crate::bus::Bus;
 use crate::sessions::{Adapter, Attach, Manager, SessionError, StartRequest};
@@ -34,6 +35,7 @@ pub const POLICY_DENIED: i64 = -32010;
 pub const NEEDS_APPROVAL: i64 = -32011;
 pub const UNKNOWN_SESSION: i64 = -32012;
 pub const NOT_RUNNING: i64 = -32013;
+pub const UNKNOWN_APPROVAL: i64 = -32014;
 
 pub const MAX_TAIL: u32 = 500;
 
@@ -150,6 +152,13 @@ struct StartParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResolveParams {
+    id: String,
+    allow: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RollupParams {
     scope: Scope,
     key: Option<String>,
@@ -196,6 +205,7 @@ fn valid_model(m: &str) -> bool {
 
 fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
     let bad = |m: &str| Err(RpcError::new(INVALID_PARAMS, m));
+    let prompt = p.prompt.clone();
     let (agent, argv) = match (p.command, p.adapter) {
         (Some(_), Some(_)) => return bad("give either command or adapter, not both"),
         (None, None) => return bad("command or adapter is required"),
@@ -214,6 +224,9 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
             }
             if p.sandbox.is_some() && adapter != Adapter::Codex {
                 return bad("sandbox only applies to the codex adapter");
+            }
+            if p.model.is_some() && !adapter.takes_model() {
+                return bad("this adapter uses the agent's own model choice");
             }
             let Some(prompt) = p.prompt.filter(|s| !s.trim().is_empty()) else {
                 return bad("prompt is required with an adapter");
@@ -252,6 +265,7 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
         cols,
         isolate: p.isolate.unwrap_or(true),
         adapter: p.adapter,
+        prompt: p.adapter.and(prompt),
     })
 }
 
@@ -430,6 +444,25 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .await
                 .map_err(internal)?;
             Ok(json!({ "priceVersion": store.price_version(), "rows": rows }))
+        }
+        "approvals.list" => {
+            let NoParams {} = params(p)?;
+            Ok(json!({ "approvals": ctx.sessions.approvals().list() }))
+        }
+        "approvals.resolve" => {
+            let ResolveParams { id, allow } = params(p)?;
+            ctx.sessions
+                .approvals()
+                .resolve(&id, allow, rook_protocol::Decider::User)
+                .await
+                .map_err(|e| {
+                    let code = match e {
+                        ApprovalError::Unknown(_) => UNKNOWN_APPROVAL,
+                        ApprovalError::DenyOnly(_) => INVALID_PARAMS,
+                    };
+                    RpcError::new(code, e.to_string())
+                })?;
+            Ok(json!({ "ok": true }))
         }
         "sessions.stop" => {
             let SessionParams { session_id } = params(p)?;

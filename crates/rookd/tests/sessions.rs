@@ -27,6 +27,7 @@ fn sh(cwd: &Path, script: &str) -> StartRequest {
         cols: 80,
         isolate: true,
         adapter: None,
+        prompt: None,
     }
 }
 

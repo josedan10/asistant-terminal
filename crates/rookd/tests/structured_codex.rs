@@ -105,6 +105,7 @@ fn req(e: &Env, sandbox: Option<Sandbox>, extra: &[(&str, String)]) -> StartRequ
         cols: 80,
         isolate: true,
         adapter: Some(Adapter::Codex),
+        prompt: None,
     }
 }
 
