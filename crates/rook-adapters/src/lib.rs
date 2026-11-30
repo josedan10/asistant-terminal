@@ -1,6 +1,7 @@
 //! Agent adapters: pure parsers that turn an agent CLI's structured output into normalized
 //! [`EventKind`]s. They do no I/O; `rookd` owns the processes and feeds them lines.
 
+pub mod acp;
 pub mod claude;
 pub mod codex;
 pub mod codex_log;
