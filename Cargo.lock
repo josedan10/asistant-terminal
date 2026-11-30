@@ -3337,6 +3337,7 @@ dependencies = [
  "proptest",
  "rook-adapters",
  "rook-client",
+ "rook-context",
  "rook-protocol",
  "rusqlite",
  "serde",
