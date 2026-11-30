@@ -345,3 +345,75 @@ async fn usage_rollups_over_rpc() {
     );
     h.ctx.bus.store().close().await;
 }
+
+// S1.2 and the flag-injection guard.
+#[tokio::test]
+async fn adapter_start_params_are_validated() {
+    let mut h = harness();
+    h.hello().await;
+    let dir = h._dir.path().to_path_buf();
+    let cases = [
+        json!({ "adapter": "claude", "command": ["claude"], "prompt": "x", "cwd": dir }),
+        json!({ "cwd": dir }),
+        json!({ "adapter": "claude", "cwd": dir }),
+        json!({ "adapter": "claude", "prompt": "  ", "cwd": dir }),
+        json!({ "adapter": "claude", "prompt": "--dangerously-skip-permissions", "cwd": dir }),
+        json!({ "adapter": "claude", "prompt": "x", "model": "--yolo", "cwd": dir }),
+        json!({ "adapter": "claude", "prompt": "x", "model": "a b", "cwd": dir }),
+        json!({ "adapter": "claude", "prompt": "x", "agent": "codex", "cwd": dir }),
+        json!({ "command": ["sh"], "cwd": dir }),
+        json!({ "agent": "generic", "command": ["sh"], "prompt": "x", "cwd": dir }),
+        json!({ "adapter": "nope", "prompt": "x", "cwd": dir }),
+    ];
+    for p in cases {
+        assert_eq!(
+            code(&h.call("sessions.start", p.clone()).await),
+            INVALID_PARAMS,
+            "{p}"
+        );
+    }
+    // A valid adapter request reaches the policy: `claude` has no rule in this harness.
+    let ok = json!({ "adapter": "claude", "prompt": "hi", "model": "claude-sonnet-5-5[1m]", "cwd": dir });
+    assert_eq!(code(&h.call("sessions.start", ok).await), NEEDS_APPROVAL);
+    h.ctx.bus.store().close().await;
+}
+
+#[tokio::test]
+async fn usage_plans_returns_the_newest_reading_per_window() {
+    let mut h = harness();
+    h.hello().await;
+    let plan = |pct: f32, at: u64| {
+        rook_protocol::EventKind::Plan(rook_protocol::PlanUsageSnapshot {
+            provider: rook_protocol::Provider::Anthropic,
+            account: "default".into(),
+            plan: None,
+            window: rook_protocol::PlanWindow::FiveHour,
+            used_pct: Some(pct),
+            used: None,
+            limit: None,
+            unit: None,
+            resets_at: None,
+            source: rook_protocol::UsageSource::Reported,
+            observed_at: at,
+        })
+    };
+    for (pct, at) in [(10.0, 2), (99.0, 1), (20.0, 3)] {
+        let ev = rook_protocol::AgentEvent {
+            session_id: "s".into(),
+            parent_id: None,
+            agent: rook_protocol::AgentKind::Claude,
+            ts: at,
+            kind: plan(pct, at),
+        };
+        h.ctx.bus.publish(ev).await.unwrap();
+    }
+    let r = h.call("usage.plans", json!({})).await;
+    let rows = r["result"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0]["usedPct"], 20.0,
+        "an older reading never overwrites a newer one"
+    );
+    assert_eq!(rows[0]["window"], "5h");
+    h.ctx.bus.store().close().await;
+}
