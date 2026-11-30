@@ -1,7 +1,23 @@
+import { globSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkNodeVersion } from "../src/node-version.ts";
 
 describe("node-version", () => {
+  it("keeps workspace Node types and engines aligned with .nvmrc", () => {
+    const root = resolve(import.meta.dirname, "../../..");
+    const major = readFileSync(resolve(root, ".nvmrc"), "utf8").trim();
+    const manifest = (path: string) => JSON.parse(readFileSync(resolve(root, path), "utf8"));
+    expect(manifest("package.json").engines.node).toBe(`>=${major} <${Number(major) + 1}`);
+    const found = globSync("{apps,packages,tools}/*/package.json", { cwd: root }).filter(
+      (path) => manifest(path).devDependencies?.["@types/node"],
+    );
+    expect(found.length).toBeGreaterThan(0);
+    for (const path of found) {
+      expect(manifest(path).devDependencies["@types/node"].split(".")[0], path).toBe(major);
+    }
+  });
+
   it("passes when majors match", () => {
     expect(checkNodeVersion("24", "24.22.3").ok).toBe(true);
   });
