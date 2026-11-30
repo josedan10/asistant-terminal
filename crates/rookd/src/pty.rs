@@ -139,10 +139,10 @@ pub fn spawn_piped(spec: SpawnSpec, stdin: bool) -> anyhow::Result<PipedChild> {
 mod tests {
     use super::*;
 
-    fn spec(script: &str) -> SpawnSpec {
+    fn spec(script: &str, cwd: &std::path::Path) -> SpawnSpec {
         SpawnSpec {
             argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
-            cwd: std::env::temp_dir(),
+            cwd: cwd.to_path_buf(),
             env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(),
             rows: 24,
             cols: 80,
@@ -157,7 +157,8 @@ mod tests {
 
     #[test]
     fn piped_stdin_reaches_the_child_and_closing_it_ends_input() {
-        let mut c = spawn_piped(spec("cat; echo done"), true).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = spawn_piped(spec("cat; echo done", dir.path()), true).unwrap();
         let mut w = c.stdin.take().expect("a stdin pipe");
         w.write_all(b"hello\n").unwrap();
         drop(w); // EOF
@@ -167,7 +168,8 @@ mod tests {
 
     #[test]
     fn without_a_pipe_stdin_is_empty() {
-        let c = spawn_piped(spec("cat; echo done"), false).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let c = spawn_piped(spec("cat; echo done", dir.path()), false).unwrap();
         assert!(c.stdin.is_none());
         assert_eq!(
             read_all(c.stdout),
