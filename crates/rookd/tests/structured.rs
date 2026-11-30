@@ -79,7 +79,7 @@ fn fixture(name: &str) -> String {
 fn req(e: &Env, extra: &[(&str, String)]) -> StartRequest {
     StartRequest {
         agent: Adapter::Claude.agent(),
-        argv: Adapter::Claude.argv("find add", None),
+        argv: Adapter::Claude.argv("find add", None, None),
         cwd: e.root.clone(),
         worktree: None,
         env: extra

@@ -15,11 +15,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rook_adapters::{Context, Out, StreamParser, claude};
+use rook_adapters::codex::Sandbox;
+use rook_adapters::{Context, Out, StreamParser, claude, codex};
 use rook_protocol::{AgentEvent, AgentKind, EventKind, SessionState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
+use crate::agent_logs;
 use crate::awake::KeepAwake;
 use crate::bus::Bus;
 use crate::policy::{Decision, Policy};
@@ -39,25 +41,38 @@ pub const MAX_LINE: usize = 4 * 1024 * 1024;
 #[serde(rename_all = "snake_case")]
 pub enum Adapter {
     Claude,
+    Codex,
 }
 
 impl Adapter {
     pub fn agent(self) -> AgentKind {
         match self {
             Adapter::Claude => AgentKind::Claude,
+            Adapter::Codex => AgentKind::Codex,
         }
     }
 
-    /// The command line for one non-interactive run.
-    pub fn argv(self, prompt: &str, model: Option<&str>) -> Vec<String> {
+    /// The command line for one non-interactive run. `sandbox` only applies to Codex
+    /// (read-only when not given); Claude's tools are governed by its permission settings.
+    pub fn argv(self, prompt: &str, model: Option<&str>, sandbox: Option<Sandbox>) -> Vec<String> {
         match self {
             Adapter::Claude => claude::argv("claude", prompt, model),
+            Adapter::Codex => codex::argv("codex", prompt, model, sandbox.unwrap_or_default()),
         }
     }
 
     fn parser(self, ctx: Context) -> Box<dyn StreamParser> {
         match self {
             Adapter::Claude => Box::new(claude::ClaudeParser::new(ctx)),
+            Adapter::Codex => Box::new(codex::CodexParser::new(ctx)),
+        }
+    }
+
+    /// Where the agent keeps the session log named by the parser's `log_key`, if it has one.
+    fn session_log(self, env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {
+        match self {
+            Adapter::Claude => None,
+            Adapter::Codex => agent_logs::codex_rollout(&agent_logs::codex_home(env)?, key),
         }
     }
 }
@@ -241,6 +256,8 @@ impl Manager {
         if !isolated {
             tracing::warn!(session = %id, "agent runs without an isolated profile");
         }
+        // Structured sessions keep the env to find the agent's session log after it exits.
+        let log_env = req.adapter.map(|_| child_env.clone());
         let spec = pty::SpawnSpec {
             argv,
             cwd: req.cwd.clone(),
@@ -306,8 +323,10 @@ impl Manager {
                 Some(spawn_parser(
                     self.bus.clone(),
                     req.agent,
+                    adapter,
                     adapter.parser(ctx),
                     stdout,
+                    log_env.unwrap_or_default(),
                 ))
             }
             _ => None,
@@ -488,13 +507,47 @@ fn spawn_reader(live: Arc<Live>, mut reader: Box<dyn Read + Send>) {
     });
 }
 
+/// Call `f` with each line of `r` (lossy UTF-8). Lines longer than [`MAX_LINE`] are skipped
+/// whole so one huge line can't grow memory.
+fn for_each_line(r: impl Read, mut f: impl FnMut(&str)) {
+    let mut reader = BufReader::new(r);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match (&mut reader)
+            .take(MAX_LINE as u64)
+            .read_until(b'\n', &mut buf)
+        {
+            Ok(0) | Err(_) => break,
+            Ok(_) if buf.last() != Some(&b'\n') && buf.len() >= MAX_LINE => {
+                tracing::warn!("skipped an oversize line");
+                // Drop the rest of the line.
+                loop {
+                    buf.clear();
+                    match (&mut reader)
+                        .take(MAX_LINE as u64)
+                        .read_until(b'\n', &mut buf)
+                    {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if buf.last() == Some(&b'\n') => break,
+                        Ok(_) => {}
+                    }
+                }
+            }
+            Ok(_) => f(&String::from_utf8_lossy(&buf)),
+        }
+    }
+}
+
 /// Parse a structured stdout stream line by line and publish what the adapter makes of it.
-/// Lines longer than [`MAX_LINE`] are skipped whole so one huge tool result can't grow memory.
+/// At EOF, feed the agent's session log (if the parser names one) before the final flush.
 fn spawn_parser(
     bus: Bus,
     agent: AgentKind,
+    adapter: Adapter,
     mut parser: Box<dyn StreamParser>,
     stdout: Box<dyn Read + Send>,
+    env: BTreeMap<String, String>,
 ) -> std::thread::JoinHandle<()> {
     let rt = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
@@ -512,31 +565,14 @@ fn spawn_parser(
                 }
             }
         };
-        let mut reader = BufReader::new(stdout);
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            match (&mut reader)
-                .take(MAX_LINE as u64)
-                .read_until(b'\n', &mut buf)
-            {
-                Ok(0) | Err(_) => break,
-                Ok(_) if buf.last() != Some(&b'\n') && buf.len() >= MAX_LINE => {
-                    tracing::warn!("skipped an oversize agent output line");
-                    // Drop the rest of the line.
-                    loop {
-                        buf.clear();
-                        match (&mut reader)
-                            .take(MAX_LINE as u64)
-                            .read_until(b'\n', &mut buf)
-                        {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) if buf.last() == Some(&b'\n') => break,
-                            Ok(_) => {}
-                        }
-                    }
-                }
-                Ok(_) => publish(parser.feed(&String::from_utf8_lossy(&buf))),
+        for_each_line(stdout, |line| publish(parser.feed(line)));
+        if let Some(path) = parser
+            .log_key()
+            .and_then(|key| adapter.session_log(&env, &key))
+        {
+            match std::fs::File::open(&path) {
+                Ok(file) => for_each_line(file, |line| parser.feed_log(line)),
+                Err(e) => tracing::warn!(error = %e, "could not read the agent's session log"),
             }
         }
         publish(parser.finish());

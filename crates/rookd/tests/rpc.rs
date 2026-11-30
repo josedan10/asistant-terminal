@@ -364,6 +364,11 @@ async fn adapter_start_params_are_validated() {
         json!({ "command": ["sh"], "cwd": dir }),
         json!({ "agent": "generic", "command": ["sh"], "prompt": "x", "cwd": dir }),
         json!({ "adapter": "nope", "prompt": "x", "cwd": dir }),
+        // sandbox: codex only, never danger-full-access, never with a plain command
+        json!({ "adapter": "claude", "prompt": "x", "sandbox": "read-only", "cwd": dir }),
+        json!({ "adapter": "codex", "prompt": "x", "sandbox": "danger-full-access", "cwd": dir }),
+        json!({ "agent": "codex", "command": ["codex"], "sandbox": "read-only", "cwd": dir }),
+        json!({ "adapter": "codex", "prompt": "-c x", "cwd": dir }),
     ];
     for p in cases {
         assert_eq!(
@@ -375,6 +380,9 @@ async fn adapter_start_params_are_validated() {
     // A valid adapter request reaches the policy: `claude` has no rule in this harness.
     let ok = json!({ "adapter": "claude", "prompt": "hi", "model": "claude-sonnet-5-5[1m]", "cwd": dir });
     assert_eq!(code(&h.call("sessions.start", ok).await), NEEDS_APPROVAL);
+    let codex =
+        json!({ "adapter": "codex", "prompt": "hi", "sandbox": "workspace-write", "cwd": dir });
+    assert_eq!(code(&h.call("sessions.start", codex).await), NEEDS_APPROVAL);
     h.ctx.bus.store().close().await;
 }
 

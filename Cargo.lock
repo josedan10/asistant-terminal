@@ -3132,6 +3132,7 @@ version = "0.0.1"
 dependencies = [
  "regex",
  "rook-protocol",
+ "serde",
  "serde_json",
 ]
 

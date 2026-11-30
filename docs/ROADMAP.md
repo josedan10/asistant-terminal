@@ -45,6 +45,8 @@ Each phase ends with something usable and the memory benchmark passing.
 - Phase 2 progress: **2A done**: structured sessions on pipes with the Claude Code adapter (tool calls, permission
   denials, subagent tree as child sessions, plan windows, usage and reported cost from the final `modelUsage`),
   plan snapshots stored (`usage.plans`), and stop signals reaching the whole process group.
+  **2B done**: Codex adapter (`codex exec --json`, read-only or workspace-write sandbox) with the session log read
+  for the model, plan windows and the usage of cancelled turns.
 
 ## Phase 2 – First structured adapters
 
