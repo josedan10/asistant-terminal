@@ -25,6 +25,7 @@ while IFS= read -r line; do
     *'"method":"initialize"'*)
       say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"authMethods\":[]}}" ;;
     *'"method":"session/new"'*)
+      printf '%s\n' "$line" > "$HOME/session_new"
       say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"root\",\"models\":{\"currentModelId\":\"fake-1\"}}}" ;;
     *'"method":"session/prompt"'*)
       echo "$id" > "$HOME/prompt_id"
@@ -84,7 +85,7 @@ fn env(tools: Vec<ToolRule>, timeout_secs: Option<u64>) -> Env {
         policy,
         common::mgr::noop_awake(),
         common::mgr::grace(),
-        Profiles::new(root.join("profiles")),
+        Profiles::with_context_server("/opt/rook/rookd"),
     )
     .with_parent_env(parent);
     Env {
@@ -306,5 +307,29 @@ async fn a_lingering_agent_is_stopped_after_its_turn() {
         "{state:?}"
     );
     assert!(answer(&e).contains("allow-once"));
+    e.bus.store().close().await;
+}
+
+// R12: the ACP agent gets rook-context (rooted at the session's cwd) through session/new.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_acp_session_gets_rook_context() {
+    let allow = ToolRule {
+        tool: "fake_tool".into(),
+        decision: Decision::Allow,
+    };
+    let e = env(vec![allow], None);
+    let live = e.m.start(req(&e, &[])).await.unwrap();
+    assert_eq!(final_state(&e.m, &live.id).await, SessionState::Done);
+    let line = std::fs::read_to_string(e.root.join("session_new")).unwrap();
+    let msg: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(
+        msg["params"]["mcpServers"],
+        serde_json::json!([{
+            "name": "rook-context",
+            "command": "/opt/rook/rookd",
+            "args": ["context-mcp", "--root", e.root.display().to_string()],
+            "env": []
+        }])
+    );
     e.bus.store().close().await;
 }
