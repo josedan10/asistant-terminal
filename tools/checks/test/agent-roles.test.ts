@@ -142,6 +142,14 @@ describe("agent-roles: validation", () => {
     ).toMatch(/reserved for local RAG/);
   });
 
+  it("rejects Junie (omitted for now)", () => {
+    expect(
+      mutate((c) => {
+        p(c, "balanced").roles.tester.candidates.push({ agent: "junie" });
+      }),
+    ).toMatch(/"junie" is omitted for now/);
+  });
+
   it("requires a fallback for every role", () => {
     expect(
       mutate((c) => {

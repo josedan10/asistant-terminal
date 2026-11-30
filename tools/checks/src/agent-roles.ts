@@ -12,7 +12,9 @@ export const ROLES = ["orchestrator", "planner", "coder", "tester", "reviewer"] 
 export type Role = (typeof ROLES)[number];
 
 /** Cloud agents only. Local models are reserved for RAG, never for workflow roles. */
-const ALLOWED_AGENTS = ["claude", "codex", "cursor", "gemini", "antigravity", "junie", "grok"];
+const ALLOWED_AGENTS = ["claude", "codex", "cursor", "gemini", "antigravity", "grok"];
+/** Agents dropped from the workflow for now (Junie: omitted 2026-11-29). */
+const OMITTED_AGENTS = ["junie"];
 const RAG_ONLY_AGENTS = ["local", "generic"];
 const EFFORTS = ["low", "medium", "high"];
 const WINDOWS = ["fiveHour", "weekly"] as const;
@@ -124,6 +126,8 @@ export function validateRoles(cfg: RolesConfig): string[] {
           v.push(
             `${where}: "${c.agent}" is reserved for local RAG and cannot take a workflow role`,
           );
+        } else if (OMITTED_AGENTS.includes(c.agent)) {
+          v.push(`${where}: "${c.agent}" is omitted for now and cannot take a workflow role`);
         } else if (!ALLOWED_AGENTS.includes(c.agent)) {
           v.push(`${where}: unknown agent "${c.agent}"`);
         }

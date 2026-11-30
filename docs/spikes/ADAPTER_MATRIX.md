@@ -28,8 +28,8 @@ data. So:
 
 ## Unblock list
 
-| Agent  | Blocker                                    | Action                                                             |
-| ------ | ------------------------------------------ | ------------------------------------------------------------------ |
-| gemini | Personal accounts no longer supported      | Use Antigravity, or an API key / Vertex                            |
-| junie  | JetBrains profile name empty; license NONE | Fill in the name at account.jetbrains.com; check the Junie license |
-| local  | `llama3.1` 8B can't drive agent tools      | Pull a tool-capable coder model; `num_ctx` ≥ 16k                   |
+| Agent  | Blocker                                    | Action                                                   |
+| ------ | ------------------------------------------ | -------------------------------------------------------- |
+| gemini | Personal accounts no longer supported      | Use Antigravity, or an API key / Vertex                  |
+| junie  | JetBrains profile name empty; license NONE | **Omitted for now** (2026-11-29); revisit only if needed |
+| local  | `llama3.1` 8B can't drive agent tools      | Pull a tool-capable coder model; `num_ctx` ≥ 16k         |

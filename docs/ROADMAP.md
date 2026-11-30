@@ -38,7 +38,7 @@ Each phase ends with something usable and the memory benchmark passing.
 - Claude Code adapter (structured output + hooks for subagents)
 - Codex adapter
 - Usage events (tokens, cache, cost, plan info where exposed) + log-parser fallback
-- Generic ACP client adapter (Junie, Antigravity, Gemini API-key accounts)
+- Generic ACP client adapter (Antigravity, Gemini API-key accounts; Junie omitted for now)
 - Context Broker v1: shared ignore lists, rook code-nav MCP (tree-sitter + ripgrep), Context7 per adapter
 - Exit: both report tool calls, subagents and usage in the normalized model
 
