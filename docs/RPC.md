@@ -4,24 +4,29 @@
 
 ## Methods
 
-| Method            | Params                                                                          | Result                                        |
-| ----------------- | ------------------------------------------------------------------------------- | --------------------------------------------- |
-| `rook.hello`      | `{protocolVersion: 1}`                                                          | `{daemonVersion, protocolVersion}`            |
-| `daemon.status`   | none                                                                            | `{pid, version, uptimeMs, sessions, running}` |
-| `daemon.shutdown` | none                                                                            | `{ok}`. Running sessions are stopped          |
-| `sessions.list`   | none                                                                            | stored session rows                           |
-| `events.tail`     | `{sessionId?, limit? (1..=500)}`                                                | `[{seq, event}]`, oldest first                |
-| `usage.rollups`   | `{scope: "session"\|"task"\|"day", key?, limit? (1..=500)}`                     | `{priceVersion, rows}`                        |
-| `sessions.start`  | `{agent, command: [argv], cwd, worktree?, env?, task?, rows?, cols?, isolate?}` | `{sessionId, pid, isolated}`                  |
-| `sessions.live`   | none                                                                            | `[{id, agent, pid, isolated, state, usage}]`  |
-| `sessions.attach` | `{sessionId}`                                                                   | `{state, replay}` (base64 scrollback)         |
-| `sessions.detach` | `{sessionId}`                                                                   | `{ok}`. The session keeps running             |
-| `sessions.input`  | `{sessionId, text}`                                                             | `{ok}`                                        |
-| `sessions.stop`   | `{sessionId}`                                                                   | `{stoppedWith}`                               |
+| Method            | Params                                                                                                                                                                 | Result                                                                              |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `rook.hello`      | `{protocolVersion: 1}`                                                                                                                                                 | `{daemonVersion, protocolVersion}`                                                  |
+| `daemon.status`   | none                                                                                                                                                                   | `{pid, version, uptimeMs, sessions, running}`                                       |
+| `daemon.shutdown` | none                                                                                                                                                                   | `{ok}`. Running sessions are stopped                                                |
+| `sessions.list`   | none                                                                                                                                                                   | stored session rows                                                                 |
+| `events.tail`     | `{sessionId?, limit? (1..=500)}`                                                                                                                                       | `[{seq, event}]`, oldest first                                                      |
+| `usage.rollups`   | `{scope: "session"\|"task"\|"day", key?, limit? (1..=500)}`                                                                                                            | `{priceVersion, rows}`                                                              |
+| `usage.plans`     | none                                                                                                                                                                   | latest plan-window reading per provider, account and window (`PlanUsageSnapshot[]`) |
+| `sessions.start`  | PTY: `{agent, command: [argv], …}` · structured: `{adapter: "claude", prompt, model?, …}`; both take `cwd, worktree?, env?, task?, isolate?` (PTY also `rows?, cols?`) | `{sessionId, pid, isolated, adapter}`                                               |
+| `sessions.live`   | none                                                                                                                                                                   | `[{id, agent, pid, isolated, state, usage}]`                                        |
+| `sessions.attach` | `{sessionId}`                                                                                                                                                          | `{state, replay}` (base64 scrollback)                                               |
+| `sessions.detach` | `{sessionId}`                                                                                                                                                          | `{ok}`. The session keeps running                                                   |
+| `sessions.input`  | `{sessionId, text}`                                                                                                                                                    | `{ok}`                                                                              |
+| `sessions.stop`   | `{sessionId}`                                                                                                                                                          | `{stoppedWith}`                                                                     |
 
 `cwd` and `worktree` must be absolute paths. `stoppedWith` is the step that ended the process tree: `interrupt`, `terminate`, `kill` or `already_exited`. `usage` is `{processes, rssBytes, cpuPct}`, sampled every 2 s.
 
-`isolate` defaults to `true` (see Session safety). Each `usage.rollups` row has a `key` (session id, task or UTC day `YYYY-MM-DD`), a `model`, `turns`, token totals, `costUsd` (reported by the agent), `costEstimatedUsd` (from the price table) and `unpricedTurns` (no cost known). Reported and estimated costs are never mixed.
+`isolate` defaults to `true` (see Session safety).
+
+**Structured sessions** (`adapter`) run the agent on pipes instead of a PTY. Its stdout (NDJSON) goes through the adapter, which publishes normalized events: tool calls and results, permission denials, subagents as child sessions (`<sessionId>:<taskId>`, with `parentId`), plan windows and usage. `sessions.attach` streams the agent's stderr, and `sessions.input` returns -32013. The prompt must not start with `-`, because it is passed as an argument, and `model` must be a plain model id. For Claude Code, usage comes from the final `result.modelUsage`, which includes subagents, and its cost is recorded as reported. If the run ends without a result, the per-message usage is summed and the cost is estimated.
+
+Each `usage.rollups` row has a `key` (session id, task or UTC day `YYYY-MM-DD`), a `model`, `turns`, token totals, `costUsd` (reported by the agent), `costEstimatedUsd` (from the price table) and `unpricedTurns` (no cost known). Reported and estimated costs are never mixed.
 
 ## Notifications (after `sessions.attach`)
 
@@ -45,7 +50,7 @@ Notifications start after the attach reply, so the replay and the live output ha
 | -32010 | Policy denied (for example, `cwd` outside the worktree)           |
 | -32011 | Needs approval (no policy rule matches; approvals come later)     |
 | -32012 | Unknown session                                                   |
-| -32013 | Session not running                                               |
+| -32013 | Session not running, or it takes no input (structured session)    |
 
 ## Session safety
 

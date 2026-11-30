@@ -1,5 +1,8 @@
-//! PTY host (R7) on top of `portable-pty`: spawn a command in a fresh PTY with an explicit
-//! (already cleaned) environment. The child becomes a session leader, which `proctree` relies on.
+//! Process hosts with an explicit (already cleaned) environment:
+//! - [`spawn`]: a fresh PTY via `portable-pty` (R7). The child becomes a session leader.
+//! - [`spawn_piped`]: plain pipes for agents with a structured output mode.
+//!
+//! Either way the child leads its own process group, which `proctree` relies on to stop it.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -76,5 +79,49 @@ pub fn spawn(spec: SpawnSpec) -> anyhow::Result<PtyChild> {
             child,
             master: pair.master,
         }),
+    })
+}
+
+/// A structured-output child (R1, phase 2): stdout carries the agent's NDJSON, stderr its logs,
+/// stdin is closed. It leads its own process group so a stop reaches everything it started.
+pub struct PipedChild {
+    pub pid: u32,
+    pub stdout: Box<dyn Read + Send>,
+    pub stderr: Box<dyn Read + Send>,
+    pub process: Box<dyn PtyProcess>,
+}
+
+struct Piped(std::process::Child);
+
+impl PtyProcess for Piped {
+    fn wait(mut self: Box<Self>) -> std::io::Result<bool> {
+        Ok(self.0.wait()?.success())
+    }
+}
+
+pub fn spawn_piped(spec: SpawnSpec) -> anyhow::Result<PipedChild> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let Some((program, args)) = spec.argv.split_first() else {
+        anyhow::bail!("empty command");
+    };
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(&spec.cwd)
+        .env_clear()
+        .envs(&spec.env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()?;
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        anyhow::bail!("child pipes missing");
+    };
+    Ok(PipedChild {
+        pid: child.id(),
+        stdout: Box::new(stdout),
+        stderr: Box::new(stderr),
+        process: Box::new(Piped(child)),
     })
 }

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use rook_protocol::{AgentEvent, EventKind, UsageEvent, UsageSource};
+use rook_protocol::{AgentEvent, EventKind, PlanUsageSnapshot, UsageEvent, UsageSource};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -70,6 +70,16 @@ CREATE TABLE usage_rollup (
   cost_estimated_usd REAL NOT NULL,
   unpriced_turns     INTEGER NOT NULL,
   PRIMARY KEY (scope, key, model)
+);
+",
+    r"
+CREATE TABLE plan_snapshots (
+  provider    TEXT NOT NULL,
+  account     TEXT NOT NULL,
+  window      TEXT NOT NULL,
+  snapshot    TEXT NOT NULL,
+  observed_at INTEGER NOT NULL,
+  PRIMARY KEY (provider, account, window)
 );
 ",
 ];
@@ -360,6 +370,22 @@ impl Store {
             .await
             .map_err(|e| StoreError::Join(e.to_string()))?
     }
+
+    /// The latest reading of every plan window, ordered by provider, account and window.
+    pub fn plans(&self) -> Result<Vec<PlanUsageSnapshot>, StoreError> {
+        let conn = self.read_conn()?;
+        let mut stmt =
+            conn.prepare("SELECT snapshot FROM plan_snapshots ORDER BY provider, account, window")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    pub async fn plans_async(&self) -> Result<Vec<PlanUsageSnapshot>, StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.plans())
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
 }
 
 fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, prices: PriceTable) {
@@ -389,6 +415,25 @@ fn wire_name<T: Serialize>(v: &T) -> Result<String, serde_json::Error> {
             .to_string(),
         _ => String::new(),
     })
+}
+
+/// Keep the newest reading per (provider, account, window); an older one never overwrites it.
+fn record_plan(tx: &rusqlite::Transaction<'_>, p: &PlanUsageSnapshot) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO plan_snapshots (provider, account, window, snapshot, observed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (provider, account, window) DO UPDATE SET
+           snapshot = excluded.snapshot, observed_at = excluded.observed_at
+         WHERE excluded.observed_at >= plan_snapshots.observed_at",
+        params![
+            wire_name(&p.provider)?,
+            p.account,
+            wire_name(&p.window)?,
+            serde_json::to_string(p)?,
+            p.observed_at as i64,
+        ],
+    )?;
+    Ok(())
 }
 
 /// How a usage report is costed: reported by the agent, estimated from the price table, or unknown.
@@ -521,6 +566,7 @@ fn append_tx(
             )?;
         }
         EventKind::Usage(u) => record_usage(&tx, &ev.session_id, ts, u, prices)?,
+        EventKind::Plan(p) => record_plan(&tx, p)?,
         _ => {}
     }
     tx.execute(

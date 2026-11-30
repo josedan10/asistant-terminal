@@ -43,6 +43,11 @@ pub fn all_kinds() -> Vec<EventKind> {
             action: "rm -rf build".into(),
             risk: Some(Risk::High),
         },
+        EventKind::PermissionDenied {
+            id: "t2".into(),
+            tool: "Edit".into(),
+            message: "write needs approval".into(),
+        },
         EventKind::SubagentSpawned {
             child_id: "s2".into(),
             task: "explore".into(),
@@ -52,6 +57,7 @@ pub fn all_kinds() -> Vec<EventKind> {
             pct: Some(42.5),
         },
         EventKind::Usage(full_usage()),
+        EventKind::Plan(plan_snapshot()),
         EventKind::Error {
             message: "boom".into(),
         },

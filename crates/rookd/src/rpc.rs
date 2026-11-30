@@ -19,7 +19,7 @@ use tokio::task::AbortHandle;
 use crate::PROTOCOL_VERSION;
 use crate::b64;
 use crate::bus::Bus;
-use crate::sessions::{Attach, Manager, SessionError, StartRequest};
+use crate::sessions::{Adapter, Attach, Manager, SessionError, StartRequest};
 use crate::store::Scope;
 
 pub const PARSE_ERROR: i64 = -32700;
@@ -127,8 +127,14 @@ struct NoParams {}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartParams {
-    agent: AgentKind,
-    command: Vec<String>,
+    /// Required for `command`; defaults to the adapter's agent.
+    agent: Option<AgentKind>,
+    /// A command for a PTY session. Exclusive with `adapter`.
+    command: Option<Vec<String>>,
+    /// Run an agent in its structured output mode (needs `prompt`).
+    adapter: Option<Adapter>,
+    prompt: Option<String>,
+    model: Option<String>,
     cwd: PathBuf,
     worktree: Option<PathBuf>,
     #[serde(default)]
@@ -165,7 +171,7 @@ fn session_error(e: SessionError) -> RpcError {
         SessionError::Denied(_) => POLICY_DENIED,
         SessionError::NeedsApproval(_) => NEEDS_APPROVAL,
         SessionError::Unknown(_) => UNKNOWN_SESSION,
-        SessionError::NotRunning(_) => NOT_RUNNING,
+        SessionError::NotRunning(_) | SessionError::NoInput(_) => NOT_RUNNING,
         SessionError::Env(_) => INVALID_PARAMS,
         SessionError::Spawn(_) | SessionError::Io(_) | SessionError::Process(_) => INTERNAL_ERROR,
     };
@@ -176,9 +182,47 @@ pub fn notification(method: &str, params: Value) -> String {
     json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string()
 }
 
+/// A model id: letters, digits and `._-[]`, not starting with `-` (it becomes an argument).
+fn valid_model(m: &str) -> bool {
+    !m.is_empty()
+        && !m.starts_with('-')
+        && m.len() <= 100
+        && m.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '[' | ']'))
+}
+
 fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
     let bad = |m: &str| Err(RpcError::new(INVALID_PARAMS, m));
-    if p.command.is_empty() || p.command.iter().any(|a| a.contains('\0')) {
+    let (agent, argv) = match (p.command, p.adapter) {
+        (Some(_), Some(_)) => return bad("give either command or adapter, not both"),
+        (None, None) => return bad("command or adapter is required"),
+        (Some(command), None) => {
+            if p.prompt.is_some() || p.model.is_some() {
+                return bad("prompt and model go with an adapter");
+            }
+            let Some(agent) = p.agent else {
+                return bad("agent is required with command");
+            };
+            (agent, command)
+        }
+        (None, Some(adapter)) => {
+            if p.agent.is_some_and(|a| a != adapter.agent()) {
+                return bad("agent does not match the adapter");
+            }
+            let Some(prompt) = p.prompt.filter(|s| !s.trim().is_empty()) else {
+                return bad("prompt is required with an adapter");
+            };
+            // The prompt is a positional argument: a leading `-` would be read as a flag.
+            if prompt.starts_with('-') {
+                return bad("prompt must not start with '-'");
+            }
+            if p.model.as_deref().is_some_and(|m| !valid_model(m)) {
+                return bad("model must be an id like claude-sonnet-5-5");
+            }
+            (adapter.agent(), adapter.argv(&prompt, p.model.as_deref()))
+        }
+    };
+    if argv.is_empty() || argv.iter().any(|a| a.contains('\0')) {
         return bad("command must be a non-empty list without NUL bytes");
     }
     if !p.cwd.is_absolute() || p.worktree.as_ref().is_some_and(|w| !w.is_absolute()) {
@@ -189,8 +233,8 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
         return bad("rows and cols must be 1..=1000");
     }
     Ok(StartRequest {
-        agent: p.agent,
-        argv: p.command,
+        agent,
+        argv,
         cwd: p.cwd,
         worktree: p.worktree,
         env: p.env,
@@ -198,6 +242,7 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
         rows,
         cols,
         isolate: p.isolate.unwrap_or(true),
+        adapter: p.adapter,
     })
 }
 
@@ -349,7 +394,17 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
         "sessions.start" => {
             let req = start_params(params(p)?)?;
             let live = ctx.sessions.start(req).await.map_err(session_error)?;
-            Ok(json!({ "sessionId": live.id, "pid": live.pid, "isolated": live.isolated }))
+            Ok(json!({
+                "sessionId": live.id,
+                "pid": live.pid,
+                "isolated": live.isolated,
+                "adapter": live.adapter,
+            }))
+        }
+        "usage.plans" => {
+            let NoParams {} = params(p)?;
+            let plans = ctx.bus.store().plans_async().await.map_err(internal)?;
+            Ok(serde_json::to_value(plans).unwrap_or_default())
         }
         "usage.rollups" => {
             let RollupParams { scope, key, limit } = params(p)?;

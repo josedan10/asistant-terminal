@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::usage::UsageEvent;
+use crate::usage::{PlanUsageSnapshot, UsageEvent};
 
 /// Which agent produced an event.
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -101,6 +101,12 @@ pub enum EventKind {
         #[ts(optional)]
         risk: Option<Risk>,
     },
+    /// The agent's own permission system refused a tool call (no approval was asked).
+    PermissionDenied {
+        id: String,
+        tool: String,
+        message: String,
+    },
     SubagentSpawned {
         child_id: String,
         task: String,
@@ -114,6 +120,8 @@ pub enum EventKind {
         pct: Option<f32>,
     },
     Usage(UsageEvent),
+    /// A reading of a subscription plan window, as reported by the agent.
+    Plan(PlanUsageSnapshot),
     Error {
         message: String,
     },

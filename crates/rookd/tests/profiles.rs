@@ -122,6 +122,7 @@ fn req(cwd: &Path, argv: &[&str], isolate: bool) -> StartRequest {
         rows: 24,
         cols: 80,
         isolate,
+        adapter: None,
     }
 }
 
