@@ -109,6 +109,22 @@ impl Scope {
         path.strip_prefix(&self.root).ok()
     }
 
+    /// The in-scope file or directory an agent named, relative to the root or absolute. Missing
+    /// and out-of-scope paths (including symlinks that lead out) give the same error.
+    pub fn resolve(&self, path: &str) -> Result<PathBuf, crate::ToolError> {
+        let not_found = || crate::ToolError::NotFound(path.into());
+        let real = self
+            .root
+            .join(path)
+            .canonicalize()
+            .map_err(|_| not_found())?;
+        if self.allows(&real) {
+            Ok(real)
+        } else {
+            Err(not_found())
+        }
+    }
+
     /// Whether a root-relative path names a secret (or something inside a secret directory).
     pub fn is_secret(&self, rel: &Path) -> bool {
         self.secrets.is_match(rel) && !self.exceptions.is_match(rel)

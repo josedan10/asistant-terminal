@@ -1,6 +1,25 @@
 //! Context Broker (Phase 2+): builds lean, task-scoped context for agents.
 
+pub mod read;
 pub mod scope;
+
+/// Why a code-nav tool call failed. The message is shown to the agent.
+#[derive(thiserror::Error, Debug)]
+pub enum ToolError {
+    /// Missing, or out of scope (ignored, secret, outside the root): the agent cannot tell which.
+    #[error("{0}: no such file in scope")]
+    NotFound(String),
+    #[error("{0} is not a file")]
+    NotAFile(String),
+    #[error("{0} looks binary")]
+    Binary(String),
+    #[error("{0} is too large ({1} bytes)")]
+    TooLarge(String, u64),
+    #[error("{0}")]
+    InvalidArgument(String),
+    #[error("i/o error: {0}")]
+    Io(#[from] std::io::Error),
+}
 
 /// Default token budget for a task's context pack brief.
 pub const DEFAULT_PACK_TOKEN_BUDGET: usize = 3_000;
