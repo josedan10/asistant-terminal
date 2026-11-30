@@ -272,7 +272,7 @@ impl Manager {
                 (c.pid, c.reader, None, Some(c.writer), c.process)
             }
             Some(_) => {
-                let c = pty::spawn_piped(spec).map_err(spawn_err)?;
+                let c = pty::spawn_piped(spec, false).map_err(spawn_err)?;
                 (c.pid, c.stderr, Some(c.stdout), None, c.process)
             }
         };
