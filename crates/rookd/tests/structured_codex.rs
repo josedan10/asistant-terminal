@@ -55,6 +55,7 @@ exit "${ROOK_FAKE_EXIT:-0}"
             command: "codex".into(),
             decision: Decision::Allow,
         }],
+        ..Default::default()
     };
     let parent = vec![
         (

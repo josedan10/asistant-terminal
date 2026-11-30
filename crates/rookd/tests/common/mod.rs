@@ -80,6 +80,7 @@ pub mod mgr {
                 command: "sh".into(),
                 decision: Decision::Allow,
             }],
+            ..Default::default()
         }
     }
 

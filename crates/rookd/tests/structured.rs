@@ -35,6 +35,7 @@ fn env() -> Env {
             command: "claude".into(),
             decision: Decision::Allow,
         }],
+        ..Default::default()
     };
     let parent = vec![
         (

@@ -87,6 +87,7 @@ fn env() -> Env {
                 decision: Decision::Allow,
             })
             .collect(),
+        ..Default::default()
     };
     let parent = vec![
         (
