@@ -1,6 +1,7 @@
 //! Agent adapters: pure parsers that turn an agent CLI's structured output into normalized
 //! [`EventKind`]s. They do no I/O; `rookd` owns the processes and feeds them lines.
 
+pub mod acp;
 pub mod claude;
 pub mod codex;
 pub mod codex_log;
@@ -56,6 +57,43 @@ pub trait StreamParser: Send {
 
     /// One line of the session log named by [`log_key`](Self::log_key).
     fn feed_log(&mut self, _line: &str) {}
+
+    /// Lines to write to the agent's stdin, for adapters that speak a protocol both ways (ACP).
+    /// Called once before the first line is read and after every `feed`.
+    fn outgoing(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Permission requests the agent is waiting on. `rookd` settles each one (policy, the
+    /// approvals inbox, or a timeout) by writing its `allow` or `deny` line to stdin.
+    fn asks(&mut self) -> Vec<PermissionAsk> {
+        Vec::new()
+    }
+
+    /// The conversation is over: `rookd` closes stdin so the agent can exit.
+    fn input_done(&self) -> bool {
+        false
+    }
+}
+
+/// A tool call the agent won't run until Rook answers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionAsk {
+    /// Unique within the Rook session tree (the agent's tool call id).
+    pub id: String,
+    /// The Rook session (root or subagent) whose tool call it is.
+    pub session_id: String,
+    pub parent_id: Option<String>,
+    /// The tool's name, as policy rules match it.
+    pub tool: String,
+    /// A one-line description for the inbox (never file contents).
+    pub action: String,
+    pub risk: rook_protocol::Risk,
+    /// The complete stdin line that allows the call once, or `None` if the agent offers no
+    /// one-time allow (then only denying is possible).
+    pub allow: Option<String>,
+    /// The complete stdin line that refuses the call.
+    pub deny: String,
 }
 
 /// Longest tool summary kept (paths, commands, patterns; never file contents).

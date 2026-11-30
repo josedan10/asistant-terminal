@@ -42,6 +42,7 @@ impl Validate for AgentEvent {
             EventKind::ToolCall { id, .. }
             | EventKind::ToolResult { id, .. }
             | EventKind::ApprovalRequest { id, .. }
+            | EventKind::ApprovalResolved { id, .. }
             | EventKind::PermissionDenied { id, .. } => non_empty("id", id),
             EventKind::SubagentSpawned { child_id, .. } => non_empty("childId", child_id),
             EventKind::Progress { pct: Some(p), .. } => in_range("pct", f64::from(*p), 0.0, 100.0),

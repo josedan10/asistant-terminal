@@ -8,7 +8,7 @@ use rookd::bus::Bus;
 use rookd::rpc::{
     ConnState, Ctx, HELLO_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
     METHOD_NOT_FOUND, NEEDS_APPROVAL, PARSE_ERROR, POLICY_DENIED, PROTOCOL_MISMATCH,
-    UNKNOWN_SESSION, dispatch,
+    UNKNOWN_APPROVAL, UNKNOWN_SESSION, dispatch,
 };
 use rookd::sessions::Manager;
 use rookd::store::Store;
@@ -369,6 +369,9 @@ async fn adapter_start_params_are_validated() {
         json!({ "adapter": "codex", "prompt": "x", "sandbox": "danger-full-access", "cwd": dir }),
         json!({ "agent": "codex", "command": ["codex"], "sandbox": "read-only", "cwd": dir }),
         json!({ "adapter": "codex", "prompt": "-c x", "cwd": dir }),
+        // grok (ACP): the agent picks its model; no sandbox flag
+        json!({ "adapter": "grok", "prompt": "x", "model": "grok-4.7", "cwd": dir }),
+        json!({ "adapter": "grok", "prompt": "x", "sandbox": "read-only", "cwd": dir }),
     ];
     for p in cases {
         assert_eq!(
@@ -383,6 +386,32 @@ async fn adapter_start_params_are_validated() {
     let codex =
         json!({ "adapter": "codex", "prompt": "hi", "sandbox": "workspace-write", "cwd": dir });
     assert_eq!(code(&h.call("sessions.start", codex).await), NEEDS_APPROVAL);
+    let grok = json!({ "adapter": "grok", "prompt": "hi", "cwd": dir });
+    assert_eq!(code(&h.call("sessions.start", grok).await), NEEDS_APPROVAL);
+    h.ctx.bus.store().close().await;
+}
+
+#[tokio::test]
+async fn the_approvals_inbox_lists_and_refuses_unknown_answers() {
+    let mut h = harness();
+    h.hello().await;
+    let list = h.call("approvals.list", json!({})).await;
+    assert_eq!(list["result"]["approvals"], json!([]));
+    let unknown = h
+        .call("approvals.resolve", json!({ "id": "s1.a0", "allow": true }))
+        .await;
+    assert_eq!(code(&unknown), UNKNOWN_APPROVAL);
+    for bad in [
+        json!({ "id": "x" }),
+        json!({ "id": "x", "allow": "yes" }),
+        json!({ "id": "x", "allow": true, "extra": 1 }),
+    ] {
+        assert_eq!(
+            code(&h.call("approvals.resolve", bad.clone()).await),
+            INVALID_PARAMS,
+            "{bad}"
+        );
+    }
     h.ctx.bus.store().close().await;
 }
 

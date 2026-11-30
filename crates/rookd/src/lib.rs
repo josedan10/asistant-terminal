@@ -4,6 +4,7 @@
 //! app, the CLI) over a Unix socket speaking JSON-RPC 2.0, one message per line.
 
 pub mod agent_logs;
+pub mod approvals;
 pub mod awake;
 pub mod b64;
 pub mod bus;

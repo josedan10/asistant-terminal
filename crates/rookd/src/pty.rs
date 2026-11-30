@@ -86,6 +86,8 @@ pub fn spawn(spec: SpawnSpec) -> anyhow::Result<PtyChild> {
 /// stdin is closed. It leads its own process group so a stop reaches everything it started.
 pub struct PipedChild {
     pub pid: u32,
+    /// Only when asked for (protocols that talk both ways, such as ACP).
+    pub stdin: Option<Box<dyn Write + Send>>,
     pub stdout: Box<dyn Read + Send>,
     pub stderr: Box<dyn Read + Send>,
     pub process: Box<dyn PtyProcess>,
@@ -99,7 +101,9 @@ impl PtyProcess for Piped {
     }
 }
 
-pub fn spawn_piped(spec: SpawnSpec) -> anyhow::Result<PipedChild> {
+/// Spawn on pipes in a new process group. Stdin is a pipe when `stdin` is set, else /dev/null
+/// (an agent waiting for more input on a stdin nobody writes would hang).
+pub fn spawn_piped(spec: SpawnSpec, stdin: bool) -> anyhow::Result<PipedChild> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let Some((program, args)) = spec.argv.split_first() else {
@@ -110,7 +114,7 @@ pub fn spawn_piped(spec: SpawnSpec) -> anyhow::Result<PipedChild> {
         .current_dir(&spec.cwd)
         .env_clear()
         .envs(&spec.env)
-        .stdin(Stdio::null())
+        .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
@@ -118,10 +122,60 @@ pub fn spawn_piped(spec: SpawnSpec) -> anyhow::Result<PipedChild> {
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         anyhow::bail!("child pipes missing");
     };
+    let stdin = child
+        .stdin
+        .take()
+        .map(|w| Box::new(w) as Box<dyn Write + Send>);
     Ok(PipedChild {
         pid: child.id(),
+        stdin,
         stdout: Box::new(stdout),
         stderr: Box::new(stderr),
         process: Box::new(Piped(child)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(script: &str, cwd: &std::path::Path) -> SpawnSpec {
+        SpawnSpec {
+            argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            cwd: cwd.to_path_buf(),
+            env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(),
+            rows: 24,
+            cols: 80,
+        }
+    }
+
+    fn read_all(mut r: Box<dyn Read + Send>) -> String {
+        let mut s = String::new();
+        r.read_to_string(&mut s).unwrap();
+        s
+    }
+
+    #[test]
+    fn piped_stdin_reaches_the_child_and_closing_it_ends_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = spawn_piped(spec("cat; echo done", dir.path()), true).unwrap();
+        let mut w = c.stdin.take().expect("a stdin pipe");
+        w.write_all(b"hello\n").unwrap();
+        drop(w); // EOF
+        assert_eq!(read_all(c.stdout), "hello\ndone\n");
+        assert!(c.process.wait().unwrap());
+    }
+
+    #[test]
+    fn without_a_pipe_stdin_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = spawn_piped(spec("cat; echo done", dir.path()), false).unwrap();
+        assert!(c.stdin.is_none());
+        assert_eq!(
+            read_all(c.stdout),
+            "done\n",
+            "/dev/null: cat returns at once"
+        );
+        assert!(c.process.wait().unwrap());
+    }
 }

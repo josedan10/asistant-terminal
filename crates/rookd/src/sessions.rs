@@ -16,12 +16,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rook_adapters::codex::Sandbox;
-use rook_adapters::{Context, Out, StreamParser, claude, codex};
+use rook_adapters::{Context, Out, PermissionAsk, StreamParser, acp, claude, codex};
 use rook_protocol::{AgentEvent, AgentKind, EventKind, SessionState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
 use crate::agent_logs;
+use crate::approvals::{self, Approvals, Waiting};
 use crate::awake::KeepAwake;
 use crate::bus::Bus;
 use crate::policy::{Decision, Policy};
@@ -35,6 +36,8 @@ pub const RING_BYTES: usize = 256 * 1024;
 pub const RING_LINES: usize = 5_000;
 /// Longest structured-output line parsed; longer lines (huge tool results) are skipped.
 pub const MAX_LINE: usize = 4 * 1024 * 1024;
+/// How long an agent gets to exit after Rook closes its stdin at the end of a conversation.
+pub const INPUT_CLOSED_GRACE: Duration = Duration::from_secs(5);
 
 /// Agents Rook reads through a structured output mode instead of a terminal.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +45,8 @@ pub const MAX_LINE: usize = 4 * 1024 * 1024;
 pub enum Adapter {
     Claude,
     Codex,
+    /// Grok Build over the Agent Client Protocol (`grok agent stdio`).
+    Grok,
 }
 
 impl Adapter {
@@ -49,29 +54,43 @@ impl Adapter {
         match self {
             Adapter::Claude => AgentKind::Claude,
             Adapter::Codex => AgentKind::Codex,
+            Adapter::Grok => AgentKind::Grok,
         }
+    }
+
+    /// ACP agents get the prompt over stdin, so they need a pipe; the others must get none.
+    pub fn needs_stdin(self) -> bool {
+        matches!(self, Adapter::Grok)
+    }
+
+    /// Whether a model can be chosen on the command line.
+    pub fn takes_model(self) -> bool {
+        !matches!(self, Adapter::Grok)
     }
 
     /// The command line for one non-interactive run. `sandbox` only applies to Codex
     /// (read-only when not given); Claude's tools are governed by its permission settings.
+    /// ACP agents get the prompt later, over the protocol.
     pub fn argv(self, prompt: &str, model: Option<&str>, sandbox: Option<Sandbox>) -> Vec<String> {
         match self {
             Adapter::Claude => claude::argv("claude", prompt, model),
             Adapter::Codex => codex::argv("codex", prompt, model, sandbox.unwrap_or_default()),
+            Adapter::Grok => acp::grok_argv("grok"),
         }
     }
 
-    fn parser(self, ctx: Context) -> Box<dyn StreamParser> {
+    fn parser(self, ctx: Context, prompt: &str) -> Box<dyn StreamParser> {
         match self {
             Adapter::Claude => Box::new(claude::ClaudeParser::new(ctx)),
             Adapter::Codex => Box::new(codex::CodexParser::new(ctx)),
+            Adapter::Grok => Box::new(acp::AcpClient::new(ctx, prompt)),
         }
     }
 
     /// Where the agent keeps the session log named by the parser's `log_key`, if it has one.
     fn session_log(self, env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {
         match self {
-            Adapter::Claude => None,
+            Adapter::Claude | Adapter::Grok => None,
             Adapter::Codex => agent_logs::codex_rollout(&agent_logs::codex_home(env)?, key),
         }
     }
@@ -113,6 +132,8 @@ pub struct StartRequest {
     pub isolate: bool,
     /// Read the agent's structured output with this adapter (pipes) instead of a PTY.
     pub adapter: Option<Adapter>,
+    /// The prompt, for adapters that send it over a protocol (ACP); others carry it in `argv`.
+    pub prompt: Option<String>,
 }
 
 pub struct Live {
@@ -131,6 +152,21 @@ pub struct Live {
     stopping: AtomicBool,
     exited: watch::Sender<Option<SessionState>>,
     usage: Mutex<TreeUsage>,
+}
+
+impl Waiting for Live {
+    fn set_waiting(&self, waiting: bool) -> Option<SessionState> {
+        let (from, to) = if waiting {
+            (SessionState::Running, SessionState::NeedsApproval)
+        } else {
+            (SessionState::NeedsApproval, SessionState::Running)
+        };
+        let mut m = lock(&self.machine);
+        if m.state() != from {
+            return None;
+        }
+        m.to(to).ok()
+    }
 }
 
 impl Live {
@@ -183,6 +219,7 @@ pub struct Manager {
     counter: AtomicU64,
     /// The daemon's environment at startup; children only see its allowlisted part.
     parent_env: Vec<(String, String)>,
+    approvals: Arc<Approvals>,
 }
 
 impl Manager {
@@ -194,6 +231,7 @@ impl Manager {
         profiles: Profiles,
     ) -> Self {
         Self {
+            approvals: Approvals::new(bus.clone()),
             bus,
             policy,
             awake,
@@ -204,6 +242,11 @@ impl Manager {
             counter: AtomicU64::new(0),
             parent_env: std::env::vars().collect(),
         }
+    }
+
+    /// Permission requests agents are waiting on.
+    pub fn approvals(&self) -> &Arc<Approvals> {
+        &self.approvals
     }
 
     /// Replace the environment children inherit from (tests).
@@ -266,14 +309,14 @@ impl Manager {
             cols: req.cols,
         };
         let spawn_err = |e: anyhow::Error| SessionError::Spawn(e.to_string());
-        let (pid, output, stdout, writer, process) = match req.adapter {
+        let (pid, output, stdout, writer, process, agent_stdin) = match req.adapter {
             None => {
                 let c = pty::spawn(spec).map_err(spawn_err)?;
-                (c.pid, c.reader, None, Some(c.writer), c.process)
+                (c.pid, c.reader, None, Some(c.writer), c.process, None)
             }
-            Some(_) => {
-                let c = pty::spawn_piped(spec).map_err(spawn_err)?;
-                (c.pid, c.stderr, Some(c.stdout), None, c.process)
+            Some(adapter) => {
+                let c = pty::spawn_piped(spec, adapter.needs_stdin()).map_err(spawn_err)?;
+                (c.pid, c.stderr, Some(c.stdout), None, c.process, c.stdin)
             }
         };
 
@@ -320,14 +363,18 @@ impl Manager {
                     task: req.task,
                     now_ms,
                 };
-                Some(spawn_parser(
-                    self.bus.clone(),
-                    req.agent,
+                Some(spawn_parser(Wiring {
+                    bus: self.bus.clone(),
+                    agent: req.agent,
                     adapter,
-                    adapter.parser(ctx),
+                    parser: adapter.parser(ctx, req.prompt.as_deref().unwrap_or_default()),
                     stdout,
-                    log_env.unwrap_or_default(),
-                ))
+                    stdin: agent_stdin,
+                    env: log_env.unwrap_or_default(),
+                    live: live.clone(),
+                    approvals: self.approvals.clone(),
+                    policy: self.policy.clone(),
+                }))
             }
             _ => None,
         };
@@ -343,6 +390,7 @@ impl Manager {
     ) {
         let bus = self.bus.clone();
         let awake = self.awake.clone();
+        let approvals = self.approvals.clone();
         let grace = self.grace;
         let rt = tokio::runtime::Handle::current();
         std::thread::spawn(move || {
@@ -367,6 +415,9 @@ impl Manager {
             if let Some(parsing) = parsing {
                 let _ = parsing.join();
             }
+            // Nothing can answer the agent any more: deny what it still waits on (this also
+            // takes the session out of NeedsApproval).
+            rt.block_on(approvals.end_session(&live.id));
             let final_state = if live.stopping.load(Ordering::SeqCst) {
                 SessionState::Stopped
             } else if status.as_ref().is_ok_and(|ok| *ok) {
@@ -539,18 +590,85 @@ fn for_each_line(r: impl Read, mut f: impl FnMut(&str)) {
     }
 }
 
-/// Parse a structured stdout stream line by line and publish what the adapter makes of it.
-/// At EOF, feed the agent's session log (if the parser names one) before the final flush.
-fn spawn_parser(
+/// Everything a structured session's parser thread works with.
+struct Wiring {
     bus: Bus,
     agent: AgentKind,
     adapter: Adapter,
-    mut parser: Box<dyn StreamParser>,
+    parser: Box<dyn StreamParser>,
     stdout: Box<dyn Read + Send>,
+    /// The agent's stdin, for protocols that talk both ways (ACP).
+    stdin: Option<Box<dyn Write + Send>>,
+    /// The session's environment, to find the agent's session log.
     env: BTreeMap<String, String>,
-) -> std::thread::JoinHandle<()> {
+    live: Arc<Live>,
+    approvals: Arc<Approvals>,
+    policy: Policy,
+}
+
+type SharedStdin = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+
+/// Write one protocol line to the agent; a closed or broken stdin is only logged.
+fn write_line(stdin: &SharedStdin, line: &str) {
+    if let Some(w) = lock(stdin).as_mut() {
+        let sent = w
+            .write_all(line.as_bytes())
+            .and_then(|()| w.write_all(b"\n"))
+            .and_then(|()| w.flush());
+        if let Err(e) = sent {
+            tracing::warn!(error = %e, "could not write to the agent");
+        }
+    }
+}
+
+/// Settle a permission request: a policy rule answers at once, else it waits in the inbox
+/// (denied after the policy's timeout).
+fn handle_ask(w: &Wiring, stdin: &SharedStdin, ask: PermissionAsk, rt: &tokio::runtime::Handle) {
+    let req = approvals::Request {
+        session_id: ask.session_id,
+        parent_id: ask.parent_id,
+        root_id: w.live.id.clone(),
+        agent: w.agent,
+        tool: ask.tool.clone(),
+        action: ask.action,
+        risk: ask.risk,
+        can_allow: ask.allow.is_some(),
+    };
+    match (w.policy.decide_tool(&ask.tool), ask.allow) {
+        (Decision::Allow, Some(allow)) => {
+            write_line(stdin, &allow);
+            rt.block_on(w.approvals.settled_by_policy(req, true));
+        }
+        // A rule allows the tool but the agent offers no one-time allow: Rook won't pick
+        // "always", so the only safe answer is no.
+        (Decision::Allow, None) | (Decision::Deny, _) => {
+            write_line(stdin, &ask.deny);
+            rt.block_on(w.approvals.settled_by_policy(req, false));
+        }
+        (Decision::Ask, allow) => {
+            let (stdin, deny) = (stdin.clone(), ask.deny);
+            let reply: approvals::Reply = Box::new(move |ok| match (&allow, ok) {
+                (Some(allow), true) => write_line(&stdin, allow),
+                _ => write_line(&stdin, &deny),
+            });
+            let root: Arc<dyn Waiting> = w.live.clone();
+            rt.block_on(
+                w.approvals
+                    .open(req, reply, root, w.policy.approval_timeout()),
+            );
+        }
+    }
+}
+
+/// Parse a structured stdout stream line by line and publish what the adapter makes of it.
+/// For protocols, write the parser's outgoing lines to stdin, settle its permission requests,
+/// and close stdin when the conversation is over (stopping the agent if it lingers).
+/// At EOF, feed the agent's session log (if the parser names one) before the final flush.
+fn spawn_parser(mut w: Wiring) -> std::thread::JoinHandle<()> {
     let rt = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
+        let bus = w.bus.clone();
+        let agent = w.agent;
         let publish = |outs: Vec<Out>| {
             for out in outs {
                 let event = AgentEvent {
@@ -565,10 +683,38 @@ fn spawn_parser(
                 }
             }
         };
-        for_each_line(stdout, |line| publish(parser.feed(line)));
+        let stdin: SharedStdin = Arc::new(Mutex::new(w.stdin.take()));
+        let mut parser = std::mem::replace(&mut w.parser, Box::new(NoParser));
+        let stdout = std::mem::replace(&mut w.stdout, Box::new(std::io::empty()));
+        let mut closed = false;
+        let mut talk = |parser: &mut Box<dyn StreamParser>| {
+            for line in parser.outgoing() {
+                write_line(&stdin, &line);
+            }
+            for ask in parser.asks() {
+                handle_ask(&w, &stdin, ask, &rt);
+            }
+            if parser.input_done() && !closed {
+                closed = true;
+                lock(&stdin).take(); // EOF for the agent
+                let live = w.live.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(INPUT_CLOSED_GRACE);
+                    if live.exited.borrow().is_none() {
+                        tracing::info!(session = %live.id, "agent kept running after its conversation ended");
+                        proctree::signal_group(live.pid, "TERM");
+                    }
+                });
+            }
+        };
+        talk(&mut parser);
+        for_each_line(stdout, |line| {
+            publish(parser.feed(line));
+            talk(&mut parser);
+        });
         if let Some(path) = parser
             .log_key()
-            .and_then(|key| adapter.session_log(&env, &key))
+            .and_then(|key| w.adapter.session_log(&w.env, &key))
         {
             match std::fs::File::open(&path) {
                 Ok(file) => for_each_line(file, |line| parser.feed_log(line)),
@@ -577,6 +723,18 @@ fn spawn_parser(
         }
         publish(parser.finish());
     })
+}
+
+/// Placeholder left in [`Wiring`] once the parser thread owns the real parser.
+struct NoParser;
+
+impl StreamParser for NoParser {
+    fn feed(&mut self, _line: &str) -> Vec<Out> {
+        Vec::new()
+    }
+    fn finish(&mut self) -> Vec<Out> {
+        Vec::new()
+    }
 }
 
 /// Run the resource sampler every `every` while sessions are running, until shutdown.

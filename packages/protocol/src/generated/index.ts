@@ -1,5 +1,6 @@
 export type * from "./AgentEvent";
 export type * from "./AgentKind";
+export type * from "./Decider";
 export type * from "./EventKind";
 export type * from "./PlanUsageSnapshot";
 export type * from "./PlanWindow";

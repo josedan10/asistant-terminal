@@ -7,7 +7,7 @@ mod event;
 mod usage;
 mod validate;
 
-pub use event::{AgentEvent, AgentKind, EventKind, Risk, Role, SessionState};
+pub use event::{AgentEvent, AgentKind, Decider, EventKind, Risk, Role, SessionState};
 pub use usage::{PlanUsageSnapshot, PlanWindow, Provider, UsageEvent, UsageSource, UsageUnit};
 pub use validate::{Validate, ValidationError};
 

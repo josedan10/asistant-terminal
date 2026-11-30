@@ -88,6 +88,12 @@ fn permission_denied_needs_an_id_and_plan_events_are_validated() {
         message: "no".into(),
     });
     assert_eq!(denied.validate(), Err(ValidationError::Empty("id")));
+    let resolved = event(EventKind::ApprovalResolved {
+        id: String::new(),
+        allowed: true,
+        by: rook_protocol::Decider::User,
+    });
+    assert_eq!(resolved.validate(), Err(ValidationError::Empty("id")));
     let mut plan = plan_snapshot();
     plan.used_pct = Some(120.0);
     assert!(matches!(

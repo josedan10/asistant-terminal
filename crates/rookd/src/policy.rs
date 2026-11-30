@@ -5,6 +5,10 @@
 //! - No matching rule means `ask`.
 //!
 //! Every decision is logged with the program name only (arguments may carry secrets).
+//!
+//! Tool rules (`tools`) settle an agent's permission requests the same way: the first rule whose
+//! `tool` equals the tool's name decides; no match means the request waits in the approvals
+//! inbox, for at most `approvalTimeoutSecs` (then it is denied).
 
 use std::path::Path;
 
@@ -28,8 +32,23 @@ pub struct Rule {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct ToolRule {
+    /// The tool's exact name as the agent reports it (`spawn_subagent`, `grep`, …).
+    pub tool: String,
+    pub decision: Decision,
+}
+
+/// How long a permission request waits for an answer when no rule says otherwise.
+pub const APPROVAL_TIMEOUT_SECS: u64 = 600;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Policy {
     pub rules: Vec<Rule>,
+    #[serde(default)]
+    pub tools: Vec<ToolRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -51,6 +70,8 @@ impl Default for Policy {
                     decision: Decision::Allow,
                 })
                 .collect(),
+            tools: Vec::new(),
+            approval_timeout_secs: None,
         }
     }
 }
@@ -91,6 +112,26 @@ impl Policy {
         let verdict = self.verdict(program, cwd, worktree);
         tracing::info!(program, decision = ?verdict.decision, reason = %verdict.reason, "policy");
         verdict
+    }
+
+    /// Settle an agent's permission request for `tool` without asking, if a rule says so.
+    pub fn decide_tool(&self, tool: &str) -> Decision {
+        let decision = self
+            .tools
+            .iter()
+            .find(|r| r.tool == tool)
+            .map_or(Decision::Ask, |r| r.decision);
+        tracing::info!(tool, ?decision, "tool policy");
+        decision
+    }
+
+    /// How long a permission request may wait in the inbox.
+    pub fn approval_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.approval_timeout_secs
+                .unwrap_or(APPROVAL_TIMEOUT_SECS)
+                .max(1),
+        )
     }
 
     fn verdict(&self, program: &str, cwd: &Path, worktree: &Path) -> Verdict {
@@ -136,6 +177,7 @@ mod tests {
                     decision: Decision::Allow,
                 },
             ],
+            ..Default::default()
         }
     }
 
@@ -197,5 +239,33 @@ mod tests {
         assert_eq!(Policy::load(&path).unwrap().rules[0].command, "sh");
         std::fs::write(&path, r#"{"rules":[],"extra":1}"#).unwrap();
         assert!(matches!(Policy::load(&path), Err(PolicyError::Json { .. })));
+    }
+
+    #[test]
+    fn tool_rules_settle_permission_requests_or_leave_them_to_the_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        std::fs::write(
+            &path,
+            r#"{"rules":[],"tools":[{"tool":"grep","decision":"allow"},{"tool":"spawn_subagent","decision":"deny"}],"approvalTimeoutSecs":30}"#,
+        )
+        .unwrap();
+        let p = Policy::load(&path).unwrap();
+        assert_eq!(p.decide_tool("grep"), Decision::Allow);
+        assert_eq!(p.decide_tool("spawn_subagent"), Decision::Deny);
+        assert_eq!(p.decide_tool("bash"), Decision::Ask, "no rule: ask");
+        assert_eq!(p.approval_timeout(), std::time::Duration::from_secs(30));
+
+        let d = Policy::default();
+        assert!(d.tools.is_empty(), "every tool asks by default");
+        assert_eq!(
+            d.approval_timeout(),
+            std::time::Duration::from_secs(APPROVAL_TIMEOUT_SECS)
+        );
+        let zero = Policy {
+            approval_timeout_secs: Some(0),
+            ..Policy::default()
+        };
+        assert_eq!(zero.approval_timeout(), std::time::Duration::from_secs(1));
     }
 }

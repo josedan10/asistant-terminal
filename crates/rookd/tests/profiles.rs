@@ -87,6 +87,7 @@ fn env() -> Env {
                 decision: Decision::Allow,
             })
             .collect(),
+        ..Default::default()
     };
     let parent = vec![
         (
@@ -123,6 +124,7 @@ fn req(cwd: &Path, argv: &[&str], isolate: bool) -> StartRequest {
         cols: 80,
         isolate,
         adapter: None,
+        prompt: None,
     }
 }
 

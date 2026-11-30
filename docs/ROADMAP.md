@@ -47,6 +47,8 @@ Each phase ends with something usable and the memory benchmark passing.
   plan snapshots stored (`usage.plans`), and stop signals reaching the whole process group.
   **2B done**: Codex adapter (`codex exec --json`, read-only or workspace-write sandbox) with the session log read
   for the model, plan windows and the usage of cancelled turns.
+  **2C done**: generic ACP client (Grok as reference: subagent tree, reported cost) and the approvals inbox
+  (`approvals.list` / `approvals.resolve`, policy tool rules, timeout and session end deny).
 
 ## Phase 2 – First structured adapters
 
