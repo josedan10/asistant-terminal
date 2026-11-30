@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "defaultProfile": "balanced",
+  "switchAtUtilization": 0.85,
+  "autoSwitch": [
+    { "when": { "tag": "critical" }, "profile": "quality" },
+    { "when": { "agent": "claude", "window": "weekly", "atLeast": 0.7 }, "profile": "save-claude" }
+  ],
+  "profiles": {
+    "balanced": {
+      "description": "Default. Spends Claude only where it matters most; Codex absorbs testing and review.",
+      "roles": {
+        "orchestrator": {
+          "candidates": [
+            { "agent": "claude", "model": "claude-haiku-5-5" },
+            { "agent": "grok", "model": "grok-4.7-build-fast" }
+          ]
+        },
+        "planner": {
+          "candidates": [
+            { "agent": "grok", "model": "grok-4.7-build-fast" },
+            { "agent": "antigravity" }
+          ]
+        },
+        "coder": {
+          "candidates": [
+            { "agent": "claude", "model": "claude-opus-5-5", "forTags": ["hard"] },
+            { "agent": "claude", "model": "claude-sonnet-5-5" },
+            { "agent": "codex" }
+          ]
+        },
+        "tester": {
+          "candidates": [{ "agent": "codex" }, { "agent": "cursor" }]
+        },
+        "reviewer": {
+          "candidates": [
+            { "agent": "codex" },
+            { "agent": "claude", "model": "claude-sonnet-5-5" },
+            { "agent": "grok", "model": "grok-4.7", "effort": "low" }
+          ]
+        }
+      }
+    },
+    "quality": {
+      "description": "Critical work: strongest models, two independent reviewers.",
+      "roles": {
+        "orchestrator": {
+          "candidates": [
+            { "agent": "claude", "model": "claude-sonnet-5-5" },
+            { "agent": "claude", "model": "claude-haiku-5-5" }
+          ]
+        },
+        "planner": {
+          "candidates": [
+            { "agent": "claude", "model": "claude-opus-5-5" },
+            { "agent": "grok", "model": "grok-4.7" }
+          ]
+        },
+        "coder": {
+          "candidates": [{ "agent": "claude", "model": "claude-opus-5-5" }, { "agent": "codex" }]
+        },
+        "tester": {
+          "candidates": [{ "agent": "codex" }, { "agent": "claude", "model": "claude-sonnet-5-5" }]
+        },
+        "reviewer": {
+          "parallel": 2,
+          "candidates": [
+            { "agent": "codex" },
+            { "agent": "grok", "model": "grok-4.7" },
+            { "agent": "cursor" },
+            { "agent": "claude", "model": "claude-sonnet-5-5" }
+          ]
+        }
+      }
+    },
+    "save-claude": {
+      "description": "Claude's weekly window is running low: Claude is only a fallback.",
+      "roles": {
+        "orchestrator": {
+          "candidates": [{ "agent": "grok", "model": "grok-4.7-build-fast" }, { "agent": "cursor" }]
+        },
+        "planner": {
+          "candidates": [
+            { "agent": "antigravity" },
+            { "agent": "grok", "model": "grok-4.7-build-fast" }
+          ]
+        },
+        "coder": {
+          "candidates": [{ "agent": "codex" }, { "agent": "cursor" }]
+        },
+        "tester": {
+          "candidates": [{ "agent": "cursor" }, { "agent": "codex" }]
+        },
+        "reviewer": {
+          "candidates": [
+            { "agent": "grok", "model": "grok-4.7", "effort": "low" },
+            { "agent": "claude", "model": "claude-sonnet-5-5", "forTags": ["security"] },
+            { "agent": "claude", "model": "claude-haiku-5-5" }
+          ]
+        }
+      }
+    }
+  }
+}

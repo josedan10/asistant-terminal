@@ -46,6 +46,9 @@ egress) is made by deterministic code in `rookd`. The model can only _request_ a
 
 Grok Build reviews pull requests, **limited to the changed code**. It is advisory, never blocking.
 
+> **Disabled for now** (2026-11-29): the xAI API is billed separately from the Grok subscription, so the workflow is
+> turned off (`gh workflow disable ai-review`). Re-enable with `gh workflow enable ai-review` after setting `XAI_API_KEY`.
+
 - **Scope is enforced by code, not the prompt:** `review-gate` parses the diff and drops every finding that isn't on
   an added/changed line. New pushes review only the new commits.
 - **Prompt injection (T1):** the diff and files are untrusted data. Grok runs with read-only tools (`read_file`,
@@ -58,6 +61,13 @@ Grok Build reviews pull requests, **limited to the changed code**. It is advisor
 - **Supply chain (T8):** the `grok` binary is pinned to a version and verified against its SHA-256.
 - **Forks and drafts are skipped** (no secrets on fork PRs). The job is a no-op when `XAI_API_KEY` isn't set.
 - **Data:** the PR diff is sent to xAI. Don't enable it on repositories whose code may not leave GitHub.
+
+## Codex code review (GitHub integration)
+
+Codex (included in the ChatGPT plan) also reviews pull requests through its GitHub integration, outside our
+workflows. It reviews the PR diff, posts only P0/P1 issues, and follows `## Code Review Rules` in `AGENTS.md`
+(changed lines only, security first). Nothing enforces the scope in code here, so its comments stay advisory, like
+the Grok review. Enable at chatgpt.com/settings/code-review; trigger manually with `@codex review`.
 
 ## Sandboxing agents (defence in depth)
 

@@ -1,0 +1,333 @@
+//! End-to-end: the real `rookd` binary against a temporary Rook home.
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use assert_cmd::cargo::cargo_bin;
+use rookd::client::{Client, ClientError};
+use rookd::paths::Paths;
+use rookd::rpc::{HELLO_REQUIRED, PROTOCOL_MISMATCH};
+use rookd::store::Store;
+use serde_json::{Value, json};
+
+struct Daemon {
+    child: Child,
+    paths: Paths,
+}
+
+impl Daemon {
+    fn start(home: &Path) -> Self {
+        Self::start_with(home, &[])
+    }
+
+    fn start_with(home: &Path, envs: &[(&str, &str)]) -> Self {
+        let child = Command::new(cargo_bin("rookd"))
+            .arg("run")
+            .env("ROOK_HOME", home)
+            .envs(envs.iter().copied())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let d = Self {
+            child,
+            paths: Paths::new(home),
+        };
+        d.wait_ready();
+        d
+    }
+
+    fn wait_ready(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if Client::connect_hello(&self.paths.socket()).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("rookd did not become ready");
+    }
+
+    fn client(&self) -> Client {
+        Client::connect_hello(&self.paths.socket()).unwrap()
+    }
+
+    fn cli(&self, cmd: &str) -> std::process::Output {
+        rookd(&self.paths.home, cmd)
+    }
+
+    fn wait_exit(&mut self) -> std::process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("rookd did not exit");
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn rookd(home: &Path, cmd: &str) -> std::process::Output {
+    Command::new(cargo_bin("rookd"))
+        .arg(cmd)
+        .env("ROOK_HOME", home)
+        .output()
+        .unwrap()
+}
+
+fn stdout(o: &std::process::Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn home() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+// S1.1
+#[test]
+fn run_status_stop_lifecycle() {
+    let h = home();
+    let mut d = Daemon::start(h.path());
+    let status = d.cli("status");
+    assert!(status.status.success());
+    let out = stdout(&status);
+    assert!(out.contains("running"), "{out}");
+    assert!(out.contains(&format!("pid {}", d.child.id())), "{out}");
+
+    let stop = d.cli("stop");
+    assert!(stop.status.success(), "{}", stdout(&stop));
+    assert!(d.wait_exit().success());
+    assert!(
+        !d.paths.socket().exists(),
+        "socket must be removed on shutdown"
+    );
+}
+
+// S1.2
+#[test]
+fn status_and_stop_without_a_daemon_report_not_running() {
+    let h = home();
+    for cmd in ["status", "stop"] {
+        let o = rookd(h.path(), cmd);
+        assert_eq!(o.status.code(), Some(1), "{cmd}");
+        assert!(stdout(&o).contains("not running"), "{cmd}: {}", stdout(&o));
+    }
+}
+
+// S1.3
+#[test]
+fn a_second_instance_refuses_to_start() {
+    let h = home();
+    let d = Daemon::start(h.path());
+    let second = rookd(h.path(), "run");
+    assert_eq!(second.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&second.stderr).contains("already running"));
+    assert!(
+        d.cli("status").status.success(),
+        "the first daemon keeps serving"
+    );
+}
+
+// S1.4
+#[test]
+fn a_stale_socket_from_a_crash_is_replaced() {
+    let h = home();
+    let paths = Paths::new(h.path());
+    paths.ensure().unwrap();
+    drop(UnixListener::bind(paths.socket()).unwrap()); // leaves the socket file behind
+    assert!(paths.socket().exists());
+    let d = Daemon::start(h.path());
+    assert!(d.cli("status").status.success());
+}
+
+// S2.1
+#[test]
+fn socket_and_run_dir_are_owner_only() {
+    let h = home();
+    let d = Daemon::start(h.path());
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&d.paths.run_dir()), 0o700);
+    assert_eq!(mode(&d.paths.socket()), 0o600);
+}
+
+// S2.2
+#[test]
+fn an_oversize_frame_closes_that_connection_only() {
+    let h = home();
+    let d = Daemon::start(h.path());
+    let mut c = d.client();
+    let big = vec![b'x'; rookd::server::MAX_FRAME + 10];
+    let reply: Value = serde_json::from_str(&c.raw(&big).unwrap()).unwrap();
+    assert_eq!(reply["error"]["code"], -32600);
+    assert!(
+        c.call("daemon.status", Value::Null).is_err(),
+        "connection is closed"
+    );
+    assert!(
+        d.client().call("daemon.status", Value::Null).is_ok(),
+        "daemon keeps serving"
+    );
+}
+
+// S3.1, S3.2 over the real socket
+#[test]
+fn hello_is_required_and_version_checked_over_the_socket() {
+    let h = home();
+    let d = Daemon::start(h.path());
+    let mut c = Client::connect(&d.paths.socket()).unwrap();
+    match c.call("daemon.status", Value::Null) {
+        Err(ClientError::Rpc { code, .. }) => assert_eq!(code, HELLO_REQUIRED),
+        other => panic!("{other:?}"),
+    }
+    match c.call("rook.hello", json!({ "protocolVersion": 2 })) {
+        Err(ClientError::Rpc { code, .. }) => assert_eq!(code, PROTOCOL_MISMATCH),
+        other => panic!("{other:?}"),
+    }
+    let ok = c
+        .call("rook.hello", json!({ "protocolVersion": 1 }))
+        .unwrap();
+    assert_eq!(ok["daemonVersion"], env!("CARGO_PKG_VERSION"));
+}
+
+// S4.4
+#[test]
+fn events_persist_across_daemon_restarts() {
+    let h = home();
+    let paths = Paths::new(h.path());
+    paths.ensure().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let store = Store::open(paths.db()).unwrap();
+        store.append(common::started("s1", 1)).await.unwrap();
+        store
+            .append(common::message("s1", 2, "kept"))
+            .await
+            .unwrap();
+        store.close().await;
+    });
+
+    for _ in 0..2 {
+        let mut d = Daemon::start(h.path());
+        let tail = d
+            .client()
+            .call("events.tail", json!({ "sessionId": "s1" }))
+            .unwrap();
+        let texts: Vec<&str> = tail
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["event"]["kind"]["text"].as_str())
+            .collect();
+        assert_eq!(texts, vec!["kept"]);
+        let sessions = d.client().call("sessions.list", json!({})).unwrap();
+        assert_eq!(sessions[0]["id"], "s1");
+        assert!(d.cli("stop").status.success());
+        assert!(d.wait_exit().success());
+    }
+}
+
+#[test]
+fn sigterm_shuts_down_cleanly() {
+    let h = home();
+    let mut d = Daemon::start(h.path());
+    let killed = Command::new("kill")
+        .arg("-TERM")
+        .arg(d.child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    assert!(d.wait_exit().success());
+    assert!(!d.paths.socket().exists());
+}
+
+#[test]
+fn a_too_long_home_fails_with_an_actionable_message() {
+    let h = home();
+    let long = h.path().join("x".repeat(rookd::paths::MAX_SOCKET_PATH));
+    let o = rookd(&long, "run");
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("set ROOK_HOME to a shorter directory"));
+}
+
+fn wait_session(c: &mut Client, id: &str, want: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let live = c.call("sessions.live", json!({})).unwrap();
+        let state = live
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .map(|s| s["state"].clone());
+        if state == Some(json!(want)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("session {id} never reached {want}");
+}
+
+// R9 + R10 + R8 end to end: policy file, secrets not inherited, sessions stopped on shutdown.
+#[test]
+fn sessions_over_the_socket_with_policy_clean_env_and_shutdown() {
+    let h = home();
+    std::fs::write(
+        h.path().join("policy.json"),
+        r#"{"rules":[{"command":"sh","decision":"allow"}]}"#,
+    )
+    .unwrap();
+    let mut d = Daemon::start_with(h.path(), &[("ROOK_TEST_SECRET", "hunter2")]);
+    let mut c = d.client();
+    let cwd = h.path().canonicalize().unwrap();
+    let start = |c: &mut Client, script: &str| {
+        c.call(
+            "sessions.start",
+            json!({ "agent": "generic", "command": ["sh", "-c", script], "cwd": cwd }),
+        )
+    };
+
+    // Exits 0 only if the daemon's secret is not visible to the child.
+    let r = start(
+        &mut c,
+        r#"test -z "$ROOK_TEST_SECRET" && test -n "$ROOK_SESSION_ID""#,
+    )
+    .unwrap();
+    wait_session(&mut c, r["sessionId"].as_str().unwrap(), "done");
+
+    let denied = c.call(
+        "sessions.start",
+        json!({ "agent": "generic", "command": ["sh"], "cwd": "/" , "worktree": cwd }),
+    );
+    assert!(
+        matches!(denied, Err(ClientError::Rpc { code: -32010, .. })),
+        "{denied:?}"
+    );
+
+    let r = start(&mut c, "sleep 300").unwrap();
+    let pid = r["pid"].as_u64().unwrap() as u32;
+    wait_session(&mut c, r["sessionId"].as_str().unwrap(), "running");
+    assert_eq!(c.call("daemon.status", Value::Null).unwrap()["running"], 1);
+
+    assert!(d.cli("stop").status.success());
+    assert!(d.wait_exit().success());
+    assert!(
+        !common::pid_alive(pid),
+        "session process outlived the daemon"
+    );
+}

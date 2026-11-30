@@ -30,13 +30,19 @@ Each phase ends with something usable and the memory benchmark passing.
 - Clean agent environment (allowlisted env vars) + policy engine skeleton
 - **Isolated agent profiles** (MCP, hooks, skills, settings per agent), with a test that no user-global server is reachable (spike finding)
 - Exit: sessions survive closing the UI; events persist; budget holds
+- Progress: **1A done**: `rookd run|status|stop`, single-instance lock, Unix-socket JSON-RPC (hello handshake,
+  same-uid peers, 1 MiB frames), SQLite store (WAL, migrations, writer thread), event bus. Idle RSS **3.0 MB** (macOS).
+  **1B done**: sessions in a PTY (ring-buffered scrollback, attach/detach, input), state machine, stop escalation
+  SIGINT → SIGTERM → SIGKILL over the whole process tree (no orphans), clean env, policy skeleton (`policy.json`),
+  per-tree RSS/CPU sampling, keep-awake. Idle RSS 8.9 MB / 2.4 MB footprint; +~0.3 MB per idle session (macOS).
+  IPC reference: [RPC.md](RPC.md).
 
 ## Phase 2 – First structured adapters
 
 - Claude Code adapter (structured output + hooks for subagents)
 - Codex adapter
 - Usage events (tokens, cache, cost, plan info where exposed) + log-parser fallback
-- Generic ACP client adapter (Grok Build as reference; Junie, Antigravity, Gemini API-key accounts)
+- Generic ACP client adapter (Grok Build as reference; Antigravity, Gemini API-key accounts; Junie omitted for now)
 - Context Broker v1: shared ignore lists, rook code-nav MCP (tree-sitter + ripgrep), Context7 per adapter
 - Exit: both report tool calls, subagents and usage in the normalized model
 
@@ -66,7 +72,7 @@ Each phase ends with something usable and the memory benchmark passing.
 ## Phase 6 – Task backlog & autonomous runner
 
 - Task model + backlog in the cloud; leases with heartbeat
-- Task Runner in `rookd`: claim → worktree/branch → dispatch (rule-based) → monitor → push branch / open PR → `review`
+- Task Runner in `rookd`: claim → worktree/branch → dispatch by role profile (`AGENT_ROLES.md`) → monitor → push branch / open PR → `review`
 - Autonomy levels (`supervised` / `auto_safe` / `full`), budgets (USD, tokens, time), timeouts, global kill switch
 - Token usage rolled up per task (all sessions + subagents); usage alerts; defer tasks when an agent's plan window is ≥ 90%
 - Context Packs per task (repo map + candidate files + decisions) and the rook MCP

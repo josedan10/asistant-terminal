@@ -1,0 +1,304 @@
+mod common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::{message, started};
+use rookd::bus::Bus;
+use rookd::rpc::{
+    ConnState, Ctx, HELLO_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
+    METHOD_NOT_FOUND, NEEDS_APPROVAL, PARSE_ERROR, POLICY_DENIED, PROTOCOL_MISMATCH,
+    UNKNOWN_SESSION, dispatch,
+};
+use rookd::sessions::Manager;
+use rookd::store::Store;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    ctx: Ctx,
+    conn: ConnState,
+    shutdown: watch::Receiver<bool>,
+}
+
+fn harness() -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("rook.db")).unwrap();
+    let bus = Bus::new(store, 16);
+    let (tx, rx) = watch::channel(false);
+    let sessions = Manager::new(
+        bus.clone(),
+        common::mgr::policy(),
+        common::mgr::noop_awake(),
+        common::mgr::grace(),
+    );
+    let ctx = Ctx {
+        bus,
+        started: Instant::now(),
+        shutdown: tx,
+        sessions: Arc::new(sessions),
+    };
+    Harness {
+        _dir: dir,
+        ctx,
+        conn: ConnState::default(),
+        shutdown: rx,
+    }
+}
+
+impl Harness {
+    async fn raw(&mut self, line: &str) -> Option<Value> {
+        dispatch(&self.ctx, &mut self.conn, line.as_bytes())
+            .await
+            .map(|s| serde_json::from_str(&s).unwrap())
+    }
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        let req = json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params });
+        self.raw(&req.to_string()).await.expect("a response")
+    }
+    async fn hello(&mut self) {
+        let r = self
+            .call("rook.hello", json!({ "protocolVersion": 1 }))
+            .await;
+        assert_eq!(r["result"]["protocolVersion"], 1, "{r}");
+    }
+}
+
+fn code(v: &Value) -> i64 {
+    v["error"]["code"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("expected an error: {v}"))
+}
+
+// S3.1
+#[tokio::test]
+async fn hello_returns_versions() {
+    let mut h = harness();
+    let r = h.call("rook.hello", json!({ "protocolVersion": 1 })).await;
+    assert_eq!(r["id"], 7);
+    assert_eq!(r["result"]["daemonVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(r["result"]["protocolVersion"], 1);
+}
+
+// S3.2
+#[tokio::test]
+async fn methods_before_hello_are_refused() {
+    let mut h = harness();
+    assert_eq!(
+        code(&h.call("daemon.status", Value::Null).await),
+        HELLO_REQUIRED
+    );
+    assert_eq!(
+        code(&h.call("rook.hello", json!({ "protocolVersion": 99 })).await),
+        PROTOCOL_MISMATCH
+    );
+    assert_eq!(
+        code(&h.call("daemon.status", Value::Null).await),
+        HELLO_REQUIRED
+    );
+}
+
+// S3.3
+#[tokio::test]
+async fn protocol_errors_use_json_rpc_codes() {
+    let mut h = harness();
+    assert_eq!(code(&h.raw("{not json").await.unwrap()), PARSE_ERROR);
+    assert_eq!(
+        code(&h.raw(r#"{"id":1,"method":"x"}"#).await.unwrap()),
+        INVALID_REQUEST
+    );
+    assert_eq!(
+        code(&h.raw(r#"{"jsonrpc":"2.0","id":1}"#).await.unwrap()),
+        INVALID_REQUEST
+    );
+    h.hello().await;
+    assert_eq!(
+        code(&h.call("nope.nope", Value::Null).await),
+        METHOD_NOT_FOUND
+    );
+    assert_eq!(
+        code(&h.call("events.tail", json!({ "limit": 0 })).await),
+        INVALID_PARAMS
+    );
+    assert_eq!(
+        code(&h.call("events.tail", json!({ "limit": 501 })).await),
+        INVALID_PARAMS
+    );
+    assert_eq!(
+        code(&h.call("events.tail", json!({ "bogus": 1 })).await),
+        INVALID_PARAMS
+    );
+    assert_eq!(code(&h.call("rook.hello", json!({})).await), INVALID_PARAMS);
+}
+
+#[tokio::test]
+async fn notifications_get_no_response() {
+    let mut h = harness();
+    let r = h
+        .raw(r#"{"jsonrpc":"2.0","method":"rook.hello","params":{"protocolVersion":1}}"#)
+        .await;
+    assert!(r.is_none());
+    assert!(h.conn.hello, "the notification still ran");
+}
+
+#[tokio::test]
+async fn status_sessions_and_tail() {
+    let mut h = harness();
+    h.hello().await;
+    h.ctx.bus.publish(started("s1", 1)).await.unwrap();
+    h.ctx.bus.publish(message("s1", 2, "hi")).await.unwrap();
+
+    let s = h.call("daemon.status", Value::Null).await;
+    assert_eq!(s["result"]["pid"], std::process::id());
+    assert_eq!(s["result"]["sessions"], 1);
+
+    let list = h.call("sessions.list", json!({})).await;
+    assert_eq!(list["result"][0]["id"], "s1");
+    assert_eq!(list["result"][0]["agent"], "codex");
+
+    let tail = h
+        .call("events.tail", json!({ "sessionId": "s1", "limit": 1 }))
+        .await;
+    let events = tail["result"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"]["kind"]["text"], "hi");
+    assert!(events[0]["seq"].as_i64().unwrap() > 0);
+    h.ctx.bus.store().close().await;
+}
+
+#[tokio::test]
+async fn shutdown_signals_the_server() {
+    let mut h = harness();
+    h.hello().await;
+    let r = h.call("daemon.shutdown", json!({})).await;
+    assert_eq!(r["result"]["ok"], true);
+    assert!(*h.shutdown.borrow());
+}
+
+fn start_params(cwd: &std::path::Path, script: &str) -> Value {
+    json!({ "agent": "generic", "command": ["sh", "-c", script], "cwd": cwd })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_methods_validate_params_and_map_errors() {
+    let mut h = harness();
+    h.hello().await;
+    let dir = h._dir.path().to_path_buf();
+    let other = tempfile::tempdir().unwrap();
+
+    let relative = json!({ "agent": "generic", "command": ["sh"], "cwd": "rel" });
+    assert_eq!(
+        code(&h.call("sessions.start", relative).await),
+        INVALID_PARAMS
+    );
+    let empty = json!({ "agent": "generic", "command": [], "cwd": dir });
+    assert_eq!(code(&h.call("sessions.start", empty).await), INVALID_PARAMS);
+    let bad_env =
+        json!({ "agent": "generic", "command": ["sh"], "cwd": dir, "env": { "a-b": "x" } });
+    assert_eq!(
+        code(&h.call("sessions.start", bad_env).await),
+        INVALID_PARAMS
+    );
+    let huge = json!({ "agent": "generic", "command": ["sh"], "cwd": dir, "rows": 0 });
+    assert_eq!(code(&h.call("sessions.start", huge).await), INVALID_PARAMS);
+
+    let mut outside = start_params(other.path(), "true");
+    outside["worktree"] = json!(dir);
+    assert_eq!(
+        code(&h.call("sessions.start", outside).await),
+        POLICY_DENIED
+    );
+    let ask = json!({ "agent": "generic", "command": ["make"], "cwd": dir });
+    assert_eq!(code(&h.call("sessions.start", ask).await), NEEDS_APPROVAL);
+
+    for m in ["sessions.stop", "sessions.input", "sessions.attach"] {
+        let mut p = json!({ "sessionId": "nope" });
+        if m == "sessions.input" {
+            p["text"] = json!("x");
+        }
+        assert_eq!(code(&h.call(m, p).await), UNKNOWN_SESSION, "{m}");
+    }
+    // No outbox in this harness: attach is refused rather than silently not streaming.
+    let r = h
+        .call("sessions.start", start_params(&dir, "sleep 30"))
+        .await;
+    let id = r["result"]["sessionId"].as_str().unwrap().to_string();
+    assert_eq!(
+        code(&h.call("sessions.attach", json!({ "sessionId": id })).await),
+        INTERNAL_ERROR
+    );
+    let stop = h.call("sessions.stop", json!({ "sessionId": id })).await;
+    assert_eq!(stop["result"]["stoppedWith"], "interrupt");
+    h.ctx.bus.store().close().await;
+}
+
+// R7 over RPC: start → attach (replay) → input → streamed output → exit notification.
+#[tokio::test(flavor = "multi_thread")]
+async fn attach_streams_output_then_exit() {
+    let mut h = harness();
+    let (tx, mut rx) = mpsc::channel(64);
+    h.conn = ConnState::with_outbox(tx);
+    h.hello().await;
+    let dir = h._dir.path().to_path_buf();
+
+    let r = h
+        .call(
+            "sessions.start",
+            start_params(&dir, "echo hello; read x; echo got-$x"),
+        )
+        .await;
+    let id = r["result"]["sessionId"].as_str().unwrap().to_string();
+    assert!(r["result"]["pid"].as_u64().unwrap() > 0);
+
+    let attach = h.call("sessions.attach", json!({ "sessionId": id })).await;
+    assert_eq!(attach["result"]["state"], "running");
+    let mut seen = common::b64_decode(attach["result"]["replay"].as_str().unwrap());
+    assert_eq!(
+        code(&h.call("sessions.attach", json!({ "sessionId": id })).await),
+        INVALID_PARAMS
+    );
+    h.conn.reply_sent();
+
+    let live = h.call("sessions.live", json!({})).await;
+    assert_eq!(live["result"][0]["id"], id.as_str());
+    let status = h.call("daemon.status", Value::Null).await;
+    assert_eq!(status["result"]["running"], 1);
+
+    let ok = h
+        .call(
+            "sessions.input",
+            json!({ "sessionId": id, "text": "abc\n" }),
+        )
+        .await;
+    assert_eq!(ok["result"]["ok"], true);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let exit = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = tokio::time::timeout(left, rx.recv())
+            .await
+            .expect("timed out")
+            .unwrap();
+        let msg: Value = serde_json::from_str(&line).unwrap();
+        match msg["method"].as_str() {
+            Some("session.output") => {
+                assert_eq!(msg["params"]["sessionId"], id.as_str());
+                seen.extend(common::b64_decode(msg["params"]["data"].as_str().unwrap()));
+            }
+            Some("session.exit") => break msg,
+            _ => {} // responses to the calls above
+        }
+    };
+    let text = String::from_utf8_lossy(&seen);
+    assert!(
+        text.contains("hello") && text.contains("got-abc"),
+        "{text:?}"
+    );
+    assert_eq!(exit["params"]["state"], "done");
+    assert_eq!(h.conn.attached(), 1);
+    let d = h.call("sessions.detach", json!({ "sessionId": id })).await;
+    assert_eq!(d["result"]["ok"], true);
+    assert_eq!(h.conn.attached(), 0);
+    h.ctx.bus.store().close().await;
+}
