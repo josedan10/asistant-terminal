@@ -36,6 +36,12 @@ Each phase ends with something usable and the memory benchmark passing.
   SIGINT → SIGTERM → SIGKILL over the whole process tree (no orphans), clean env, policy skeleton (`policy.json`),
   per-tree RSS/CPU sampling, keep-awake. Idle RSS 8.9 MB / 2.4 MB footprint; +~0.3 MB per idle session (macOS).
   IPC reference: [RPC.md](RPC.md).
+  **1C-a done**: usage rows with incremental rollups per session/task/UTC day and a versioned price table
+  (reported vs estimated cost kept apart), isolated agent profiles for Claude Code and `codex exec` (tested with
+  a negative control), and `rookd service install|uninstall [--dry-run]` (launchd / systemd user unit).
+  **1C-b done**: the desktop app is a read-only IPC client (daemon online/offline, sessions with live memory and
+  isolation) through the new `rook-client` crate, and `rookd-bench` gates rookd memory in CI (`bench/rookd.toml`:
+  15 MB idle, 2 MB per idle session; measured 7.6 MB and +0.31 MB on macOS).
 
 ## Phase 2 – First structured adapters
 

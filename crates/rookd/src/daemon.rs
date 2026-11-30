@@ -10,7 +10,9 @@ use crate::awake::KeepAwake;
 use crate::bus::Bus;
 use crate::paths::Paths;
 use crate::policy::Policy;
+use crate::prices::PriceTable;
 use crate::proctree::Grace;
+use crate::profiles::Profiles;
 use crate::rpc::Ctx;
 use crate::server;
 use crate::sessions::{self, Manager};
@@ -53,7 +55,8 @@ pub fn run(paths: &Paths) -> Result<(), RunError> {
 
 async fn serve(paths: &Paths) -> anyhow::Result<()> {
     let policy = Policy::load(&paths.policy())?;
-    let store = Store::open(paths.db())?;
+    let prices = PriceTable::load(&paths.prices())?;
+    let store = Store::open_with(paths.db(), prices)?;
     let bus = Bus::new(store.clone(), 1024);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let manager = Arc::new(Manager::new(
@@ -61,6 +64,7 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         policy,
         Arc::new(KeepAwake::platform()),
         Grace::default(),
+        Profiles::new(paths.profiles()),
     ));
     let ctx = Arc::new(Ctx {
         bus,

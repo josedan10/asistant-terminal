@@ -32,6 +32,7 @@ fn harness() -> Harness {
         common::mgr::policy(),
         common::mgr::noop_awake(),
         common::mgr::grace(),
+        rookd::profiles::Profiles::new(dir.path().join("profiles")),
     );
     let ctx = Ctx {
         bus,
@@ -300,5 +301,47 @@ async fn attach_streams_output_then_exit() {
     let d = h.call("sessions.detach", json!({ "sessionId": id })).await;
     assert_eq!(d["result"]["ok"], true);
     assert_eq!(h.conn.attached(), 0);
+    h.ctx.bus.store().close().await;
+}
+
+#[tokio::test]
+async fn usage_rollups_over_rpc() {
+    let mut h = harness();
+    h.hello().await;
+    let ev = rook_protocol::AgentEvent {
+        session_id: "s1".into(),
+        parent_id: None,
+        agent: rook_protocol::AgentKind::Claude,
+        ts: 1,
+        kind: rook_protocol::EventKind::Usage(rook_protocol::UsageEvent {
+            model: Some("claude-sonnet-5-5".into()),
+            input_tokens: 1_000_000,
+            output_tokens: 0,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+            cost_source: None,
+        }),
+    };
+    h.ctx.bus.publish(ev).await.unwrap();
+    let r = h
+        .call("usage.rollups", json!({ "scope": "session", "key": "s1" }))
+        .await;
+    assert_eq!(r["result"]["priceVersion"], rookd::prices::BUILTIN_VERSION);
+    let row = &r["result"]["rows"][0];
+    assert_eq!(row["model"], "claude-sonnet-5-5");
+    assert_eq!(row["costEstimatedUsd"], 2.0);
+    assert_eq!(
+        code(&h.call("usage.rollups", json!({ "scope": "week" })).await),
+        INVALID_PARAMS
+    );
+    assert_eq!(
+        code(
+            &h.call("usage.rollups", json!({ "scope": "day", "limit": 0 }))
+                .await
+        ),
+        INVALID_PARAMS
+    );
     h.ctx.bus.store().close().await;
 }

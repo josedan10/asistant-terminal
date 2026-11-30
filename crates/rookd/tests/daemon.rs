@@ -331,3 +331,35 @@ fn sessions_over_the_socket_with_policy_clean_env_and_shutdown() {
         "session process outlived the daemon"
     );
 }
+
+// R15: the service dry run renders the unit for this platform and changes nothing.
+#[test]
+fn service_install_dry_run_prints_the_plan_only() {
+    let h = home();
+    let user_home = h.path().join("user");
+    std::fs::create_dir_all(&user_home).unwrap();
+    for (action, needle) in [("install", "would write"), ("uninstall", "would remove")] {
+        let o = Command::new(cargo_bin("rookd"))
+            .args(["service", action, "--dry-run"])
+            .env("ROOK_HOME", h.path())
+            .env("HOME", &user_home)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let out = stdout(&o);
+        assert!(out.contains(needle), "{out}");
+        if cfg!(target_os = "macos") {
+            assert!(out.contains("rook.rookd"), "{out}");
+        } else {
+            assert!(out.contains("rookd.service"), "{out}");
+        }
+        if action == "install" {
+            assert!(
+                out.contains(&h.path().display().to_string()),
+                "ROOK_HOME is passed: {out}"
+            );
+        }
+    }
+    let entries = std::fs::read_dir(&user_home).unwrap().count();
+    assert_eq!(entries, 0, "dry run must not write anything");
+}

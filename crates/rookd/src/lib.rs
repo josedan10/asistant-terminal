@@ -6,19 +6,19 @@
 pub mod awake;
 pub mod b64;
 pub mod bus;
-pub mod client;
 pub mod daemon;
 pub mod env;
-pub mod paths;
 pub mod policy;
+pub mod prices;
 pub mod proctree;
+pub mod profiles;
 pub mod pty;
 pub mod ring;
 pub mod rpc;
 pub mod server;
+pub mod service;
 pub mod sessions;
 pub mod state;
 pub mod store;
 
-/// Version of the IPC protocol spoken over the socket. Bumped on breaking changes.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub use rook_client::{PROTOCOL_VERSION, client, paths};

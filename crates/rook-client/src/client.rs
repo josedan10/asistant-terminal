@@ -1,4 +1,4 @@
-//! Minimal blocking client, used by `rookd status|stop` and the integration tests.
+//! Minimal blocking client: `rookd status|stop`, the desktop app, the benchmark and tests.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;

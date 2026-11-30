@@ -787,8 +787,12 @@ dependencies = [
 name = "desktop"
 version = "0.0.1"
 dependencies = [
+ "rook-client",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
 ]
 
 [[package]]
@@ -3140,11 +3144,21 @@ dependencies = [
  "clap",
  "libc",
  "predicates",
+ "rook-client",
  "serde",
  "serde_json",
  "sysinfo",
  "tempfile",
  "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
+name = "rook-client"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3182,6 +3196,7 @@ dependencies = [
  "portable-pty",
  "predicates",
  "proptest",
+ "rook-client",
  "rook-protocol",
  "rusqlite",
  "serde",
@@ -3569,9 +3584,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -4021,7 +4036,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.1",
  "syn 2.0.119",
  "tauri-utils",
  "thiserror 2.0.21",
