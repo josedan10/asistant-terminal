@@ -112,19 +112,20 @@ asistant-terminal/
 
 ## Agent integrations (adapters)
 
-| Agent         | Interface                                                                                                                     | Tier | Status                         |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------ |
-| Claude Code   | `claude -p "…" --output-format stream-json --verbose --strict-mcp-config --mcp-config …`; plan windows via `rate_limit_event` | 1    | ✅ (spike)                     |
-| Codex         | `codex exec --json --sandbox …` + session log (`rate_limits`)                                                                 | 1    | ✅ (spike)                     |
-| Cursor        | `agent -p --output-format stream-json --trust --mode plan` (CLI command `agent`)                                              | 1    | ✅ (spike)                     |
-| Gemini CLI    | `--acp` / `-o stream-json`; **personal accounts no longer supported → use Antigravity**                                       | 1    | ⚠️ API-key/Vertex only         |
-| Junie         | `--output-format=json-stream` / `--acp`, isolated locations                                                                   | —    | ⏸️ omitted for now             |
-| Antigravity   | **`agy -p --output-format stream-json --mode plan`** / `agy acp` (real CLI)                                                   | 1    | ✅ (spike)                     |
-| Local models  | **Ollama** + Codex `--oss` (isolated `CODEX_HOME`) or opencode `run --format json`; coder model, `num_ctx` ≥ 16k              | 1    | ✅ plumbing / ⚠️ model quality |
-| Any other CLI | Generic PTY adapter                                                                                                           | 2    | —                              |
+| Agent         | Interface                                                                                                                                  | Tier | Status                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------ |
+| Claude Code   | `claude -p "…" --output-format stream-json --verbose --strict-mcp-config --mcp-config …`; plan windows via `rate_limit_event`              | 1    | ✅ (spike)                     |
+| Codex         | `codex exec --json --sandbox …` + session log (`rate_limits`)                                                                              | 1    | ✅ (spike)                     |
+| Cursor        | `agent -p --output-format stream-json --trust --mode plan` (CLI command `agent`)                                                           | 1    | ✅ (spike)                     |
+| Gemini CLI    | `--acp` / `-o stream-json`; **personal accounts no longer supported → use Antigravity**                                                    | 1    | ⚠️ API-key/Vertex only         |
+| Junie         | `--output-format=json-stream` / `--acp`, isolated locations                                                                                | —    | ⏸️ omitted for now             |
+| Grok Build    | `grok agent stdio` (ACP: permission requests + `_x.ai` subagent/usage events) or `grok -p --output-format streaming-json --no-auto-update` | 1    | ✅ (spike)                     |
+| Antigravity   | **`agy -p --output-format stream-json --mode plan`** / `agy acp` (real CLI)                                                                | 1    | ✅ (spike)                     |
+| Local models  | **Ollama** + Codex `--oss` (isolated `CODEX_HOME`) or opencode `run --format json`; coder model, `num_ctx` ≥ 16k                           | 1    | ✅ plumbing / ⚠️ model quality |
+| Any other CLI | Generic PTY adapter                                                                                                                        | 2    | —                              |
 
 **ACP verdict (spikes):** native stream adapters for Claude Code and Codex, plus one generic ACP client
-adapter for Antigravity, Gemini and future agents (Junie omitted for now). See `docs/spikes/ADAPTER_MATRIX.md`.
+adapter for Grok Build, Antigravity, Gemini and future agents (Junie omitted for now). See `docs/spikes/ADAPTER_MATRIX.md`.
 
 **Every agent runs with an isolated Rook profile** (MCP servers, hooks, skills, settings). The spikes showed
 agents using the user's global MCP servers (writes into the user's memory store), hooks and skills

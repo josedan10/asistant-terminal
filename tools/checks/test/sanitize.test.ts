@@ -115,4 +115,27 @@ describe("sanitize: workspace paths and personal setup", () => {
     expect(e.plugins).toEqual(["<redacted: 1 items>"]);
     expect(e.tools).toEqual(["Read"]); // protocol-relevant lists are kept
   });
+
+  it("redacts headless available_commands.commands (Grok)", () => {
+    const raw = JSON.stringify({
+      type: "available_commands",
+      tools: ["read_file"],
+      commands: [{ name: "my-private-skill" }],
+    });
+    const e = JSON.parse(sanitizeCapture(raw, header, ctx).trim().split("\n")[1] as string);
+    expect(e.commands).toEqual(["<redacted: 1 items>"]);
+    expect(e.tools).toEqual(["read_file"]);
+  });
+
+  it("redacts ACP availableCommands (skills and plugin commands)", () => {
+    const raw = JSON.stringify({
+      update: {
+        sessionUpdate: "available_commands_update",
+        availableCommands: [{ name: "my-private-skill" }],
+      },
+    });
+    const line = sanitizeCapture(raw, header, ctx).trim().split("\n")[1] as string;
+    expect(line).not.toContain("my-private-skill");
+    expect(JSON.parse(line).update.availableCommands).toEqual(["<redacted: 1 items>"]);
+  });
 });

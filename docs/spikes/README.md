@@ -1,7 +1,7 @@
 # Phase 0 spikes: findings that change the design
 
 Reports: [claude](claude.md) · [codex](codex.md) · [cursor](cursor.md) · [gemini](gemini.md) ·
-[junie](junie.md) · [local](local.md) · [antigravity](antigravity.md) · [context tools](context-tools.md) ·
+[junie](junie.md) · [grok](grok.md) · [local](local.md) · [antigravity](antigravity.md) · [context tools](context-tools.md) ·
 [matrix](ADAPTER_MATRIX.md). Fixtures: `crates/rook-adapters/fixtures/`. All docs are checked by `spike-lint`.
 
 ## Cross-cutting findings
@@ -32,3 +32,6 @@ Reports: [claude](claude.md) · [codex](codex.md) · [cursor](cursor.md) · [gem
    Default is still tree-sitter + ripgrep. Context7 is a go via its remote endpoint (0 MB local).
 9. **Agent process memory:** 115–645 MB per headless session (Codex is the heaviest). Rook's own budget
    (~71 MB macOS / ~200 MB Linux) is small next to the agents, so concurrency limits must use measured RSS.
+10. **Grok Build (`grok`) is the best ACP citizen.** Headless it safely auto-cancels tools that need permission; over
+    ACP it asks Rook (`session/request_permission`) and streams the subagent tree and per-turn usage. It's the
+    lightest agent (~170 MB). Grok **Bots** have no API, so they join as MCP gateway clients instead.
