@@ -25,15 +25,16 @@ an estimate as fact.
 What each agent exposes is captured in the **Phase 0 spikes** (done; see `docs/spikes/ADAPTER_MATRIX.md`) and recorded as a usage capability
 matrix in `docs/spikes/ADAPTER_MATRIX.md`:
 
-| Agent                           | Tokens per session           | Cost          | Plan window % / reset              | Source                        |
-| ------------------------------- | ---------------------------- | ------------- | ---------------------------------- | ----------------------------- |
-| Claude Code                     | reported                     | reported      | reported (`rate_limit_event`)      | stream (+ transcripts)        |
-| Codex                           | reported                     | estimated     | parsed_log (session `rate_limits`) | stream + session log          |
-| Cursor                          | reported                     | estimated     | unavailable                        | stream (`result.usage`)       |
-| Gemini CLI                      | unverified                   | unverified    | unverified                         | personal accounts unsupported |
-| Junie                           | unverified (`llmUsage`)      | unverified    | unverified                         | account blocked during spike  |
-| Local (Codex/opencode + Ollama) | reported                     | reported ($0) | unavailable                        | stream                        |
-| Antigravity                     | reported (per step + result) | estimated     | unverified                         | stream                        |
+| Agent                           | Tokens per session             | Cost                 | Plan window % / reset              | Source                        |
+| ------------------------------- | ------------------------------ | -------------------- | ---------------------------------- | ----------------------------- |
+| Claude Code                     | reported                       | reported             | reported (`rate_limit_event`)      | stream (+ transcripts)        |
+| Codex                           | reported                       | estimated            | parsed_log (session `rate_limits`) | stream + session log          |
+| Cursor                          | reported                       | estimated            | unavailable                        | stream (`result.usage`)       |
+| Gemini CLI                      | unverified                     | unverified           | unverified                         | personal accounts unsupported |
+| Junie                           | unverified (`llmUsage`)        | unverified           | unverified                         | account blocked during spike  |
+| Grok Build                      | reported (per response + turn) | reported (json mode) | unverified                         | stream / ACP `_x.ai` events   |
+| Local (Codex/opencode + Ollama) | reported                       | reported ($0)        | unavailable                        | stream                        |
+| Antigravity                     | reported (per step + result)   | estimated            | unverified                         | stream                        |
 
 > Accounting traps (spikes): Claude `result.usage` is the **last turn only**, so use `modelUsage` (includes
 > subagents). Codex loses a cancelled turn's usage from the stream; it's only in the session log.

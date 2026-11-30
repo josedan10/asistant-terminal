@@ -9,6 +9,7 @@ export const AGENTS = [
   "cursor",
   "gemini",
   "junie",
+  "grok",
   "local",
   "antigravity",
 ] as const;

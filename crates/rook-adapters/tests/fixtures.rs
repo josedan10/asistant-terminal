@@ -269,6 +269,109 @@ fn cursor_cancel_has_no_result() {
 }
 
 #[test]
+fn grok_headless_reports_usage_and_ends_with_session_id() {
+    let ev = events("grok/basic-tool-call.jsonl");
+    assert!(
+        ev.iter()
+            .any(|e| e["type"] == "tool_call" && e["kind"] == "read")
+    );
+    assert!(
+        ev.iter()
+            .any(|e| e["type"] == "usage" && e["usage"]["input_tokens"].as_u64().is_some())
+    );
+    let end = ev.iter().find(|e| e["type"] == "end").unwrap();
+    assert_eq!(end["stopReason"], "end_turn");
+    assert!(end["sessionId"].is_string());
+    assert!(end["usage"]["input_tokens"].as_u64().is_some());
+}
+
+#[test]
+fn grok_headless_default_cancels_tools_that_need_permission() {
+    // Safe default: shell is not run without an allow rule or an ACP approval.
+    let ev = events("grok/headless-denies-shell.jsonl");
+    assert!(
+        ev.iter()
+            .any(|e| e["type"] == "tool_call_update" && e["status"] == "failed")
+    );
+    let end = ev.iter().find(|e| e["type"] == "end").unwrap();
+    assert_eq!(end["stopReason"], "cancelled");
+}
+
+#[test]
+fn grok_cancel_keeps_an_end_event_flagged_incomplete() {
+    let ev = events("grok/cancel-sigint.jsonl");
+    let end = ev.iter().find(|e| e["type"] == "end").unwrap();
+    assert_eq!(end["stopReason"], "cancelled");
+    assert_eq!(end["usage_is_incomplete"], true);
+}
+
+#[test]
+fn grok_acp_exposes_permission_requests_and_the_subagent_tree() {
+    let ev = events("grok/acp-subagent-approved.jsonl");
+    assert!(
+        !from_agent(&ev, "session/request_permission").is_empty(),
+        "Rook answers permission requests"
+    );
+    let notes = from_agent(&ev, "_x.ai/session_notification");
+    let kinds: Vec<&str> = notes
+        .iter()
+        .filter_map(|e| e["message"]["params"]["update"]["sessionUpdate"].as_str())
+        .collect();
+    for kind in [
+        "subagent_spawned",
+        "subagent_progress",
+        "subagent_finished",
+        "turn_completed",
+    ] {
+        assert!(kinds.contains(&kind), "missing {kind}");
+    }
+    let spawned = notes
+        .iter()
+        .find(|e| e["message"]["params"]["update"]["sessionUpdate"] == "subagent_spawned")
+        .unwrap();
+    let u = &spawned["message"]["params"]["update"];
+    assert!(
+        u["subagent_id"].is_string() && u["parent_session_id"].is_string(),
+        "edges of the agent tree"
+    );
+}
+
+/// ACP messages the agent sent with the given JSON-RPC method.
+fn from_agent<'a>(ev: &'a [Value], method: &str) -> Vec<&'a Value> {
+    ev.iter()
+        .filter(|e| e["direction"] == "agent->client" && e["message"]["method"] == method)
+        .collect()
+}
+
+#[test]
+fn grok_turn_input_tokens_include_cache_reads() {
+    // turn_completed.inputTokens == sum(response input_tokens + cache_read_input_tokens) for the main turn.
+    let ev = events("grok/acp-subagent-approved.jsonl");
+    let updates: Vec<&serde_json::Value> = ev
+        .iter()
+        .filter(|e| e["message"]["method"] == "_x.ai/session_notification")
+        .map(|e| &e["message"]["params"]["update"])
+        .collect();
+    let responses: u64 = updates
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "response_completed")
+        .map(|u| {
+            u["usage"]["input_tokens"].as_u64().unwrap()
+                + u["usage"]["cache_read_input_tokens"].as_u64().unwrap()
+        })
+        .sum();
+    let last_turn = updates
+        .iter()
+        .rev()
+        .find(|u| u["sessionUpdate"] == "turn_completed")
+        .unwrap();
+    assert_eq!(
+        last_turn["usage"]["inputTokens"].as_u64().unwrap(),
+        responses
+    );
+}
+
+#[test]
 fn gemini_acp_handshake_advertises_capabilities() {
     let ev = events("gemini/acp-handshake-account-blocked.jsonl");
     let init = ev

@@ -20,6 +20,8 @@ const PERSONAL_SETUP_KEYS = new Set([
   "agents",
   "memory_paths",
   "additional_directories",
+  "availableCommands", // ACP (Grok): user skills + plugin commands
+  "commands", // Grok headless available_commands: user skills + plugin commands
 ]);
 
 export interface FixtureHeader {

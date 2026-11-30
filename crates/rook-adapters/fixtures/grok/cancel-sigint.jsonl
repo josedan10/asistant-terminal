@@ -1,0 +1,34 @@
+{"_fixture":{"agent":"grok","version":"1.0.92","capturedAt":"2026-11-29","command":"grok --no-auto-update -p <long prompt> --output-format streaming-json, then SIGINT"}}
+{"type":"available_commands","tools":["run_terminal_command","read_file","search_replace","list_dir","grep","kill_command_or_subagent","todo_write","get_command_or_subagent_output","spawn_subagent","scheduler_create","scheduler_delete","scheduler_list","monitor","search_tool","use_tool","workflow","enter_plan_mode","exit_plan_mode","ask_user_question","send_feedback","web_search","web_fetch","image_gen","image_edit","image_to_video","reference_to_video","write"],"commands":["<redacted: 133 items>"]}
+{"type":"available_commands","tools":["run_terminal_command","read_file","search_replace","list_dir","grep","kill_command_or_subagent","todo_write","get_command_or_subagent_output","spawn_subagent","scheduler_create","scheduler_delete","scheduler_list","monitor","search_tool","use_tool","workflow","enter_plan_mode","exit_plan_mode","ask_user_question","send_feedback","web_search","web_fetch","image_gen","image_edit","image_to_video","reference_to_video","write"],"commands":["<redacted: 133 items>"]}
+{"type":"thought","data":"I am preparing a detailed"}
+{"type":"thought","data":" 2000-word essay on "}
+{"type":"thought","data":"the history of terminals."}
+{"type":"thought","data":"\n\nI will follow the "}
+{"type":"thought","data":"docs skill conventions"}
+{"type":"thought","data":" for this essay. I have"}
+{"type":"thought","data":" sufficient knowledge"}
+{"type":"thought","data":" of terminal history"}
+{"type":"thought","data":" to write accurately"}
+{"type":"thought","data":" without extensive research."}
+{"type":"text","data":"I'll"}
+{"type":"text","data":" write"}
+{"type":"text","data":" a"}
+{"type":"text","data":" detailed"}
+{"type":"text","data":" essay"}
+{"type":"text","data":" on"}
+{"type":"text","data":" the"}
+{"type":"text","data":" history"}
+{"type":"text","data":" of"}
+{"type":"text","data":" terminals"}
+{"type":"text","data":"."}
+{"type":"text","data":" Checking"}
+{"type":"text","data":" the"}
+{"type":"text","data":" document"}
+{"type":"text","data":" skill"}
+{"type":"text","data":" so"}
+{"type":"text","data":" the"}
+{"type":"text","data":" piece"}
+{"type":"text","data":" is"}
+{"type":"text","data":" in"}
+{"type":"end","stopReason":"cancelled","sessionId":"01a227fb-a51f-7851-9f66-33653fd50b71","requestId":"","cwd":"<WORKSPACE>/sample-repo","usage_is_incomplete":true}

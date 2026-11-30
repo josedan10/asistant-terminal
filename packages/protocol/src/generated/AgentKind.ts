@@ -3,4 +3,4 @@
 /**
  * Which agent produced an event.
  */
-export type AgentKind = "claude" | "codex" | "cursor" | "gemini" | "antigravity" | "junie" | "local" | "generic";
+export type AgentKind = "claude" | "codex" | "cursor" | "gemini" | "antigravity" | "junie" | "grok" | "local" | "generic";

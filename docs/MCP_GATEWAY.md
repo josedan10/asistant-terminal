@@ -3,7 +3,7 @@
 ## Goal
 
 Expose the command center as an **MCP server**, so any MCP-capable assistant (Claude desktop or
-web, ChatGPT, Cursor, Gemini, and others) can:
+web, ChatGPT, Cursor, Gemini, **Grok Bots**, and others) can:
 
 - browse your registered projects through scoped, read-only retrieval
 - check tasks, agents and progress
@@ -14,6 +14,10 @@ For example, in a ChatGPT or Claude conversation you could say: _"Look at how au
 find-pitch and queue a task for Claude Code to add rate limiting."_
 
 This is the same command surface the phone uses, offered through a standard protocol.
+
+> **Grok Bots** (xAI's always-on cloud teammates) have no API Rook could drive, but they support custom MCP/API
+> tooling, so they connect to the remote gateway like any other assistant (scoped OAuth client, confirmation
+> before tasks run).
 
 ## Two deployment modes
 
