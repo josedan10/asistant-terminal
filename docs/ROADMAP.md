@@ -30,6 +30,8 @@ Each phase ends with something usable and the memory benchmark passing.
 - Clean agent environment (allowlisted env vars) + policy engine skeleton
 - **Isolated agent profiles** (MCP, hooks, skills, settings per agent), with a test that no user-global server is reachable (spike finding)
 - Exit: sessions survive closing the UI; events persist; budget holds
+- Progress: **1A done**: `rookd run|status|stop`, single-instance lock, Unix-socket JSON-RPC (hello handshake,
+  same-uid peers, 1 MiB frames), SQLite store (WAL, migrations, writer thread), event bus. Idle RSS **3.0 MB** (macOS).
 
 ## Phase 2 – First structured adapters
 

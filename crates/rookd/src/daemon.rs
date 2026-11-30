@@ -1,0 +1,92 @@
+//! `rookd run`: single-instance lock → store → socket → serve until a signal or `daemon.shutdown`.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::sync::Arc;
+use std::time::Instant;
+
+use tokio::sync::watch;
+
+use crate::bus::Bus;
+use crate::paths::Paths;
+use crate::rpc::Ctx;
+use crate::server;
+use crate::store::Store;
+
+#[derive(thiserror::Error, Debug)]
+pub enum RunError {
+    #[error("rookd is already running for this Rook home")]
+    AlreadyRunning,
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+/// Take the single-instance lock. It is held until the returned file is dropped (process exit).
+pub fn lock(paths: &Paths) -> Result<File, RunError> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths.lock())
+        .map_err(anyhow::Error::from)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(RunError::AlreadyRunning),
+        Err(TryLockError::Error(e)) => Err(RunError::Other(e.into())),
+    }
+}
+
+pub fn run(paths: &Paths) -> Result<(), RunError> {
+    paths.check_socket_len().map_err(anyhow::Error::from)?;
+    paths.ensure().map_err(anyhow::Error::from)?;
+    let _lock = lock(paths)?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(anyhow::Error::from)?;
+    rt.block_on(serve(paths)).map_err(RunError::Other)
+}
+
+async fn serve(paths: &Paths) -> anyhow::Result<()> {
+    let store = Store::open(paths.db())?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let ctx = Arc::new(Ctx {
+        bus: Bus::new(store.clone(), 1024),
+        started: Instant::now(),
+        shutdown: shutdown_tx,
+    });
+    let (listener, owner) = server::bind(&paths.socket())?;
+    tracing::info!(
+        pid = std::process::id(),
+        version = env!("CARGO_PKG_VERSION"),
+        "rookd started"
+    );
+
+    let signals = ctx.clone();
+    tokio::spawn(async move {
+        wait_for_signal().await;
+        tracing::info!("shutdown signal received");
+        let _ = signals.shutdown.send(true);
+    });
+
+    server::serve(listener, owner, ctx, shutdown_rx).await;
+    store.close().await;
+    let _ = std::fs::remove_file(paths.socket());
+    tracing::info!("rookd stopped");
+    Ok(())
+}
+
+async fn wait_for_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::terminate()) {
+        Ok(mut term) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}

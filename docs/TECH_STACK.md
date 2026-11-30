@@ -44,29 +44,29 @@ asistant-terminal/
 
 ## Daemon & core (Rust): `rookd`
 
-| Concern                 | Crate                                              | Version    | Why                                                                                            |
-| ----------------------- | -------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------- |
-| Async runtime           | `tokio`                                            | 1.54       | Standard                                                                                       |
-| PTY                     | `portable-pty`                                     | 0.9        | From WezTerm, cross-platform. Stable but rarely updated, so it is wrapped behind our own trait |
-| Local IPC               | `interprocess`                                     | 2.4        | Unix sockets and Windows named pipes; JSON-RPC 2.0 framing over it                             |
-| Storage                 | `rusqlite` (bundled, WAL) + `rusqlite_migration`   | 0.43 / 2.9 | Lighter than an async ORM; one writer thread                                                   |
-| Serialization           | `serde`, `serde_json`                              | latest     |                                                                                                |
-| Type export to TS       | `ts-rs`                                            | 12.0       | Rust structs are the single source of truth for the protocol                                   |
-| MCP (server and client) | **`rmcp`** (official Rust MCP SDK)                 | 3.12       | Internal rook MCP + external gateway (stdio, Streamable HTTP)                                  |
-| Process/resource stats  | `sysinfo`                                          | 0.40       | RSS/CPU per process tree                                                                       |
-| Keep awake              | `keepawake`                                        | 0.6        | Cross-platform sleep inhibition while tasks run                                                |
-| Run as a service        | `service-manager`                                  | 0.11       | launchd / systemd / Windows service install                                                    |
-| Secrets                 | `keyring`                                          | 4.2        | OS keychain for device and sync tokens                                                         |
-| WebSocket client        | `tokio-tungstenite` (rustls)                       | 0.30       | Outbound connection to the relay                                                               |
-| HTTP client             | `reqwest` (rustls)                                 | latest     |                                                                                                |
-| Repo map                | `tree-sitter` + grammar crates                     | 0.27       | Context Packs                                                                                  |
-| Git                     | `git` CLI (worktrees, push) + `gix` for fast reads | —          | The CLI is the most reliable for worktrees                                                     |
-| File watching           | `notify`                                           | latest     | Observe-only adapter, config reloads                                                           |
-| Sandbox (Linux)         | `landlock`                                         | 0.4        | Plus `bubblewrap` when present                                                                 |
-| Sandbox (macOS)         | Seatbelt profiles (`sandbox-exec`)                 | —          | 🔬 Same approach Codex and Claude Code use; verify on macOS 26                                 |
-| OTLP receiver           | `opentelemetry-proto` + `axum`                     | —          | Ingest agents' OTel (observe tier)                                                             |
-| Logging                 | `tracing` + `tracing-subscriber`                   | latest     | JSON logs, rotated                                                                             |
-| Errors                  | `thiserror` (libs) / `anyhow` (bins)               | latest     |                                                                                                |
+| Concern                 | Crate                                                    | Version | Why                                                                                                          |
+| ----------------------- | -------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| Async runtime           | `tokio`                                                  | 1.54    | Standard                                                                                                     |
+| PTY                     | `portable-pty`                                           | 0.9     | From WezTerm, cross-platform. Stable but rarely updated, so it is wrapped behind our own trait               |
+| Local IPC               | `tokio` Unix socket (`interprocess` later for Windows)   | 1.54    | JSON-RPC 2.0, one message per line (≤ 1 MiB); socket 0600 in a 0700 dir; same-uid peers only                 |
+| Storage                 | `rusqlite` (bundled, WAL), own `user_version` migrations | 0.43    | One writer thread. `rusqlite_migration` dropped: it pins an older rusqlite, and two SQLite builds can't link |
+| Serialization           | `serde`, `serde_json`                                    | latest  |                                                                                                              |
+| Type export to TS       | `ts-rs`                                                  | 12.0    | Rust structs are the single source of truth for the protocol                                                 |
+| MCP (server and client) | **`rmcp`** (official Rust MCP SDK)                       | 3.12    | Internal rook MCP + external gateway (stdio, Streamable HTTP)                                                |
+| Process/resource stats  | `sysinfo`                                                | 0.40    | RSS/CPU per process tree                                                                                     |
+| Keep awake              | `keepawake`                                              | 0.6     | Cross-platform sleep inhibition while tasks run                                                              |
+| Run as a service        | `service-manager`                                        | 0.11    | launchd / systemd / Windows service install                                                                  |
+| Secrets                 | `keyring`                                                | 4.2     | OS keychain for device and sync tokens                                                                       |
+| WebSocket client        | `tokio-tungstenite` (rustls)                             | 0.30    | Outbound connection to the relay                                                                             |
+| HTTP client             | `reqwest` (rustls)                                       | latest  |                                                                                                              |
+| Repo map                | `tree-sitter` + grammar crates                           | 0.27    | Context Packs                                                                                                |
+| Git                     | `git` CLI (worktrees, push) + `gix` for fast reads       | —       | The CLI is the most reliable for worktrees                                                                   |
+| File watching           | `notify`                                                 | latest  | Observe-only adapter, config reloads                                                                         |
+| Sandbox (Linux)         | `landlock`                                               | 0.4     | Plus `bubblewrap` when present                                                                               |
+| Sandbox (macOS)         | Seatbelt profiles (`sandbox-exec`)                       | —       | 🔬 Same approach Codex and Claude Code use; verify on macOS 26                                               |
+| OTLP receiver           | `opentelemetry-proto` + `axum`                           | —       | Ingest agents' OTel (observe tier)                                                                           |
+| Logging                 | `tracing` + `tracing-subscriber`                         | latest  | JSON logs, rotated                                                                                           |
+| Errors                  | `thiserror` (libs) / `anyhow` (bins)                     | latest  |                                                                                                              |
 
 ## Desktop UI: `apps/desktop`
 
