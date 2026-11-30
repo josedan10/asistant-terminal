@@ -6,10 +6,14 @@ use std::time::Instant;
 
 use tokio::sync::watch;
 
+use crate::awake::KeepAwake;
 use crate::bus::Bus;
 use crate::paths::Paths;
+use crate::policy::Policy;
+use crate::proctree::Grace;
 use crate::rpc::Ctx;
 use crate::server;
+use crate::sessions::{self, Manager};
 use crate::store::Store;
 
 #[derive(thiserror::Error, Debug)]
@@ -48,12 +52,21 @@ pub fn run(paths: &Paths) -> Result<(), RunError> {
 }
 
 async fn serve(paths: &Paths) -> anyhow::Result<()> {
+    let policy = Policy::load(&paths.policy())?;
     let store = Store::open(paths.db())?;
+    let bus = Bus::new(store.clone(), 1024);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let manager = Arc::new(Manager::new(
+        bus.clone(),
+        policy,
+        Arc::new(KeepAwake::platform()),
+        Grace::default(),
+    ));
     let ctx = Arc::new(Ctx {
-        bus: Bus::new(store.clone(), 1024),
+        bus,
         started: Instant::now(),
         shutdown: shutdown_tx,
+        sessions: manager.clone(),
     });
     let (listener, owner) = server::bind(&paths.socket())?;
     tracing::info!(
@@ -69,7 +82,13 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         let _ = signals.shutdown.send(true);
     });
 
+    tokio::spawn(sessions::monitor(
+        manager.clone(),
+        std::time::Duration::from_secs(2),
+        shutdown_rx.clone(),
+    ));
     server::serve(listener, owner, ctx, shutdown_rx).await;
+    manager.stop_all().await;
     store.close().await;
     let _ = std::fs::remove_file(paths.socket());
     tracing::info!("rookd stopped");

@@ -22,9 +22,14 @@ struct Daemon {
 
 impl Daemon {
     fn start(home: &Path) -> Self {
+        Self::start_with(home, &[])
+    }
+
+    fn start_with(home: &Path, envs: &[(&str, &str)]) -> Self {
         let child = Command::new(cargo_bin("rookd"))
             .arg("run")
             .env("ROOK_HOME", home)
+            .envs(envs.iter().copied())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -258,4 +263,71 @@ fn a_too_long_home_fails_with_an_actionable_message() {
     let o = rookd(&long, "run");
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("set ROOK_HOME to a shorter directory"));
+}
+
+fn wait_session(c: &mut Client, id: &str, want: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let live = c.call("sessions.live", json!({})).unwrap();
+        let state = live
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .map(|s| s["state"].clone());
+        if state == Some(json!(want)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("session {id} never reached {want}");
+}
+
+// R9 + R10 + R8 end to end: policy file, secrets not inherited, sessions stopped on shutdown.
+#[test]
+fn sessions_over_the_socket_with_policy_clean_env_and_shutdown() {
+    let h = home();
+    std::fs::write(
+        h.path().join("policy.json"),
+        r#"{"rules":[{"command":"sh","decision":"allow"}]}"#,
+    )
+    .unwrap();
+    let mut d = Daemon::start_with(h.path(), &[("ROOK_TEST_SECRET", "hunter2")]);
+    let mut c = d.client();
+    let cwd = h.path().canonicalize().unwrap();
+    let start = |c: &mut Client, script: &str| {
+        c.call(
+            "sessions.start",
+            json!({ "agent": "generic", "command": ["sh", "-c", script], "cwd": cwd }),
+        )
+    };
+
+    // Exits 0 only if the daemon's secret is not visible to the child.
+    let r = start(
+        &mut c,
+        r#"test -z "$ROOK_TEST_SECRET" && test -n "$ROOK_SESSION_ID""#,
+    )
+    .unwrap();
+    wait_session(&mut c, r["sessionId"].as_str().unwrap(), "done");
+
+    let denied = c.call(
+        "sessions.start",
+        json!({ "agent": "generic", "command": ["sh"], "cwd": "/" , "worktree": cwd }),
+    );
+    assert!(
+        matches!(denied, Err(ClientError::Rpc { code: -32010, .. })),
+        "{denied:?}"
+    );
+
+    let r = start(&mut c, "sleep 300").unwrap();
+    let pid = r["pid"].as_u64().unwrap() as u32;
+    wait_session(&mut c, r["sessionId"].as_str().unwrap(), "running");
+    assert_eq!(c.call("daemon.status", Value::Null).unwrap()["running"], 1);
+
+    assert!(d.cli("stop").status.success());
+    assert!(d.wait_exit().success());
+    assert!(
+        !common::pid_alive(pid),
+        "session process outlived the daemon"
+    );
 }

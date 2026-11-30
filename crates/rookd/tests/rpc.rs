@@ -1,16 +1,19 @@
 mod common;
 
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use common::{message, started};
 use rookd::bus::Bus;
 use rookd::rpc::{
-    ConnState, Ctx, HELLO_REQUIRED, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR,
-    PROTOCOL_MISMATCH, dispatch,
+    ConnState, Ctx, HELLO_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
+    METHOD_NOT_FOUND, NEEDS_APPROVAL, PARSE_ERROR, POLICY_DENIED, PROTOCOL_MISMATCH,
+    UNKNOWN_SESSION, dispatch,
 };
+use rookd::sessions::Manager;
 use rookd::store::Store;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -22,11 +25,19 @@ struct Harness {
 fn harness() -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("rook.db")).unwrap();
+    let bus = Bus::new(store, 16);
     let (tx, rx) = watch::channel(false);
+    let sessions = Manager::new(
+        bus.clone(),
+        common::mgr::policy(),
+        common::mgr::noop_awake(),
+        common::mgr::grace(),
+    );
     let ctx = Ctx {
-        bus: Bus::new(store, 16),
+        bus,
         started: Instant::now(),
         shutdown: tx,
+        sessions: Arc::new(sessions),
     };
     Harness {
         _dir: dir,
@@ -163,4 +174,131 @@ async fn shutdown_signals_the_server() {
     let r = h.call("daemon.shutdown", json!({})).await;
     assert_eq!(r["result"]["ok"], true);
     assert!(*h.shutdown.borrow());
+}
+
+fn start_params(cwd: &std::path::Path, script: &str) -> Value {
+    json!({ "agent": "generic", "command": ["sh", "-c", script], "cwd": cwd })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_methods_validate_params_and_map_errors() {
+    let mut h = harness();
+    h.hello().await;
+    let dir = h._dir.path().to_path_buf();
+    let other = tempfile::tempdir().unwrap();
+
+    let relative = json!({ "agent": "generic", "command": ["sh"], "cwd": "rel" });
+    assert_eq!(
+        code(&h.call("sessions.start", relative).await),
+        INVALID_PARAMS
+    );
+    let empty = json!({ "agent": "generic", "command": [], "cwd": dir });
+    assert_eq!(code(&h.call("sessions.start", empty).await), INVALID_PARAMS);
+    let bad_env =
+        json!({ "agent": "generic", "command": ["sh"], "cwd": dir, "env": { "a-b": "x" } });
+    assert_eq!(
+        code(&h.call("sessions.start", bad_env).await),
+        INVALID_PARAMS
+    );
+    let huge = json!({ "agent": "generic", "command": ["sh"], "cwd": dir, "rows": 0 });
+    assert_eq!(code(&h.call("sessions.start", huge).await), INVALID_PARAMS);
+
+    let mut outside = start_params(other.path(), "true");
+    outside["worktree"] = json!(dir);
+    assert_eq!(
+        code(&h.call("sessions.start", outside).await),
+        POLICY_DENIED
+    );
+    let ask = json!({ "agent": "generic", "command": ["make"], "cwd": dir });
+    assert_eq!(code(&h.call("sessions.start", ask).await), NEEDS_APPROVAL);
+
+    for m in ["sessions.stop", "sessions.input", "sessions.attach"] {
+        let mut p = json!({ "sessionId": "nope" });
+        if m == "sessions.input" {
+            p["text"] = json!("x");
+        }
+        assert_eq!(code(&h.call(m, p).await), UNKNOWN_SESSION, "{m}");
+    }
+    // No outbox in this harness: attach is refused rather than silently not streaming.
+    let r = h
+        .call("sessions.start", start_params(&dir, "sleep 30"))
+        .await;
+    let id = r["result"]["sessionId"].as_str().unwrap().to_string();
+    assert_eq!(
+        code(&h.call("sessions.attach", json!({ "sessionId": id })).await),
+        INTERNAL_ERROR
+    );
+    let stop = h.call("sessions.stop", json!({ "sessionId": id })).await;
+    assert_eq!(stop["result"]["stoppedWith"], "interrupt");
+    h.ctx.bus.store().close().await;
+}
+
+// R7 over RPC: start → attach (replay) → input → streamed output → exit notification.
+#[tokio::test(flavor = "multi_thread")]
+async fn attach_streams_output_then_exit() {
+    let mut h = harness();
+    let (tx, mut rx) = mpsc::channel(64);
+    h.conn = ConnState::with_outbox(tx);
+    h.hello().await;
+    let dir = h._dir.path().to_path_buf();
+
+    let r = h
+        .call(
+            "sessions.start",
+            start_params(&dir, "echo hello; read x; echo got-$x"),
+        )
+        .await;
+    let id = r["result"]["sessionId"].as_str().unwrap().to_string();
+    assert!(r["result"]["pid"].as_u64().unwrap() > 0);
+
+    let attach = h.call("sessions.attach", json!({ "sessionId": id })).await;
+    assert_eq!(attach["result"]["state"], "running");
+    let mut seen = common::b64_decode(attach["result"]["replay"].as_str().unwrap());
+    assert_eq!(
+        code(&h.call("sessions.attach", json!({ "sessionId": id })).await),
+        INVALID_PARAMS
+    );
+    h.conn.reply_sent();
+
+    let live = h.call("sessions.live", json!({})).await;
+    assert_eq!(live["result"][0]["id"], id.as_str());
+    let status = h.call("daemon.status", Value::Null).await;
+    assert_eq!(status["result"]["running"], 1);
+
+    let ok = h
+        .call(
+            "sessions.input",
+            json!({ "sessionId": id, "text": "abc\n" }),
+        )
+        .await;
+    assert_eq!(ok["result"]["ok"], true);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let exit = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = tokio::time::timeout(left, rx.recv())
+            .await
+            .expect("timed out")
+            .unwrap();
+        let msg: Value = serde_json::from_str(&line).unwrap();
+        match msg["method"].as_str() {
+            Some("session.output") => {
+                assert_eq!(msg["params"]["sessionId"], id.as_str());
+                seen.extend(common::b64_decode(msg["params"]["data"].as_str().unwrap()));
+            }
+            Some("session.exit") => break msg,
+            _ => {} // responses to the calls above
+        }
+    };
+    let text = String::from_utf8_lossy(&seen);
+    assert!(
+        text.contains("hello") && text.contains("got-abc"),
+        "{text:?}"
+    );
+    assert_eq!(exit["params"]["state"], "done");
+    assert_eq!(h.conn.attached(), 1);
+    let d = h.call("sessions.detach", json!({ "sessionId": id })).await;
+    assert_eq!(d["result"]["ok"], true);
+    assert_eq!(h.conn.attached(), 0);
+    h.ctx.bus.store().close().await;
 }

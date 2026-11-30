@@ -44,6 +44,10 @@ impl Paths {
     pub fn db(&self) -> PathBuf {
         self.home.join("rook.db")
     }
+    /// Optional session policy (`policy::Policy` JSON); defaults apply when absent.
+    pub fn policy(&self) -> PathBuf {
+        self.home.join("policy.json")
+    }
 
     /// Unix socket paths are short (`sun_path`): fail early with an actionable message.
     pub fn check_socket_len(&self) -> io::Result<()> {

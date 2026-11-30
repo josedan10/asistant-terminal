@@ -3,15 +3,23 @@
 //! Every connection must start with `rook.hello` (protocol version check). Params are never
 //! logged: only method names and error codes.
 
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
+use rook_protocol::AgentKind;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::AbortHandle;
 
 use crate::PROTOCOL_VERSION;
+use crate::b64;
 use crate::bus::Bus;
+use crate::sessions::{Attach, Manager, SessionError, StartRequest};
 
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
@@ -20,6 +28,10 @@ pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
 pub const HELLO_REQUIRED: i64 = -32002;
 pub const PROTOCOL_MISMATCH: i64 = -32003;
+pub const POLICY_DENIED: i64 = -32010;
+pub const NEEDS_APPROVAL: i64 = -32011;
+pub const UNKNOWN_SESSION: i64 = -32012;
+pub const NOT_RUNNING: i64 = -32013;
 
 pub const MAX_TAIL: u32 = 500;
 
@@ -27,11 +39,47 @@ pub struct Ctx {
     pub bus: Bus,
     pub started: Instant,
     pub shutdown: watch::Sender<bool>,
+    pub sessions: Arc<Manager>,
 }
 
+/// Per-connection state. `outbox` carries responses and notifications (attached output) to the
+/// connection's writer; without it (unit tests) `sessions.attach` is refused.
 #[derive(Default)]
 pub struct ConnState {
     pub hello: bool,
+    pub outbox: Option<mpsc::Sender<String>>,
+    attached: HashMap<String, AbortHandle>,
+    after_reply: Vec<oneshot::Sender<()>>,
+}
+
+impl ConnState {
+    pub fn with_outbox(outbox: mpsc::Sender<String>) -> Self {
+        Self {
+            hello: false,
+            outbox: Some(outbox),
+            attached: HashMap::new(),
+            after_reply: Vec::new(),
+        }
+    }
+
+    /// Call once the reply to the last request is queued: attached streams start after it.
+    pub fn reply_sent(&mut self) {
+        for go in self.after_reply.drain(..) {
+            let _ = go.send(());
+        }
+    }
+
+    pub fn attached(&self) -> usize {
+        self.attached.len()
+    }
+}
+
+impl Drop for ConnState {
+    fn drop(&mut self) {
+        for task in self.attached.values() {
+            task.abort();
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,6 +122,130 @@ struct TailParams {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoParams {}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartParams {
+    agent: AgentKind,
+    command: Vec<String>,
+    cwd: PathBuf,
+    worktree: Option<PathBuf>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    task: Option<String>,
+    rows: Option<u16>,
+    cols: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionParams {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InputParams {
+    session_id: String,
+    text: String,
+}
+
+fn session_error(e: SessionError) -> RpcError {
+    let code = match &e {
+        SessionError::Denied(_) => POLICY_DENIED,
+        SessionError::NeedsApproval(_) => NEEDS_APPROVAL,
+        SessionError::Unknown(_) => UNKNOWN_SESSION,
+        SessionError::NotRunning(_) => NOT_RUNNING,
+        SessionError::Env(_) => INVALID_PARAMS,
+        SessionError::Spawn(_) | SessionError::Io(_) | SessionError::Process(_) => INTERNAL_ERROR,
+    };
+    RpcError::new(code, e.to_string())
+}
+
+pub fn notification(method: &str, params: Value) -> String {
+    json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string()
+}
+
+fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
+    let bad = |m: &str| Err(RpcError::new(INVALID_PARAMS, m));
+    if p.command.is_empty() || p.command.iter().any(|a| a.contains('\0')) {
+        return bad("command must be a non-empty list without NUL bytes");
+    }
+    if !p.cwd.is_absolute() || p.worktree.as_ref().is_some_and(|w| !w.is_absolute()) {
+        return bad("cwd and worktree must be absolute paths");
+    }
+    let (rows, cols) = (p.rows.unwrap_or(40), p.cols.unwrap_or(120));
+    if !(1..=1000).contains(&rows) || !(1..=1000).contains(&cols) {
+        return bad("rows and cols must be 1..=1000");
+    }
+    Ok(StartRequest {
+        agent: p.agent,
+        argv: p.command,
+        cwd: p.cwd,
+        worktree: p.worktree,
+        env: p.env,
+        task: p.task,
+        rows,
+        cols,
+    })
+}
+
+/// Forward a session's output to the connection as `session.output` notifications, then a
+/// `session.exit` once it ends. Starts only after the attach reply has been queued.
+async fn forward(
+    id: String,
+    attach: Attach,
+    outbox: mpsc::Sender<String>,
+    go: oneshot::Receiver<()>,
+) {
+    let Attach {
+        mut output,
+        mut exited,
+        ..
+    } = attach;
+    if go.await.is_err() {
+        return;
+    }
+    exited.mark_changed(); // a session that already ended reports its exit right away
+    let out = |data: &[u8]| {
+        notification(
+            "session.output",
+            json!({ "sessionId": id, "data": b64::encode(data) }),
+        )
+    };
+    loop {
+        tokio::select! {
+            biased;
+            r = output.recv() => match r {
+                Ok(chunk) => {
+                    if outbox.send(out(&chunk)).await.is_err() {
+                        return;
+                    }
+                }
+                Err(RecvError::Lagged(dropped)) => {
+                    let n = notification("session.lagged", json!({ "sessionId": id, "dropped": dropped }));
+                    if outbox.send(n).await.is_err() {
+                        return;
+                    }
+                }
+                Err(RecvError::Closed) => return,
+            },
+            r = exited.changed() => {
+                let state = *exited.borrow();
+                if r.is_ok() && state.is_none() {
+                    continue;
+                }
+                while let Ok(chunk) = output.try_recv() {
+                    let _ = outbox.send(out(&chunk)).await;
+                }
+                let _ = outbox
+                    .send(notification("session.exit", json!({ "sessionId": id, "state": state })))
+                    .await;
+                return;
+            }
+        }
+    }
+}
 
 /// Handle one raw line. Returns the response line (`None` for notifications).
 pub async fn dispatch(ctx: &Ctx, conn: &mut ConnState, line: &[u8]) -> Option<String> {
@@ -132,6 +304,7 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 "version": env!("CARGO_PKG_VERSION"),
                 "uptimeMs": ctx.started.elapsed().as_millis() as u64,
                 "sessions": sessions.len(),
+                "running": ctx.sessions.running(),
             }))
         }
         "daemon.shutdown" => {
@@ -161,6 +334,65 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .await
                 .map_err(internal)?;
             Ok(serde_json::to_value(events).unwrap_or_default())
+        }
+        "sessions.start" => {
+            let req = start_params(params(p)?)?;
+            let live = ctx.sessions.start(req).await.map_err(session_error)?;
+            Ok(json!({ "sessionId": live.id, "pid": live.pid }))
+        }
+        "sessions.stop" => {
+            let SessionParams { session_id } = params(p)?;
+            let level = ctx
+                .sessions
+                .stop(&session_id)
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "stoppedWith": level }))
+        }
+        "sessions.live" => {
+            let NoParams {} = params(p)?;
+            Ok(serde_json::to_value(ctx.sessions.live()).unwrap_or_default())
+        }
+        "sessions.input" => {
+            let InputParams { session_id, text } = params(p)?;
+            ctx.sessions
+                .input(&session_id, text.as_bytes())
+                .map_err(session_error)?;
+            Ok(json!({ "ok": true }))
+        }
+        "sessions.attach" => {
+            let SessionParams { session_id } = params(p)?;
+            let state = ctx
+                .sessions
+                .get(&session_id)
+                .map_err(session_error)?
+                .state();
+            let Some(outbox) = conn.outbox.clone() else {
+                return Err(RpcError::new(
+                    INTERNAL_ERROR,
+                    "this connection cannot stream",
+                ));
+            };
+            if conn.attached.contains_key(&session_id) {
+                return Err(RpcError::new(INVALID_PARAMS, "already attached"));
+            }
+            let attach = ctx.sessions.attach(&session_id).map_err(session_error)?;
+            let replay = b64::encode(&attach.replay);
+            let (go, wait) = oneshot::channel();
+            conn.after_reply.push(go);
+            let task = tokio::spawn(forward(session_id.clone(), attach, outbox, wait));
+            conn.attached.insert(session_id, task.abort_handle());
+            Ok(json!({ "state": state, "replay": replay }))
+        }
+        "sessions.detach" => {
+            let SessionParams { session_id } = params(p)?;
+            match conn.attached.remove(&session_id) {
+                Some(task) => {
+                    task.abort();
+                    Ok(json!({ "ok": true }))
+                }
+                None => Err(RpcError::new(INVALID_PARAMS, "not attached")),
+            }
         }
         _ => Err(RpcError::new(
             METHOD_NOT_FOUND,
