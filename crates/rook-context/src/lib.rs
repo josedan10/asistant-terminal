@@ -2,6 +2,7 @@
 
 pub mod read;
 pub mod scope;
+pub mod search;
 
 /// Why a code-nav tool call failed. The message is shown to the agent.
 #[derive(thiserror::Error, Debug)]
