@@ -199,6 +199,22 @@ pub fn uninstall(plan: &Plan) -> anyhow::Result<()> {
     }
 }
 
+/// The service runs this binary at every login, so it must not be replaceable by anyone else:
+/// refuse a binary that is group/world-writable or lives in such a directory (e.g. `/tmp`).
+pub fn check_exe(exe: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = exe.parent().unwrap_or(Path::new("/"));
+    for p in [exe, dir] {
+        let mode = std::fs::metadata(p)?.permissions().mode();
+        anyhow::ensure!(
+            mode & 0o022 == 0,
+            "{} is writable by other users; install rookd to a private location (for example ~/.local/bin) and run it from there",
+            p.display()
+        );
+    }
+    Ok(())
+}
+
 /// The uid that owns `path` (the user's home), without libc.
 pub fn owner_uid(path: &Path) -> std::io::Result<u32> {
     use std::os::unix::fs::MetadataExt;
@@ -285,6 +301,28 @@ mod tests {
             p.install.last().unwrap(),
             &args(&["systemctl", "--user", "enable", "--now", UNIT])
         );
+    }
+
+    #[test]
+    fn check_exe_refuses_binaries_others_can_replace() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("rookd");
+        std::fs::write(&exe, "").unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        check_exe(&exe).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(
+            check_exe(&exe)
+                .unwrap_err()
+                .to_string()
+                .contains("writable by other users")
+        );
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(check_exe(&exe).is_err(), "world-writable directory");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     #[test]

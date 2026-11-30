@@ -36,33 +36,38 @@ struct Cli {
 struct Daemon {
     child: Child,
     rookd: PathBuf,
-    home: PathBuf,
+    /// Removed when dropped, after the daemon has stopped.
+    home: tempfile::TempDir,
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = Command::new(&self.rookd)
             .arg("stop")
-            .env("ROOK_HOME", &self.home)
+            .env("ROOK_HOME", self.home.path())
             .stdout(Stdio::null())
             .status();
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 
-/// A short private home (macOS sockets must fit in 103 bytes).
-fn temp_home() -> Result<PathBuf> {
-    let base = if Path::new("/tmp").is_dir() {
-        PathBuf::from("/tmp")
-    } else {
-        std::env::temp_dir()
+/// A short, randomly named, owner-only home (macOS sockets must fit in 103 bytes, so prefer
+/// `/tmp` over the long per-user temp dir).
+fn temp_home() -> Result<tempfile::TempDir> {
+    let builder = {
+        let mut b = tempfile::Builder::new();
+        b.prefix("rkb");
+        b
     };
-    let home = base.join(format!("rkb{}", std::process::id()));
-    std::fs::create_dir(&home).with_context(|| format!("creating {}", home.display()))?;
+    let home = if Path::new("/tmp").is_dir() {
+        builder.tempdir_in("/tmp")
+    } else {
+        builder.tempdir()
+    }
+    .context("creating a private temp home")?;
     std::fs::write(
-        home.join("policy.json"),
+        home.path().join("policy.json"),
         r#"{"rules":[{"command":"sh","decision":"allow"}]}"#,
     )?;
     Ok(home)
@@ -92,9 +97,10 @@ fn sample(sys: &mut System, pid: u32, settle: u64, secs: u64) -> Result<u64> {
 fn run(cli: &Cli) -> Result<GateResult> {
     let budget = DaemonBudget::load(&cli.budget)?;
     let home = temp_home()?;
+    let home_path = home.path().to_path_buf();
     let child = Command::new(&cli.rookd)
         .arg("run")
-        .env("ROOK_HOME", &home)
+        .env("ROOK_HOME", &home_path)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -103,10 +109,10 @@ fn run(cli: &Cli) -> Result<GateResult> {
     let _daemon = Daemon {
         child,
         rookd: cli.rookd.clone(),
-        home: home.clone(),
+        home,
     };
 
-    let socket = Paths::new(&home).socket();
+    let socket = Paths::new(&home_path).socket();
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut client = loop {
         match Client::connect_hello(&socket) {
@@ -117,7 +123,7 @@ fn run(cli: &Cli) -> Result<GateResult> {
     };
     let mut sys = System::new().context("process table")?;
     let idle = sample(&mut sys, pid, cli.settle_secs, cli.sample_secs)?;
-    let cwd = home.canonicalize()?;
+    let cwd = home_path.canonicalize()?;
     for _ in 0..cli.sessions {
         client
             .call(

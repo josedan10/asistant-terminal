@@ -73,6 +73,9 @@ fn service(paths: &Paths, action: ServiceAction) -> ExitCode {
             std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?,
         );
         Ok(Spec {
+            // Reviewed: the path is canonicalized and `check_exe` below refuses binaries other
+            // users could replace, so the service never runs an attacker-controlled file.
+            // nosemgrep: rust.lang.security.current-exe.current-exe
             exe: std::env::current_exe()?.canonicalize()?,
             rook_home: std::env::var_os("ROOK_HOME").map(Into::into),
             log: paths.logs().join("rookd.log"),
@@ -87,6 +90,10 @@ fn service(paths: &Paths, action: ServiceAction) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(e) = service::check_exe(&spec.exe) {
+        eprintln!("rookd: {e:#}");
+        return ExitCode::FAILURE;
+    }
     let plan = service::plan(platform, &spec);
     let (install, dry_run) = match action {
         ServiceAction::Install { dry_run } => (true, dry_run),
