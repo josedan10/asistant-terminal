@@ -25,6 +25,7 @@ fn sh(cwd: &Path, script: &str) -> StartRequest {
         task: Some("test".into()),
         rows: 24,
         cols: 80,
+        isolate: true,
     }
 }
 

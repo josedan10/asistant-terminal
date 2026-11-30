@@ -99,7 +99,9 @@ pub mod mgr {
             ("HOME".to_string(), dir.display().to_string()),
             ("ROOK_TEST_SECRET".to_string(), "hunter2".to_string()),
         ];
-        let m = Manager::new(bus.clone(), policy(), awake, grace()).with_parent_env(parent);
+        let profiles = rookd::profiles::Profiles::new(dir.join("profiles"));
+        let m =
+            Manager::new(bus.clone(), policy(), awake, grace(), profiles).with_parent_env(parent);
         (m, bus)
     }
 

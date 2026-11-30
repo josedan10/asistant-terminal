@@ -23,6 +23,26 @@ enum Cmd {
     Status,
     /// Ask the running daemon to shut down.
     Stop,
+    /// Install or remove the background service (launchd on macOS, systemd user unit on Linux).
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceAction {
+    /// Write the service file and start it at login.
+    Install {
+        /// Print the file and commands without changing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Stop and remove the service.
+    Uninstall {
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -38,6 +58,65 @@ fn main() -> ExitCode {
         Cmd::Run => run(&paths),
         Cmd::Status => status(&paths),
         Cmd::Stop => stop(&paths),
+        Cmd::Service { action } => service(&paths, action),
+    }
+}
+
+fn service(paths: &Paths, action: ServiceAction) -> ExitCode {
+    use rookd::service::{self, Platform, Spec};
+    let Some(platform) = Platform::current() else {
+        eprintln!("rookd: no service manager support on this platform");
+        return ExitCode::FAILURE;
+    };
+    let spec = (|| -> anyhow::Result<Spec> {
+        let user_home = std::path::PathBuf::from(
+            std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?,
+        );
+        Ok(Spec {
+            exe: std::env::current_exe()?.canonicalize()?,
+            rook_home: std::env::var_os("ROOK_HOME").map(Into::into),
+            log: paths.logs().join("rookd.log"),
+            uid: service::owner_uid(&user_home)?,
+            user_home,
+        })
+    })();
+    let spec = match spec {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("rookd: {e:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let plan = service::plan(platform, &spec);
+    let (install, dry_run) = match action {
+        ServiceAction::Install { dry_run } => (true, dry_run),
+        ServiceAction::Uninstall { dry_run } => (false, dry_run),
+    };
+    if dry_run {
+        print!("{}", service::describe(&plan, install));
+        return ExitCode::SUCCESS;
+    }
+    let result = if install {
+        paths
+            .ensure()
+            .map_err(anyhow::Error::from)
+            .and_then(|()| service::install(&plan))
+    } else {
+        service::uninstall(&plan)
+    };
+    match result {
+        Ok(()) => {
+            println!(
+                "rookd service {} ({})",
+                if install { "installed" } else { "removed" },
+                plan.path.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("rookd: {e:#}");
+            ExitCode::FAILURE
+        }
     }
 }
 

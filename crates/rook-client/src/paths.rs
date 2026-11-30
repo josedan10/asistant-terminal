@@ -48,6 +48,17 @@ impl Paths {
     pub fn policy(&self) -> PathBuf {
         self.home.join("policy.json")
     }
+    /// Optional price table override (`prices::PriceTable` JSON).
+    pub fn prices(&self) -> PathBuf {
+        self.home.join("prices.json")
+    }
+    /// Isolated per-agent profiles (`profiles::Profiles`).
+    pub fn profiles(&self) -> PathBuf {
+        self.home.join("profiles")
+    }
+    pub fn logs(&self) -> PathBuf {
+        self.home.join("logs")
+    }
 
     /// Unix socket paths are short (`sun_path`): fail early with an actionable message.
     pub fn check_socket_len(&self) -> io::Result<()> {
@@ -63,7 +74,7 @@ impl Paths {
 
     /// Create the home and `run/` with owner-only permissions (tightened if they already exist).
     pub fn ensure(&self) -> io::Result<()> {
-        for dir in [&self.home, &self.run_dir()] {
+        for dir in [&self.home, &self.run_dir(), &self.logs()] {
             fs::create_dir_all(dir)?;
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         }

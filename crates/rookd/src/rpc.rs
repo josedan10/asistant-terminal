@@ -20,6 +20,7 @@ use crate::PROTOCOL_VERSION;
 use crate::b64;
 use crate::bus::Bus;
 use crate::sessions::{Attach, Manager, SessionError, StartRequest};
+use crate::store::Scope;
 
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
@@ -135,6 +136,15 @@ struct StartParams {
     task: Option<String>,
     rows: Option<u16>,
     cols: Option<u16>,
+    isolate: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RollupParams {
+    scope: Scope,
+    key: Option<String>,
+    limit: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -187,6 +197,7 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
         task: p.task,
         rows,
         cols,
+        isolate: p.isolate.unwrap_or(true),
     })
 }
 
@@ -338,7 +349,23 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
         "sessions.start" => {
             let req = start_params(params(p)?)?;
             let live = ctx.sessions.start(req).await.map_err(session_error)?;
-            Ok(json!({ "sessionId": live.id, "pid": live.pid }))
+            Ok(json!({ "sessionId": live.id, "pid": live.pid, "isolated": live.isolated }))
+        }
+        "usage.rollups" => {
+            let RollupParams { scope, key, limit } = params(p)?;
+            let limit = limit.unwrap_or(100);
+            if limit == 0 || limit > MAX_TAIL {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    format!("limit must be 1..={MAX_TAIL}"),
+                ));
+            }
+            let store = ctx.bus.store();
+            let rows = store
+                .rollups_async(scope, key, limit as usize)
+                .await
+                .map_err(internal)?;
+            Ok(json!({ "priceVersion": store.price_version(), "rows": rows }))
         }
         "sessions.stop" => {
             let SessionParams { session_id } = params(p)?;

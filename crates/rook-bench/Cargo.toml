@@ -1,6 +1,6 @@
 [package]
 name = "rook-bench"
-description = "Memory benchmark for the Rook desktop app (idle footprint incl. WebView processes)"
+description = "Memory benchmarks: desktop app (incl. WebView processes) and rookd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,7 @@ anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rook-client = { path = "../rook-client" }
 sysinfo = { version = "=0.40.4", default-features = false, features = ["system"] }
 toml = "=1.2.1"
 

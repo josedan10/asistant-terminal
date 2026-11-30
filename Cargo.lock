@@ -787,8 +787,12 @@ dependencies = [
 name = "desktop"
 version = "0.0.1"
 dependencies = [
+ "rook-client",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
 ]
 
 [[package]]
@@ -3140,11 +3144,21 @@ dependencies = [
  "clap",
  "libc",
  "predicates",
+ "rook-client",
  "serde",
  "serde_json",
  "sysinfo",
  "tempfile",
  "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
+name = "rook-client"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3182,6 +3196,7 @@ dependencies = [
  "portable-pty",
  "predicates",
  "proptest",
+ "rook-client",
  "rook-protocol",
  "rusqlite",
  "serde",

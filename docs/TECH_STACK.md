@@ -15,6 +15,7 @@ and every dependency must pass `cargo-deny` / OSV.
 asistant-terminal/
 ├── crates/
 │   ├── rookd/          # background daemon: sessions, PTY, store, runner, policy, sync client, MCP
+│   ├── rook-client/    # small blocking IPC client + Rook home paths (CLI, desktop, bench)
 │   ├── rook-protocol/  # shared types (AgentEvent, Task, Command…) → exported to TS via ts-rs
 │   ├── rook-adapters/  # one module per agent kind + fixture-based tests
 │   ├── rook-context/   # Context Broker: tree-sitter repo map, packs, ignore rules

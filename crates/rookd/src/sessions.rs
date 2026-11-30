@@ -19,6 +19,7 @@ use crate::awake::KeepAwake;
 use crate::bus::Bus;
 use crate::policy::{Decision, Policy};
 use crate::proctree::{self, Grace, Sampler, StopLevel, TreeUsage};
+use crate::profiles::Profiles;
 use crate::ring::Ring;
 use crate::state::Machine;
 use crate::{env, pty};
@@ -56,12 +57,16 @@ pub struct StartRequest {
     pub task: Option<String>,
     pub rows: u16,
     pub cols: u16,
+    /// Run the agent with an isolated Rook profile when Rook knows how (R14).
+    pub isolate: bool,
 }
 
 pub struct Live {
     pub id: String,
     pub agent: AgentKind,
     pub pid: u32,
+    /// Whether the agent runs with an isolated profile.
+    pub isolated: bool,
     machine: Mutex<Machine>,
     /// Scrollback; output is pushed and broadcast while holding this lock (no gap on attach).
     ring: Mutex<Ring>,
@@ -95,6 +100,7 @@ pub struct LiveInfo {
     pub id: String,
     pub agent: AgentKind,
     pub pid: u32,
+    pub isolated: bool,
     pub state: SessionState,
     pub usage: TreeUsage,
 }
@@ -114,6 +120,7 @@ pub struct Manager {
     policy: Policy,
     awake: Arc<KeepAwake>,
     grace: Grace,
+    profiles: Profiles,
     sessions: Mutex<HashMap<String, Arc<Live>>>,
     sampler: Mutex<Sampler>,
     counter: AtomicU64,
@@ -122,12 +129,19 @@ pub struct Manager {
 }
 
 impl Manager {
-    pub fn new(bus: Bus, policy: Policy, awake: Arc<KeepAwake>, grace: Grace) -> Self {
+    pub fn new(
+        bus: Bus,
+        policy: Policy,
+        awake: Arc<KeepAwake>,
+        grace: Grace,
+        profiles: Profiles,
+    ) -> Self {
         Self {
             bus,
             policy,
             awake,
             grace,
+            profiles,
             sessions: Mutex::default(),
             sampler: Mutex::default(),
             counter: AtomicU64::new(0),
@@ -176,8 +190,17 @@ impl Manager {
         }
         let id = self.new_id();
         let child_env = env::build(self.parent_env.clone(), &id, &req.env)?;
+        let (argv, isolated) = if req.isolate {
+            let iso = self.profiles.isolate(&req.argv)?;
+            (iso.argv, iso.isolated)
+        } else {
+            (req.argv.clone(), false)
+        };
+        if !isolated {
+            tracing::warn!(session = %id, "agent runs without an isolated profile");
+        }
         let spawned = pty::spawn(pty::SpawnSpec {
-            argv: req.argv.clone(),
+            argv,
             cwd: req.cwd.clone(),
             env: child_env,
             rows: req.rows,
@@ -191,6 +214,7 @@ impl Manager {
             id: id.clone(),
             agent: req.agent,
             pid: spawned.pid,
+            isolated,
             machine: Mutex::new(Machine::default()),
             ring: Mutex::new(Ring::new(RING_BYTES, RING_LINES)),
             out,
@@ -356,6 +380,7 @@ impl Manager {
                 id: l.id.clone(),
                 agent: l.agent,
                 pid: l.pid,
+                isolated: l.isolated,
                 state: l.state(),
                 usage: *lock(&l.usage),
             })

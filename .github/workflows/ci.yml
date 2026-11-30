@@ -161,6 +161,10 @@ jobs:
         run: |
           cargo build -p rook-bench --release
           dbus-run-session -- xvfb-run -a target/release/rook-bench --app target/release/desktop --ready-timeout-secs 90
+      - name: rookd memory benchmark (gated by bench/rookd.toml)
+        run: |
+          cargo build -p rookd -p rook-bench --release
+          target/release/rookd-bench --rookd target/release/rookd
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

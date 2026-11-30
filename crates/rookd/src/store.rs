@@ -9,14 +9,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use rook_protocol::{AgentEvent, EventKind};
+use rook_protocol::{AgentEvent, EventKind, UsageEvent, UsageSource};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::prices::PriceTable;
+
 /// Ordered schema migrations. Index `i` upgrades `user_version` from `i` to `i + 1`.
 /// Never edit a released entry; append a new one.
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE sessions (
   id         TEXT PRIMARY KEY,
   parent_id  TEXT,
@@ -50,7 +53,26 @@ CREATE TABLE usage (
   cost_source   TEXT
 );
 CREATE INDEX usage_session ON usage (session_id, ts);
-"];
+",
+    r"
+ALTER TABLE usage ADD COLUMN price_version TEXT;
+CREATE TABLE usage_rollup (
+  scope              TEXT NOT NULL,
+  key                TEXT NOT NULL,
+  model              TEXT NOT NULL,
+  turns              INTEGER NOT NULL,
+  input_tokens       INTEGER NOT NULL,
+  output_tokens      INTEGER NOT NULL,
+  cache_read         INTEGER NOT NULL,
+  cache_write        INTEGER NOT NULL,
+  reasoning          INTEGER NOT NULL,
+  cost_usd           REAL NOT NULL,
+  cost_estimated_usd REAL NOT NULL,
+  unpriced_turns     INTEGER NOT NULL,
+  PRIMARY KEY (scope, key, model)
+);
+",
+];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -92,6 +114,43 @@ pub struct SessionRow {
     pub updated_at: i64,
 }
 
+/// Rollup granularity (R13): per session, per task, per UTC day.
+#[derive(Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Session,
+    Task,
+    Day,
+}
+
+impl Scope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Scope::Session => "session",
+            Scope::Task => "task",
+            Scope::Day => "day",
+        }
+    }
+}
+
+/// Totals for one (scope, key, model). Reported and estimated cost are kept apart so an
+/// estimate is never shown as a fact; `unpriced_turns` counts turns with no cost at all.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RollupRow {
+    pub key: String,
+    pub model: String,
+    pub turns: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+    pub reasoning: i64,
+    pub cost_usd: f64,
+    pub cost_estimated_usd: f64,
+    pub unpriced_turns: i64,
+}
+
 /// Apply pending migrations. Refuses databases written by a newer schema.
 pub fn migrate(conn: &mut Connection) -> Result<i64, StoreError> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -128,6 +187,7 @@ enum Cmd {
 #[derive(Clone)]
 pub struct Store {
     path: Arc<PathBuf>,
+    price_version: Arc<str>,
     tx: mpsc::Sender<Cmd>,
     writer: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
@@ -135,15 +195,22 @@ pub struct Store {
 impl Store {
     /// Open (creating and migrating if needed) and start the writer thread.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        Self::open_with(path, PriceTable::builtin())
+    }
+
+    /// Like [`Store::open`], estimating unreported costs with `prices`.
+    pub fn open_with(path: impl Into<PathBuf>, prices: PriceTable) -> Result<Self, StoreError> {
         let path = path.into();
         let conn = open_rw(&path)?;
         let (tx, rx) = mpsc::channel();
+        let price_version: Arc<str> = prices.version.as_str().into();
         let writer = std::thread::Builder::new()
             .name("rookd-store-writer".into())
-            .spawn(move || writer_loop(conn, rx))
+            .spawn(move || writer_loop(conn, rx, prices))
             .map_err(|e| StoreError::Join(e.to_string()))?;
         Ok(Self {
             path: Arc::new(path),
+            price_version,
             tx,
             writer: Arc::new(Mutex::new(Some(writer))),
         })
@@ -244,13 +311,62 @@ impl Store {
             .await
             .map_err(|e| StoreError::Join(e.to_string()))?
     }
+
+    /// The price table version used for new estimates.
+    pub fn price_version(&self) -> &str {
+        &self.price_version
+    }
+
+    /// Rollups for `scope`, optionally one key, newest keys first for days.
+    pub fn rollups(
+        &self,
+        scope: Scope,
+        key: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<RollupRow>, StoreError> {
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT key, model, turns, input_tokens, output_tokens, cache_read, cache_write,
+                    reasoning, cost_usd, cost_estimated_usd, unpriced_turns
+             FROM usage_rollup WHERE scope = ?1 AND (?2 IS NULL OR key = ?2)
+             ORDER BY key DESC, model ASC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![scope.as_str(), key, limit as i64], |r| {
+            Ok(RollupRow {
+                key: r.get(0)?,
+                model: r.get(1)?,
+                turns: r.get(2)?,
+                input_tokens: r.get(3)?,
+                output_tokens: r.get(4)?,
+                cache_read: r.get(5)?,
+                cache_write: r.get(6)?,
+                reasoning: r.get(7)?,
+                cost_usd: r.get(8)?,
+                cost_estimated_usd: r.get(9)?,
+                unpriced_turns: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub async fn rollups_async(
+        &self,
+        scope: Scope,
+        key: Option<String>,
+        limit: usize,
+    ) -> Result<Vec<RollupRow>, StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.rollups(scope, key.as_deref(), limit))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
 }
 
-fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>) {
+fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, prices: PriceTable) {
     while let Ok(cmd) = rx.recv() {
         match cmd {
             Cmd::Append(event, reply) => {
-                let _ = reply.send(append_tx(&mut conn, &event));
+                let _ = reply.send(append_tx(&mut conn, &event, &prices));
             }
             Cmd::Shutdown(reply) => {
                 let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -275,7 +391,110 @@ fn wire_name<T: Serialize>(v: &T) -> Result<String, serde_json::Error> {
     })
 }
 
-fn append_tx(conn: &mut Connection, ev: &AgentEvent) -> Result<i64, StoreError> {
+/// How a usage report is costed: reported by the agent, estimated from the price table, or unknown.
+enum Cost {
+    Reported(f64, UsageSource),
+    Estimated(f64, Option<String>),
+    Unknown,
+}
+
+fn cost_of(u: &UsageEvent, prices: &PriceTable) -> Cost {
+    match (u.cost_usd, u.cost_source) {
+        (Some(c), Some(UsageSource::Estimated)) => Cost::Estimated(c, None),
+        (Some(c), source) => Cost::Reported(c, source.unwrap_or(UsageSource::Reported)),
+        (None, _) => match prices.estimate(u) {
+            Some(c) => Cost::Estimated(c, Some(prices.version.clone())),
+            None => Cost::Unknown,
+        },
+    }
+}
+
+fn record_usage(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &str,
+    ts: i64,
+    u: &UsageEvent,
+    prices: &PriceTable,
+) -> Result<(), StoreError> {
+    let cost = cost_of(u, prices);
+    let (cost_usd, source, version) = match &cost {
+        Cost::Reported(c, s) => (Some(*c), Some(wire_name(s)?), None),
+        Cost::Estimated(c, v) => (Some(*c), Some("estimated".to_string()), v.clone()),
+        Cost::Unknown => (None, None, None),
+    };
+    tx.execute(
+        "INSERT INTO usage (session_id, ts, model, input_tokens, output_tokens, cache_read,
+                            cache_write, reasoning, cost_usd, cost_source, price_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            session_id,
+            ts,
+            u.model,
+            u.input_tokens as i64,
+            u.output_tokens as i64,
+            u.cache_read_tokens.map(|v| v as i64),
+            u.cache_write_tokens.map(|v| v as i64),
+            u.reasoning_tokens.map(|v| v as i64),
+            cost_usd,
+            source,
+            version,
+        ],
+    )?;
+    let (reported, estimated, unpriced) = match cost {
+        Cost::Reported(c, _) => (c, 0.0, 0),
+        Cost::Estimated(c, _) => (0.0, c, 0),
+        Cost::Unknown => (0.0, 0.0, 1),
+    };
+    let task: Option<String> = tx.query_row(
+        "SELECT task FROM sessions WHERE id = ?1",
+        params![session_id],
+        |r| r.get(0),
+    )?;
+    let day: String = tx.query_row("SELECT date(?1 / 1000, 'unixepoch')", params![ts], |r| {
+        r.get(0)
+    })?;
+    let keys = [
+        (Scope::Session, Some(session_id.to_string())),
+        (Scope::Task, task.filter(|t| !t.is_empty())),
+        (Scope::Day, Some(day)),
+    ];
+    for (scope, key) in keys {
+        let Some(key) = key else { continue };
+        tx.execute(
+            "INSERT INTO usage_rollup VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT (scope, key, model) DO UPDATE SET
+               turns = turns + 1,
+               input_tokens = input_tokens + excluded.input_tokens,
+               output_tokens = output_tokens + excluded.output_tokens,
+               cache_read = cache_read + excluded.cache_read,
+               cache_write = cache_write + excluded.cache_write,
+               reasoning = reasoning + excluded.reasoning,
+               cost_usd = cost_usd + excluded.cost_usd,
+               cost_estimated_usd = cost_estimated_usd + excluded.cost_estimated_usd,
+               unpriced_turns = unpriced_turns + excluded.unpriced_turns",
+            params![
+                scope.as_str(),
+                key,
+                u.model.clone().unwrap_or_default(),
+                u.input_tokens as i64,
+                u.output_tokens as i64,
+                u.cache_read_tokens.unwrap_or(0) as i64,
+                u.cache_write_tokens.unwrap_or(0) as i64,
+                u.reasoning_tokens.unwrap_or(0) as i64,
+                reported,
+                estimated,
+                unpriced,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn append_tx(
+    conn: &mut Connection,
+    ev: &AgentEvent,
+    prices: &PriceTable,
+) -> Result<i64, StoreError> {
     let ts = ev.ts as i64;
     let agent = wire_name(&ev.agent)?;
     let kind = wire_name(&ev.kind)?;
@@ -301,6 +520,7 @@ fn append_tx(conn: &mut Connection, ev: &AgentEvent) -> Result<i64, StoreError> 
                 params![ev.session_id, wire_name(state)?],
             )?;
         }
+        EventKind::Usage(u) => record_usage(&tx, &ev.session_id, ts, u, prices)?,
         _ => {}
     }
     tx.execute(

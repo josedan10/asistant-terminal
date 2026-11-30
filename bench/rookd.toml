@@ -1,0 +1,8 @@
+# rookd memory budget (R17, docs/ROADMAP.md Phase 1). Measured by `rookd-bench`: RSS of the
+# daemon process itself; agent processes are not counted. Raise only with measured evidence.
+
+[rookd]
+idle_mb = 15
+per_session_mb = 2
+gate = true
+reason = "Phase 1 exit budget. Measured on macOS release 2026-11-30: 8.9 MB idle RSS (2.4 MB footprint), ~0.3 MB per idle PTY session."
