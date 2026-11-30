@@ -3196,6 +3196,7 @@ dependencies = [
  "portable-pty",
  "predicates",
  "proptest",
+ "rook-adapters",
  "rook-client",
  "rook-protocol",
  "rusqlite",

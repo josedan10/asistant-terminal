@@ -13,6 +13,7 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+rook-adapters = { path = "../rook-adapters" }
 rook-client = { path = "../rook-client" }
 rook-protocol = { path = "../rook-protocol" }
 portable-pty = "=0.9.0"

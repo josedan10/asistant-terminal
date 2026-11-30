@@ -42,6 +42,9 @@ Each phase ends with something usable and the memory benchmark passing.
   **1C-b done**: the desktop app is a read-only IPC client (daemon online/offline, sessions with live memory and
   isolation) through the new `rook-client` crate, and `rookd-bench` gates rookd memory in CI (`bench/rookd.toml`:
   15 MB idle, 2 MB per idle session; measured 7.6 MB and +0.31 MB on macOS).
+- Phase 2 progress: **2A done**: structured sessions on pipes with the Claude Code adapter (tool calls, permission
+  denials, subagent tree as child sessions, plan windows, usage and reported cost from the final `modelUsage`),
+  plan snapshots stored (`usage.plans`), and stop signals reaching the whole process group.
 
 ## Phase 2 – First structured adapters
 

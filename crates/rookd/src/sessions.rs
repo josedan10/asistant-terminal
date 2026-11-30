@@ -1,18 +1,23 @@
-//! Live sessions: a command in a PTY, its scrollback, attached viewers, state and resources.
+//! Live sessions: a command in a PTY, or an agent with a structured output mode on pipes.
 //!
-//! Start: policy → clean env → PTY spawn → `Started` + `Running` events. A reader thread fills the
-//! ring buffer and fans output out to attached viewers; a waiter thread records the final state
-//! (`Done` / `Failed`, or `Stopped` after a stop request) and cleans up any leftover processes.
+//! Start: policy → clean env → isolation → spawn → `Running` (plus `Started` for PTY sessions;
+//! structured sessions get theirs from the agent's own init event).
+//! - PTY: a reader thread fills the ring buffer and fans output out to attached viewers.
+//! - Structured: stdout lines go through the adapter's parser onto the bus; stderr fills the ring.
+//!
+//! A waiter thread cleans up leftover processes, lets the parser flush its totals, then records
+//! the final state (`Done` / `Failed`, or `Stopped` after a stop request).
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rook_adapters::{Context, Out, StreamParser, claude};
 use rook_protocol::{AgentEvent, AgentKind, EventKind, SessionState};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
 use crate::awake::KeepAwake;
@@ -26,6 +31,36 @@ use crate::{env, pty};
 
 pub const RING_BYTES: usize = 256 * 1024;
 pub const RING_LINES: usize = 5_000;
+/// Longest structured-output line parsed; longer lines (huge tool results) are skipped.
+pub const MAX_LINE: usize = 4 * 1024 * 1024;
+
+/// Agents Rook reads through a structured output mode instead of a terminal.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Adapter {
+    Claude,
+}
+
+impl Adapter {
+    pub fn agent(self) -> AgentKind {
+        match self {
+            Adapter::Claude => AgentKind::Claude,
+        }
+    }
+
+    /// The command line for one non-interactive run.
+    pub fn argv(self, prompt: &str, model: Option<&str>) -> Vec<String> {
+        match self {
+            Adapter::Claude => claude::argv("claude", prompt, model),
+        }
+    }
+
+    fn parser(self, ctx: Context) -> Box<dyn StreamParser> {
+        match self {
+            Adapter::Claude => Box::new(claude::ClaudeParser::new(ctx)),
+        }
+    }
+}
 
 #[derive(thiserror::Error, Debug)]
 pub enum SessionError {
@@ -37,6 +72,8 @@ pub enum SessionError {
     Unknown(String),
     #[error("session {0} is not running")]
     NotRunning(String),
+    #[error("session {0} does not take input (structured output mode)")]
+    NoInput(String),
     #[error(transparent)]
     Env(#[from] env::EnvError),
     #[error("spawn failed: {0}")]
@@ -59,6 +96,8 @@ pub struct StartRequest {
     pub cols: u16,
     /// Run the agent with an isolated Rook profile when Rook knows how (R14).
     pub isolate: bool,
+    /// Read the agent's structured output with this adapter (pipes) instead of a PTY.
+    pub adapter: Option<Adapter>,
 }
 
 pub struct Live {
@@ -67,11 +106,13 @@ pub struct Live {
     pub pid: u32,
     /// Whether the agent runs with an isolated profile.
     pub isolated: bool,
+    pub adapter: Option<Adapter>,
     machine: Mutex<Machine>,
     /// Scrollback; output is pushed and broadcast while holding this lock (no gap on attach).
     ring: Mutex<Ring>,
     out: broadcast::Sender<Arc<[u8]>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// PTY input; structured sessions have none.
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
     stopping: AtomicBool,
     exited: watch::Sender<Option<SessionState>>,
     usage: Mutex<TreeUsage>,
@@ -101,6 +142,7 @@ pub struct LiveInfo {
     pub agent: AgentKind,
     pub pid: u32,
     pub isolated: bool,
+    pub adapter: Option<Adapter>,
     pub state: SessionState,
     pub usage: TreeUsage,
 }
@@ -199,26 +241,37 @@ impl Manager {
         if !isolated {
             tracing::warn!(session = %id, "agent runs without an isolated profile");
         }
-        let spawned = pty::spawn(pty::SpawnSpec {
+        let spec = pty::SpawnSpec {
             argv,
             cwd: req.cwd.clone(),
             env: child_env,
             rows: req.rows,
             cols: req.cols,
-        })
-        .map_err(|e| SessionError::Spawn(e.to_string()))?;
+        };
+        let spawn_err = |e: anyhow::Error| SessionError::Spawn(e.to_string());
+        let (pid, output, stdout, writer, process) = match req.adapter {
+            None => {
+                let c = pty::spawn(spec).map_err(spawn_err)?;
+                (c.pid, c.reader, None, Some(c.writer), c.process)
+            }
+            Some(_) => {
+                let c = pty::spawn_piped(spec).map_err(spawn_err)?;
+                (c.pid, c.stderr, Some(c.stdout), None, c.process)
+            }
+        };
 
         let (out, _) = broadcast::channel(256);
         let (exited, _) = watch::channel(None);
         let live = Arc::new(Live {
             id: id.clone(),
             agent: req.agent,
-            pid: spawned.pid,
+            pid,
             isolated,
+            adapter: req.adapter,
             machine: Mutex::new(Machine::default()),
             ring: Mutex::new(Ring::new(RING_BYTES, RING_LINES)),
             out,
-            writer: Mutex::new(spawned.writer),
+            writer: Mutex::new(writer),
             stopping: AtomicBool::new(false),
             exited,
             usage: Mutex::default(),
@@ -227,28 +280,48 @@ impl Manager {
         self.awake.session_started();
         tracing::info!(session = %id, pid = live.pid, "session started");
 
-        Self::publish(
-            &self.bus,
-            &id,
-            req.agent,
-            EventKind::Started {
-                cwd: req.cwd.display().to_string(),
+        let cwd = req.cwd.display().to_string();
+        if req.adapter.is_none() {
+            let started = EventKind::Started {
+                cwd: cwd.clone(),
                 model: None,
-                task: req.task,
-            },
-        )
-        .await;
+                task: req.task.clone(),
+            };
+            Self::publish(&self.bus, &id, req.agent, started).await;
+        }
         let running = lock(&live.machine).to(SessionState::Running);
         if let Ok(state) = running {
             Self::publish(&self.bus, &id, req.agent, EventKind::State { state }).await;
         }
 
-        spawn_reader(live.clone(), spawned.reader);
-        self.spawn_waiter(live.clone(), spawned.process);
+        spawn_reader(live.clone(), output);
+        let parsing = match (req.adapter, stdout) {
+            (Some(adapter), Some(stdout)) => {
+                let ctx = Context {
+                    session_id: id.clone(),
+                    cwd,
+                    task: req.task,
+                    now_ms,
+                };
+                Some(spawn_parser(
+                    self.bus.clone(),
+                    req.agent,
+                    adapter.parser(ctx),
+                    stdout,
+                ))
+            }
+            _ => None,
+        };
+        self.spawn_waiter(live.clone(), process, parsing);
         Ok(live)
     }
 
-    fn spawn_waiter(&self, live: Arc<Live>, process: Box<dyn pty::PtyProcess>) {
+    fn spawn_waiter(
+        &self,
+        live: Arc<Live>,
+        process: Box<dyn pty::PtyProcess>,
+        parsing: Option<std::thread::JoinHandle<()>>,
+    ) {
         let bus = self.bus.clone();
         let awake = self.awake.clone();
         let grace = self.grace;
@@ -269,6 +342,11 @@ impl Manager {
                     tracing::info!(session = %live.id, ?level, "cleaned up leftover processes")
                 }
                 Err(e) => tracing::warn!(session = %live.id, error = %e, "leftover cleanup failed"),
+            }
+            // Every writer of the stdout pipe is gone now: the parser sees EOF and flushes its
+            // totals (usage, Finished) before the final state is recorded.
+            if let Some(parsing) = parsing {
+                let _ = parsing.join();
             }
             let final_state = if live.stopping.load(Ordering::SeqCst) {
                 SessionState::Stopped
@@ -308,7 +386,10 @@ impl Manager {
         if !live.is_running() {
             return Err(SessionError::NotRunning(id.into()));
         }
-        let mut w = lock(&live.writer);
+        let mut guard = lock(&live.writer);
+        let Some(w) = guard.as_mut() else {
+            return Err(SessionError::NoInput(id.into()));
+        };
         w.write_all(data)?;
         w.flush()?;
         Ok(())
@@ -381,6 +462,7 @@ impl Manager {
                 agent: l.agent,
                 pid: l.pid,
                 isolated: l.isolated,
+                adapter: l.adapter,
                 state: l.state(),
                 usage: *lock(&l.usage),
             })
@@ -404,6 +486,61 @@ fn spawn_reader(live: Arc<Live>, mut reader: Box<dyn Read + Send>) {
             }
         }
     });
+}
+
+/// Parse a structured stdout stream line by line and publish what the adapter makes of it.
+/// Lines longer than [`MAX_LINE`] are skipped whole so one huge tool result can't grow memory.
+fn spawn_parser(
+    bus: Bus,
+    agent: AgentKind,
+    mut parser: Box<dyn StreamParser>,
+    stdout: Box<dyn Read + Send>,
+) -> std::thread::JoinHandle<()> {
+    let rt = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let publish = |outs: Vec<Out>| {
+            for out in outs {
+                let event = AgentEvent {
+                    session_id: out.session_id,
+                    parent_id: out.parent_id,
+                    agent,
+                    ts: now_ms(),
+                    kind: out.kind,
+                };
+                if let Err(e) = rt.block_on(bus.publish(event)) {
+                    tracing::warn!(error = %e, "dropped an adapter event");
+                }
+            }
+        };
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match (&mut reader)
+                .take(MAX_LINE as u64)
+                .read_until(b'\n', &mut buf)
+            {
+                Ok(0) | Err(_) => break,
+                Ok(_) if buf.last() != Some(&b'\n') && buf.len() >= MAX_LINE => {
+                    tracing::warn!("skipped an oversize agent output line");
+                    // Drop the rest of the line.
+                    loop {
+                        buf.clear();
+                        match (&mut reader)
+                            .take(MAX_LINE as u64)
+                            .read_until(b'\n', &mut buf)
+                        {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) if buf.last() == Some(&b'\n') => break,
+                            Ok(_) => {}
+                        }
+                    }
+                }
+                Ok(_) => publish(parser.feed(&String::from_utf8_lossy(&buf))),
+            }
+        }
+        publish(parser.finish());
+    })
 }
 
 /// Run the resource sampler every `every` while sessions are running, until shutdown.

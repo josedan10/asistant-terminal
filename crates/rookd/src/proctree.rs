@@ -90,9 +90,31 @@ impl Default for Grace {
     }
 }
 
-/// SIGINT → SIGTERM → SIGKILL the whole tree, waiting `grace` after each step. Blocking.
-/// Returns the step that emptied the tree.
+/// Send `signal` (a `kill -s` name) to the process group led by `root`. Session roots always
+/// lead their own group, so this reaches processes that left the descendant tree (double
+/// forks) but kept the group. Never targets this daemon's own group or init.
+pub fn signal_group(root: u32, signal: &str) {
+    if root <= 1 || root == std::process::id() {
+        return;
+    }
+    let _ = std::process::Command::new("kill")
+        .args(["-s", signal, "--", &format!("-{root}")])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// SIGINT → SIGTERM → SIGKILL the whole tree (and its process group), waiting `grace` after
+/// each step. Blocking. Returns the step that emptied the tree. Anything left in the group
+/// afterwards is an orphan of a finished session and gets SIGKILL.
 pub fn stop_tree(root: u32, grace: Grace) -> Result<StopLevel, sysinfo::Error> {
+    let level = escalate(root, grace);
+    signal_group(root, "KILL");
+    level
+}
+
+fn escalate(root: u32, grace: Grace) -> Result<StopLevel, sysinfo::Error> {
     let kind = ProcessRefreshKind::nothing();
     let mut sys = System::new()?;
     refresh_all(&mut sys, kind);
@@ -101,11 +123,16 @@ pub fn stop_tree(root: u32, grace: Grace) -> Result<StopLevel, sysinfo::Error> {
         return Ok(StopLevel::AlreadyExited);
     }
     let steps = [
-        (Signal::Interrupt, grace.interrupt, StopLevel::Interrupt),
-        (Signal::Term, grace.terminate, StopLevel::Terminate),
-        (Signal::Kill, grace.kill, StopLevel::Kill),
+        (
+            Signal::Interrupt,
+            "INT",
+            grace.interrupt,
+            StopLevel::Interrupt,
+        ),
+        (Signal::Term, "TERM", grace.terminate, StopLevel::Terminate),
+        (Signal::Kill, "KILL", grace.kill, StopLevel::Kill),
     ];
-    for (signal, wait, level) in steps {
+    for (signal, group_signal, wait, level) in steps {
         refresh_all(&mut sys, kind);
         known.extend(members(&sys, root)); // pick up processes spawned meanwhile
         let targets = alive(&sys, &known);
@@ -117,6 +144,7 @@ pub fn stop_tree(root: u32, grace: Grace) -> Result<StopLevel, sysinfo::Error> {
                 let _ = p.kill_with(signal);
             }
         }
+        signal_group(root, group_signal);
         let deadline = Instant::now() + wait;
         loop {
             std::thread::sleep(Duration::from_millis(25));
