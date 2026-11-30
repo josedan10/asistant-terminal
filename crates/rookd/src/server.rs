@@ -7,13 +7,16 @@ use std::sync::Arc;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use crate::rpc::{self, ConnState, Ctx, INVALID_REQUEST};
 
 /// Largest accepted request line (bytes, excluding the newline).
 pub const MAX_FRAME: usize = 1024 * 1024;
+
+/// Queued outgoing lines per connection; a slow reader backs up its own attached streams only.
+const OUTBOX: usize = 256;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Frame {
@@ -101,13 +104,25 @@ pub async fn serve(
     }
 }
 
+/// Responses and notifications share one queue, drained by a writer task, so attached output
+/// never interleaves with a half-written line.
 async fn handle_conn(stream: UnixStream, ctx: Arc<Ctx>, mut shutdown: watch::Receiver<bool>) {
     let (read, mut write) = stream.into_split();
+    let (tx, mut rx) = mpsc::channel::<String>(OUTBOX);
+    let writer = tokio::spawn(async move {
+        while let Some(line) = rx.recv().await {
+            if write.write_all(line.as_bytes()).await.is_err()
+                || write.write_all(b"\n").await.is_err()
+            {
+                return;
+            }
+        }
+    });
     let mut reader = BufReader::new(read);
-    let mut state = ConnState::default();
+    let mut state = ConnState::with_outbox(tx.clone());
     loop {
         let frame = tokio::select! {
-            _ = shutdown.wait_for(|stop| *stop) => return,
+            _ = shutdown.wait_for(|stop| *stop) => break,
             f = read_frame(&mut reader, MAX_FRAME) => f,
         };
         let reply = match frame {
@@ -119,20 +134,21 @@ async fn handle_conn(stream: UnixStream, ctx: Arc<Ctx>, mut shutdown: watch::Rec
                     INVALID_REQUEST,
                     "frame too large",
                 );
-                let _ = write.write_all(format!("{err}\n").as_bytes()).await;
-                return; // can't resynchronize mid-frame: close
+                let _ = tx.send(err.to_string()).await;
+                break; // can't resynchronize mid-frame: close
             }
-            Ok(Frame::Eof) | Err(_) => return,
+            Ok(Frame::Eof) | Err(_) => break,
         };
         if let Some(reply) = reply
-            && write
-                .write_all(format!("{reply}\n").as_bytes())
-                .await
-                .is_err()
+            && tx.send(reply).await.is_err()
         {
-            return;
+            break;
         }
+        state.reply_sent();
     }
+    drop(state); // stops attached streams
+    drop(tx);
+    let _ = writer.await; // flush what's queued, then close
 }
 
 #[cfg(test)]
