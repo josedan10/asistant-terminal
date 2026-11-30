@@ -1,0 +1,343 @@
+//! The Codex parser against the recorded Phase 0 streams and session logs (spec 2B, R5–R7).
+
+use std::path::Path;
+
+use rook_adapters::codex::{CodexParser, Sandbox, argv};
+use rook_adapters::{Context, Out, StreamParser};
+use rook_protocol::{EventKind, PlanWindow, Provider, Role, UsageEvent, UsageSource, Validate};
+
+/// 2026-11-28T00:00:00Z: before the fixtures' reset times, so plan windows keep them.
+fn clock() -> u64 {
+    1_795_824_000_000
+}
+
+fn ctx() -> Context {
+    Context {
+        session_id: "s1".into(),
+        cwd: "/work".into(),
+        task: Some("t".into()),
+        now_ms: clock,
+    }
+}
+
+fn lines(name: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/codex")
+        .join(format!("{name}.jsonl"));
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+/// Feed a stream, then (as rookd does after EOF) its session log, then finish.
+fn run_with_log(stream: &[String], log: Option<&[String]>) -> Vec<Out> {
+    let mut p = CodexParser::new(ctx());
+    let mut out: Vec<Out> = stream.iter().flat_map(|l| p.feed(l)).collect();
+    if let Some(log) = log {
+        assert!(
+            p.log_key().is_some(),
+            "a log is only read for a known thread"
+        );
+        for l in log {
+            p.feed_log(l);
+        }
+    }
+    out.extend(p.finish());
+    out
+}
+
+fn run(name: &str) -> Vec<Out> {
+    run_with_log(&lines(name), None)
+}
+
+fn kinds(out: &[Out]) -> Vec<&EventKind> {
+    out.iter().map(|o| &o.kind).collect()
+}
+
+fn usage(out: &[Out]) -> Vec<&UsageEvent> {
+    out.iter()
+        .filter_map(|o| match &o.kind {
+            EventKind::Usage(u) => Some(u),
+            _ => None,
+        })
+        .collect()
+}
+
+fn every_event_is_valid(out: &[Out]) {
+    for o in out {
+        assert_eq!(o.session_id, "s1", "codex has no subagents in exec mode");
+        let ev = rook_protocol::AgentEvent {
+            session_id: o.session_id.clone(),
+            parent_id: o.parent_id.clone(),
+            agent: rook_protocol::AgentKind::Codex,
+            ts: clock(),
+            kind: o.kind.clone(),
+        };
+        ev.validate()
+            .unwrap_or_else(|e| panic!("{e}: {:?}", o.kind));
+    }
+}
+
+// R5: never danger-full-access; the prompt can't be read as a flag.
+#[test]
+fn argv_picks_the_sandbox_and_ends_options_before_the_prompt() {
+    assert_eq!(
+        argv("codex", "read it", None, Sandbox::default()),
+        [
+            "codex",
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--",
+            "read it"
+        ]
+    );
+    let v = argv("codex", "fix", Some("gpt-x"), Sandbox::WorkspaceWrite);
+    assert_eq!(
+        &v[4..],
+        [
+            "--sandbox",
+            "workspace-write",
+            "--model",
+            "gpt-x",
+            "--",
+            "fix"
+        ]
+    );
+    assert_eq!(
+        serde_json::to_string(&Sandbox::WorkspaceWrite).unwrap(),
+        r#""workspace-write""#
+    );
+    assert!(serde_json::from_str::<Sandbox>(r#""danger-full-access""#).is_err());
+}
+
+// R6: thread → Started; command + MCP items → ToolCall/ToolResult; message; usage; finish.
+#[test]
+fn basic_tool_call_maps_items_usage_and_finish() {
+    let out = run("basic-tool-call");
+    every_event_is_valid(&out);
+    let k = kinds(&out);
+    assert!(
+        matches!(k[0], EventKind::Started { cwd, model: None, task: Some(t) } if cwd == "/work" && t == "t"),
+        "{:?}",
+        k[0]
+    );
+    let calls: Vec<_> = k
+        .iter()
+        .filter_map(|e| match e {
+            EventKind::ToolCall { id, name, summary } => {
+                Some((id.as_str(), name.as_str(), summary.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("item_1", "shell", "/bin/zsh -lc 'head -n 1 README.md'"),
+            (
+                "item_2",
+                "mcp__engram__mem_session_summary",
+                "engram.mem_session_summary"
+            ),
+        ],
+        "one call per item although each has a started and a completed line; no arguments"
+    );
+    for id in ["item_1", "item_2"] {
+        assert!(
+            k.iter()
+                .any(|e| matches!(e, EventKind::ToolResult { id: i, ok: true } if i == id)),
+            "{id}"
+        );
+    }
+    assert!(k.iter().any(|e| matches!(e, EventKind::Message { role: Role::Assistant, text } if text == "Sample project for Rook agent spikes.")));
+    assert!(
+        k.iter()
+            .any(|e| matches!(e, EventKind::Error { message } if message.contains("skills context budget"))),
+        "error items are reported"
+    );
+    let u = usage(&out);
+    assert_eq!(u.len(), 1);
+    assert_eq!(u[0].model, None, "the stream has no model; the log adds it");
+    assert_eq!(
+        u[0].input_tokens,
+        57_515 - 45_312,
+        "cached input is counted apart"
+    );
+    assert_eq!(u[0].cache_read_tokens, Some(45_312));
+    assert_eq!(u[0].output_tokens, 160);
+    assert_eq!(u[0].cost_source, None, "estimated later by the store");
+    assert!(matches!(
+        k.last().unwrap(),
+        EventKind::Finished { summary: Some(s) } if s == "Sample project for Rook agent spikes."
+    ));
+}
+
+#[test]
+fn failed_commands_and_tool_errors_are_not_ok() {
+    let mut p = CodexParser::new(ctx());
+    let failed = p.feed(r#"{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"false","exit_code":1,"status":"failed"}}"#);
+    assert!(matches!(&failed[0].kind, EventKind::ToolCall { name, .. } if name == "shell"));
+    assert!(matches!(
+        &failed[1].kind,
+        EventKind::ToolResult { ok: false, .. }
+    ));
+    let mcp = p.feed(r#"{"type":"item.completed","item":{"id":"i2","type":"mcp_tool_call","server":"s","tool":"t","arguments":{"secret":"x"},"error":{"message":"boom"},"status":"failed"}}"#);
+    assert!(matches!(
+        &mcp[1].kind,
+        EventKind::ToolResult { ok: false, .. }
+    ));
+    let edit = p.feed(r#"{"type":"item.completed","item":{"id":"i3","type":"file_change","changes":[{"path":"a.rs","kind":"update"},{"path":"b.rs","kind":"add"}],"status":"completed"}}"#);
+    assert!(
+        matches!(&edit[0].kind, EventKind::ToolCall { name, summary, .. } if name == "edit" && summary == "a.rs, b.rs")
+    );
+    assert!(matches!(
+        &edit[1].kind,
+        EventKind::ToolResult { ok: true, .. }
+    ));
+    let turn = p.feed(r#"{"type":"turn.failed","error":{"message":"stream disconnected"}}"#);
+    assert!(
+        matches!(&turn[0].kind, EventKind::Error { message } if message == "stream disconnected")
+    );
+}
+
+// R6: the read-only sandbox refuses the edit; the agent says so and the run still finishes.
+#[test]
+fn a_read_only_edit_attempt_finishes_with_the_agents_explanation() {
+    let out = run("read-only-sandbox-edit");
+    every_event_is_valid(&out);
+    assert!(matches!(
+        kinds(&out).last().unwrap(),
+        EventKind::Finished { summary: Some(s) } if s.contains("read-only")
+    ));
+    assert_eq!(usage(&out)[0].reasoning_tokens, Some(12));
+}
+
+// R7: the log adds the model and the plan windows; the stream's usage stays authoritative.
+#[test]
+fn the_session_log_adds_model_and_plan_windows() {
+    let log = lines("rollout-read-only-sandbox-edit");
+    let out = run_with_log(&lines("read-only-sandbox-edit"), Some(&log));
+    every_event_is_valid(&out);
+    let u = usage(&out);
+    assert_eq!(
+        u.len(),
+        1,
+        "stream and log describe the same tokens: counted once"
+    );
+    assert_eq!(u[0].model.as_deref(), Some("gpt-6.2-astra"));
+    assert_eq!(u[0].input_tokens, 57_434 - 46_336);
+
+    let plans: Vec<_> = out
+        .iter()
+        .filter_map(|o| match &o.kind {
+            EventKind::Plan(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plans.len(), 2, "{plans:?}");
+    let five = plans
+        .iter()
+        .find(|p| p.window == PlanWindow::FiveHour)
+        .unwrap();
+    assert_eq!(
+        five.used_pct,
+        Some(31.0),
+        "the newest non-null reading wins"
+    );
+    assert_eq!(five.resets_at, Some(1_795_896_617_000));
+    assert_eq!(five.provider, Provider::Openai);
+    assert_eq!(five.plan.as_deref(), Some("plus"));
+    assert_eq!(five.source, UsageSource::ParsedLog);
+    let week = plans
+        .iter()
+        .find(|p| p.window == PlanWindow::Weekly)
+        .unwrap();
+    assert_eq!(week.used_pct, Some(5.0));
+    // Plans and usage come before Finished.
+    assert!(matches!(
+        out.last().unwrap().kind,
+        EventKind::Finished { .. }
+    ));
+}
+
+// R7: SIGINT ends the stream without turn.completed; the log still has the tokens.
+#[test]
+fn a_cancelled_turn_takes_its_usage_from_the_log() {
+    let stream = lines("cancel-sigint");
+    let no_log = run_with_log(&stream, None);
+    assert!(
+        usage(&no_log).is_empty(),
+        "nothing to report without the log"
+    );
+    assert!(matches!(
+        no_log.last().unwrap().kind,
+        EventKind::Finished { summary: None }
+    ));
+
+    let out = run_with_log(&stream, Some(&lines("rollout-cancel-sigint")));
+    let u = usage(&out);
+    assert_eq!(u.len(), 1);
+    assert_eq!(u[0].model.as_deref(), Some("gpt-6.2-astra"));
+    assert_eq!(u[0].input_tokens, 19_388 - 18_944);
+    assert_eq!(u[0].output_tokens, 52);
+    let five = out
+        .iter()
+        .find_map(|o| match &o.kind {
+            EventKind::Plan(p) if p.window == PlanWindow::FiveHour => Some(p),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(five.used_pct, Some(32.0));
+}
+
+#[test]
+fn log_reader_tolerates_garbage_and_drops_past_resets() {
+    let mut p = CodexParser::new(ctx());
+    p.feed(r#"{"type":"thread.started","thread_id":"t1"}"#);
+    assert_eq!(p.log_key().as_deref(), Some("t1"));
+    p.feed_log("not json \"token_count\"");
+    p.feed_log(r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":"weird"},"rate_limits":{"primary":{"used_percent":150.0,"window_minutes":300,"resets_at":1}}}}"#);
+    let out = p.finish();
+    let plan = out
+        .iter()
+        .find_map(|o| match &o.kind {
+            EventKind::Plan(p) => Some(p),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(plan.used_pct, Some(100.0), "clamped");
+    assert_eq!(plan.resets_at, None, "a reset in the past is dropped");
+    assert!(usage(&out).is_empty(), "malformed totals are ignored");
+}
+
+#[test]
+fn garbage_lines_report_once_and_threads_start_once() {
+    let mut p = CodexParser::new(ctx());
+    assert!(p.log_key().is_none());
+    assert!(p.feed("").is_empty());
+    assert_eq!(p.feed("not json").len(), 1);
+    assert!(p.feed("still not json").is_empty());
+    assert!(p.feed(r#"{"type":"teleport"}"#).is_empty());
+    assert!(
+        p.feed(r#"{"type":"item.completed","item":{"id":"r","type":"reasoning","text":"hmm"}}"#)
+            .is_empty()
+    );
+    assert_eq!(
+        p.feed(r#"{"type":"thread.started","thread_id":"a"}"#).len(),
+        1
+    );
+    assert!(
+        p.feed(r#"{"type":"thread.started","thread_id":"b"}"#)
+            .is_empty()
+    );
+    assert_eq!(p.thread_id(), Some("a"));
+    let top = p.feed(r#"{"type":"error","message":"Reconnecting... 1/5"}"#);
+    assert!(
+        matches!(&top[0].kind, EventKind::Error { message } if message.starts_with("Reconnecting"))
+    );
+}

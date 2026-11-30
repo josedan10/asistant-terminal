@@ -2,6 +2,8 @@
 //! [`EventKind`]s. They do no I/O; `rookd` owns the processes and feeds them lines.
 
 pub mod claude;
+pub mod codex;
+pub mod codex_log;
 
 pub use rook_protocol::AgentKind;
 use rook_protocol::EventKind;
