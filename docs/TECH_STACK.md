@@ -15,6 +15,7 @@ and every dependency must pass `cargo-deny` / OSV.
 asistant-terminal/
 ├── crates/
 │   ├── rookd/          # background daemon: sessions, PTY, store, runner, policy, sync client, MCP
+│   ├── rook-client/    # small blocking IPC client + Rook home paths (CLI, desktop, bench)
 │   ├── rook-protocol/  # shared types (AgentEvent, Task, Command…) → exported to TS via ts-rs
 │   ├── rook-adapters/  # one module per agent kind + fixture-based tests
 │   ├── rook-context/   # Context Broker: tree-sitter repo map, packs, ignore rules
@@ -32,41 +33,41 @@ asistant-terminal/
 
 ## Toolchain
 
-| Tool               | Choice                                   | Notes                                                   |
-| ------------------ | ---------------------------------------- | ------------------------------------------------------- |
-| Rust               | stable, edition 2024, Cargo workspace    | Installed (1.100)                                       |
-| Node               | **24 LTS** (via nvm, pinned in `.nvmrc`) | Installed (24.22)                                       |
-| JS package manager | **pnpm** workspaces                      | Already installed                                       |
-| Task runner        | **just**                                 | One `just dev`, `just test`, `just bench`, `just audit` |
-| Python             | **uv** (only to run Serena)              | Already installed                                       |
-| Git hooks          | **lefthook**                             | fmt, lint, gitleaks on commit                           |
-| Commits            | Conventional Commits                     | Changelogs later                                        |
+| Tool               | Choice                                        | Notes                                                   |
+| ------------------ | --------------------------------------------- | ------------------------------------------------------- |
+| Rust               | stable, edition 2024, Cargo workspace         | Installed (1.100)                                       |
+| Node               | **24 LTS** (via nvm, pinned in `.nvmrc`)      | Installed (24.22)                                       |
+| JS package manager | **pnpm** workspaces                           | Already installed                                       |
+| Task runner        | **just**                                      | One `just dev`, `just test`, `just bench`, `just audit` |
+| Python             | **uv** (optional: user-installed MCP servers) | Already installed                                       |
+| Git hooks          | **lefthook**                                  | fmt, lint, gitleaks on commit                           |
+| Commits            | Conventional Commits                          | Changelogs later                                        |
 
 ## Daemon & core (Rust): `rookd`
 
-| Concern                 | Crate                                              | Version    | Why                                                                                            |
-| ----------------------- | -------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------- |
-| Async runtime           | `tokio`                                            | 1.54       | Standard                                                                                       |
-| PTY                     | `portable-pty`                                     | 0.9        | From WezTerm, cross-platform. Stable but rarely updated, so it is wrapped behind our own trait |
-| Local IPC               | `interprocess`                                     | 2.4        | Unix sockets and Windows named pipes; JSON-RPC 2.0 framing over it                             |
-| Storage                 | `rusqlite` (bundled, WAL) + `rusqlite_migration`   | 0.43 / 2.9 | Lighter than an async ORM; one writer thread                                                   |
-| Serialization           | `serde`, `serde_json`                              | latest     |                                                                                                |
-| Type export to TS       | `ts-rs`                                            | 12.0       | Rust structs are the single source of truth for the protocol                                   |
-| MCP (server and client) | **`rmcp`** (official Rust MCP SDK)                 | 3.12       | Internal rook MCP + external gateway (stdio, Streamable HTTP)                                  |
-| Process/resource stats  | `sysinfo`                                          | 0.40       | RSS/CPU per process tree                                                                       |
-| Keep awake              | `keepawake`                                        | 0.6        | Cross-platform sleep inhibition while tasks run                                                |
-| Run as a service        | `service-manager`                                  | 0.11       | launchd / systemd / Windows service install                                                    |
-| Secrets                 | `keyring`                                          | 4.2        | OS keychain for device and sync tokens                                                         |
-| WebSocket client        | `tokio-tungstenite` (rustls)                       | 0.30       | Outbound connection to the relay                                                               |
-| HTTP client             | `reqwest` (rustls)                                 | latest     |                                                                                                |
-| Repo map                | `tree-sitter` + grammar crates                     | 0.27       | Context Packs                                                                                  |
-| Git                     | `git` CLI (worktrees, push) + `gix` for fast reads | —          | The CLI is the most reliable for worktrees                                                     |
-| File watching           | `notify`                                           | latest     | Observe-only adapter, config reloads                                                           |
-| Sandbox (Linux)         | `landlock`                                         | 0.4        | Plus `bubblewrap` when present                                                                 |
-| Sandbox (macOS)         | Seatbelt profiles (`sandbox-exec`)                 | —          | 🔬 Same approach Codex and Claude Code use; verify on macOS 26                                 |
-| OTLP receiver           | `opentelemetry-proto` + `axum`                     | —          | Ingest agents' OTel (observe tier)                                                             |
-| Logging                 | `tracing` + `tracing-subscriber`                   | latest     | JSON logs, rotated                                                                             |
-| Errors                  | `thiserror` (libs) / `anyhow` (bins)               | latest     |                                                                                                |
+| Concern                 | Crate                                                    | Version | Why                                                                                                          |
+| ----------------------- | -------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| Async runtime           | `tokio`                                                  | 1.54    | Standard                                                                                                     |
+| PTY                     | `portable-pty`                                           | 0.9     | From WezTerm, cross-platform. Stable but rarely updated, so it is wrapped behind our own trait               |
+| Local IPC               | `tokio` Unix socket (`interprocess` later for Windows)   | 1.54    | JSON-RPC 2.0, one message per line (≤ 1 MiB); socket 0600 in a 0700 dir; same-uid peers only                 |
+| Storage                 | `rusqlite` (bundled, WAL), own `user_version` migrations | 0.43    | One writer thread. `rusqlite_migration` dropped: it pins an older rusqlite, and two SQLite builds can't link |
+| Serialization           | `serde`, `serde_json`                                    | latest  |                                                                                                              |
+| Type export to TS       | `ts-rs`                                                  | 12.0    | Rust structs are the single source of truth for the protocol                                                 |
+| MCP (server and client) | **`rmcp`** (official Rust MCP SDK)                       | 3.12    | Internal rook MCP + external gateway (stdio, Streamable HTTP)                                                |
+| Process/resource stats  | `sysinfo`                                                | 0.40    | RSS/CPU per process tree                                                                                     |
+| Keep awake              | `keepawake`                                              | 0.6     | Cross-platform sleep inhibition while tasks run                                                              |
+| Run as a service        | `service-manager`                                        | 0.11    | launchd / systemd / Windows service install                                                                  |
+| Secrets                 | `keyring`                                                | 4.2     | OS keychain for device and sync tokens                                                                       |
+| WebSocket client        | `tokio-tungstenite` (rustls)                             | 0.30    | Outbound connection to the relay                                                                             |
+| HTTP client             | `reqwest` (rustls)                                       | latest  |                                                                                                              |
+| Repo map                | `tree-sitter` + grammar crates                           | 0.27    | Context Packs                                                                                                |
+| Git                     | `git` CLI (worktrees, push) + `gix` for fast reads       | —       | The CLI is the most reliable for worktrees                                                                   |
+| File watching           | `notify`                                                 | latest  | Observe-only adapter, config reloads                                                                         |
+| Sandbox (Linux)         | `landlock`                                               | 0.4     | Plus `bubblewrap` when present                                                                               |
+| Sandbox (macOS)         | Seatbelt profiles (`sandbox-exec`)                       | —       | 🔬 Same approach Codex and Claude Code use; verify on macOS 26                                               |
+| OTLP receiver           | `opentelemetry-proto` + `axum`                           | —       | Ingest agents' OTel (observe tier)                                                                           |
+| Logging                 | `tracing` + `tracing-subscriber`                         | latest  | JSON logs, rotated                                                                                           |
+| Errors                  | `thiserror` (libs) / `anyhow` (bins)                     | latest  |                                                                                                              |
 
 ## Desktop UI: `apps/desktop`
 
@@ -112,28 +113,33 @@ asistant-terminal/
 
 ## Agent integrations (adapters)
 
-| Agent         | Interface                                                                                             | Tier | Status |
-| ------------- | ----------------------------------------------------------------------------------------------------- | ---- | ------ |
-| Claude Code   | `claude -p --output-format stream-json` + hooks (subagent start/stop) + OTel                          | 1    | 🔬     |
-| Codex         | `codex exec --json` (also app-server / MCP-server modes)                                              | 1    | 🔬     |
-| Cursor        | `cursor-agent -p --output-format stream-json`                                                         | 1    | 🔬     |
-| Gemini CLI    | stream-JSON output or ACP                                                                             | 1    | 🔬     |
-| Junie         | Junie CLI if it has a headless mode, otherwise PTY                                                    | 1–2  | 🔬     |
-| Antigravity   | Logs / OTel / file watching (IDE-bound)                                                               | 3    | 🔬     |
-| Local models  | **Ollama** as the model server. Harness: **Codex `--oss`** (reuses the Codex adapter) or **opencode** | 1    | 🔬     |
-| Any other CLI | Generic PTY adapter                                                                                   | 2    | —      |
+| Agent         | Interface                                                                                                                                  | Tier | Status                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------ |
+| Claude Code   | `claude -p "…" --output-format stream-json --verbose --strict-mcp-config --mcp-config …`; plan windows via `rate_limit_event`              | 1    | ✅ (spike)                     |
+| Codex         | `codex exec --json --sandbox …` + session log (`rate_limits`)                                                                              | 1    | ✅ (spike)                     |
+| Cursor        | `agent -p --output-format stream-json --trust --mode plan` (CLI command `agent`)                                                           | 1    | ✅ (spike)                     |
+| Gemini CLI    | `--acp` / `-o stream-json`; **personal accounts no longer supported → use Antigravity**                                                    | 1    | ⚠️ API-key/Vertex only         |
+| Junie         | `--output-format=json-stream` / `--acp`, isolated locations                                                                                | —    | ⏸️ omitted for now             |
+| Grok Build    | `grok agent stdio` (ACP: permission requests + `_x.ai` subagent/usage events) or `grok -p --output-format streaming-json --no-auto-update` | 1    | ✅ (spike)                     |
+| Antigravity   | **`agy -p --output-format stream-json --mode plan`** / `agy acp` (real CLI)                                                                | 1    | ✅ (spike)                     |
+| Local models  | **Ollama** + Codex `--oss` (isolated `CODEX_HOME`) or opencode `run --format json`; coder model, `num_ctx` ≥ 16k                           | 1    | ✅ plumbing / ⚠️ model quality |
+| Any other CLI | Generic PTY adapter                                                                                                                        | 2    | —                              |
 
-**ACP (Agent Client Protocol)** is evaluated in the spikes as a possible single tier-1 interface
-for several agents.
+**ACP verdict (spikes):** native stream adapters for Claude Code and Codex, plus one generic ACP client
+adapter for Grok Build, Antigravity, Gemini and future agents (Junie omitted for now). See `docs/spikes/ADAPTER_MATRIX.md`.
+
+**Every agent runs with an isolated Rook profile** (MCP servers, hooks, skills, settings). The spikes showed
+agents using the user's global MCP servers (writes into the user's memory store), hooks and skills
+(57k–79k tokens for a one-line read).
 
 ## Context layer
 
-| Piece                  | Choice                                                    | Notes                                                                                                                                                               |
-| ---------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Code navigation MCP    | **Serena** (run with `uvx`)                               | 🔬 Uses language servers, which can be **memory-heavy** (rust-analyzer). Start them lazily per project, shut them down when idle, and count them in the RSS monitor |
-| Library docs MCP       | **Context7**                                              | 🔬 Remote or `npx`; pin the version                                                                                                                                 |
-| Repo map               | Our own (`rook-context`, tree-sitter)                     |                                                                                                                                                                     |
-| Semantic index (later) | `sqlite-vec` + small local embedding model through Ollama | Only if needed                                                                                                                                                      |
+| Piece                  | Choice                                                                                                   | Notes                                                                                                 |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Code navigation        | **Own** tree-sitter repo map + ripgrep in `rook-context`; language servers on demand, stopped when idle  | Serena **rejected**: GPL-3.0, host Python REPL tool, 445 MB idle (see `docs/spikes/context-tools.md`) |
+| Library docs MCP       | **Context7** via its remote HTTP endpoint (0 MB local); pin `@upstash/context7-mcp@4.7.3` if run locally | ✅ MIT; opt-in per project; never send code in queries                                                |
+| Repo map               | Our own (`rook-context`, tree-sitter)                                                                    |                                                                                                       |
+| Semantic index (later) | `sqlite-vec` + small local embedding model through Ollama                                                | Only if needed                                                                                        |
 
 ## Testing & quality
 

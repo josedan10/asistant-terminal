@@ -3,12 +3,13 @@
 pub use rook_protocol::AgentKind;
 
 /// Agents Rook plans to support, in adapter-matrix order.
-pub const SUPPORTED_AGENTS: [AgentKind; 7] = [
+pub const SUPPORTED_AGENTS: [AgentKind; 8] = [
     AgentKind::Claude,
     AgentKind::Codex,
     AgentKind::Cursor,
     AgentKind::Gemini,
     AgentKind::Junie,
+    AgentKind::Grok,
     AgentKind::Local,
     AgentKind::Antigravity,
 ];

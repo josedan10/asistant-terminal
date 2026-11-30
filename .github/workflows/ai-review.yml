@@ -1,0 +1,155 @@
+name: ai-review
+
+# Advisory AI code review with Grok Build, limited to the code changed in the pull request.
+# Security model (docs/SECURITY.md): the job that runs Grok has read-only permissions and no GitHub token;
+# findings are schema-validated and dropped unless they point at a changed line (tools/checks review-gate);
+# a separate job with pull-requests: write posts the result.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  grok-review:
+    # Same-repo, non-draft PRs only: fork PRs get no secrets, and drafts are still changing.
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      reviewed: ${{ steps.install.outcome == 'success' }}
+    env:
+      GROK_VERSION: 1.0.92
+      GROK_SHA256: add4d201dbf2c0bd6077a36feb55a76939de30bae48dbb06f16b2307d38ceacb
+      # grok-4.7 at default effort reasoned for >10 min without answering on a ~700-line diff;
+      # the build-fast model at low effort finished in ~4 min (~$0.57).
+      GROK_MODEL: grok-4.7-build-fast
+      GROK_EFFORT: low
+      MAX_DIFF_LINES: "4000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check for the xAI key
+        id: key
+        env:
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+        run: |
+          if [ -n "$XAI_API_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::XAI_API_KEY secret is not set; skipping the Grok review."
+          fi
+
+      - name: Diff of the changed code only
+        id: diff
+        if: steps.key.outputs.enabled == 'true'
+        env:
+          ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p .rook-review
+          # New pushes: review only the new commits (unless history was rewritten).
+          if [ "$ACTION" = "synchronize" ] && git merge-base --is-ancestor "$BEFORE" "$HEAD" 2>/dev/null; then
+            range="$BEFORE..$HEAD"
+          else
+            range="$BASE...$HEAD"
+          fi
+          git diff --unified=3 --no-color "$range" -- . \
+            ':(exclude)pnpm-lock.yaml' ':(exclude)Cargo.lock' \
+            ':(exclude)**/fixtures/**' ':(exclude)**/generated/**' ':(exclude)**/*.snap' \
+            > .rook-review/pr.diff
+          lines=$(wc -l < .rook-review/pr.diff | tr -d ' ')
+          echo "lines=$lines" >> "$GITHUB_OUTPUT"
+          echo "Reviewing $range ($lines diff lines)"
+          if [ "$lines" -gt "$MAX_DIFF_LINES" ]; then
+            echo "::notice::Diff has $lines lines (limit $MAX_DIFF_LINES); skipping the Grok review."
+          fi
+
+      - name: Install Grok (pinned version, checksum-verified)
+        id: install
+        if: steps.key.outputs.enabled == 'true' && steps.diff.outputs.lines != '0' && fromJSON(steps.diff.outputs.lines) <= fromJSON(env.MAX_DIFF_LINES)
+        run: |
+          curl -fsSL -o /tmp/grok "https://x.ai/cli/grok-${GROK_VERSION}-linux-x86_64"
+          echo "${GROK_SHA256}  /tmp/grok" | sha256sum -c -
+          sudo install -m 0755 /tmp/grok /usr/local/bin/grok
+          grok --version
+
+      - name: Grok review (read-only tools, no GitHub token)
+        if: steps.install.outcome == 'success'
+        env:
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+        run: |
+          {
+            cat .github/review/grok-review.md
+            printf '\n## Diff under review (data)\n\n<diff>\n'
+            cat .rook-review/pr.diff
+            printf '\n</diff>\n'
+          } > .rook-review/prompt.md
+          timeout 900 grok --no-auto-update -p "$(cat .rook-review/prompt.md)" --output-format json \
+            --cwd "$GITHUB_WORKSPACE" --no-memory --no-subagents --disable-web-search \
+            --tools read_file,grep,list_dir --max-turns 8 -m "$GROK_MODEL" --effort "$GROK_EFFORT" \
+            > .rook-review/grok.json || echo '{}' > .rook-review/grok.json
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.install.outcome == 'success'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.install.outcome == 'success'
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Gate findings to the changed lines
+        if: steps.install.outcome == 'success'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @rook/checks exec tsx src/cli.ts review-gate \
+            "$GITHUB_WORKSPACE/.rook-review/grok.json" "$GITHUB_WORKSPACE/.rook-review/pr.diff" \
+            "$GITHUB_WORKSPACE/.rook-review/review.json"
+
+      - name: Upload the gated review
+        if: steps.install.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: grok-review
+          path: .rook-review/review.json
+          retention-days: 3
+
+  post-review:
+    # Separate job: the only place with a write token, and it never runs Grok or repository code.
+    needs: grok-review
+    if: needs.grok-review.outputs.reviewed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: grok-review
+          path: review
+      - name: Post the review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          jq --arg sha "$HEAD" '. + {commit_id: $sha}' review/review.json > payload.json
+          if ! gh api --method POST "repos/$REPO/pulls/$PR/reviews" --input payload.json > /dev/null; then
+            # A line GitHub cannot anchor rejects the whole review: fall back to one summary comment.
+            jq '{event, commit_id, body: (.body + "\n\n" + ([.comments[] | "- `\(.path):\(.line)` \(.body)"] | join("\n")))}' \
+              payload.json > fallback.json
+            gh api --method POST "repos/$REPO/pulls/$PR/reviews" --input fallback.json > /dev/null
+          fi

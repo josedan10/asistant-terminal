@@ -57,6 +57,8 @@ audit:
     {{checks}} workflow-lint
     {{checks}} ignore-policy
     {{checks}} exact-versions
+    {{checks}} spike-lint
+    {{checks}} agent-roles
     cargo deny check
     osv-scanner scan source -r . --config osv-scanner.toml
     gitleaks git --no-banner --redact

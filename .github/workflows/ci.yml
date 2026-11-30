@@ -104,6 +104,8 @@ jobs:
       - run: pnpm --filter @rook/checks check workflow-lint
       - run: pnpm --filter @rook/checks check ignore-policy
       - run: pnpm --filter @rook/checks check exact-versions
+      - run: pnpm --filter @rook/checks check spike-lint
+      - run: pnpm --filter @rook/checks check agent-roles
 
   desktop:
     name: desktop (${{ matrix.os }})
@@ -128,3 +130,45 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter desktop tauri build --debug --no-bundle
+
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux system deps
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev patchelf xvfb dbus dbus-x11
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build release desktop app
+        run: pnpm --filter desktop tauri build --no-bundle
+      - name: Allow unprivileged user namespaces (WebKitGTK's bubblewrap sandbox needs them)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Idle memory benchmark (gated by bench/budgets.toml)
+        env:
+          # Headless WebKitGTK: the DMA-BUF renderer can stall without a GPU (known Tauri issue).
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          # No accessibility bus on CI: skip AT-SPI D-Bus calls that can block on timeouts.
+          NO_AT_BRIDGE: "1"
+          GTK_A11Y: none
+        run: |
+          cargo build -p rook-bench --release
+          dbus-run-session -- xvfb-run -a target/release/rook-bench --app target/release/desktop --ready-timeout-secs 90
+      - name: rookd memory benchmark (gated by bench/rookd.toml)
+        run: |
+          cargo build -p rookd -p rook-bench --release
+          target/release/rookd-bench --rookd target/release/rookd
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-report-linux
+          path: bench/out/
+          if-no-files-found: ignore

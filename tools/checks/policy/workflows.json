@@ -4,11 +4,16 @@
     "ci.yml": {
       "triggers": ["pull_request", "push"],
       "jobs": {
-        "rust": { "os": ["ubuntu-latest", "macos-latest"] },
+        "rust": {
+          "os": ["ubuntu-latest", "macos-latest"]
+        },
         "ts": {},
         "protocol-drift": {},
         "checks": {},
-        "desktop": { "os": ["ubuntu-latest", "macos-latest"] }
+        "desktop": {
+          "os": ["ubuntu-latest", "macos-latest"]
+        },
+        "bench": {}
       }
     },
     "security.yml": {
@@ -20,6 +25,13 @@
         "semgrep": {},
         "codeql": {},
         "zizmor": {}
+      }
+    },
+    "ai-review.yml": {
+      "triggers": ["pull_request"],
+      "jobs": {
+        "grok-review": {},
+        "post-review": {}
       }
     }
   },

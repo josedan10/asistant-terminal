@@ -10,6 +10,8 @@ const policy: Policy = JSON.parse(
 );
 const load = (f: string) => parse(readFileSync(resolve(root, ".github/workflows", f), "utf8"));
 const SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+/** Builds a GitHub Actions expression like `${{ x }}` without a template-like string literal. */
+const ghExpr = (x: string) => ["$", "{{ ", x, " }}"].join("");
 
 describe("workflow-lint", () => {
   it("passes on the real workflows and dependabot config", () => {
@@ -74,5 +76,68 @@ describe("workflow-lint", () => {
     expect(
       lintDependabot({ updates: [{ "package-ecosystem": "npm" }] }, policy.dependabotEcosystems),
     ).toHaveLength(2);
+  });
+});
+
+describe("workflow-lint: bench job", () => {
+  it("requires the memory benchmark job in ci.yml", () => {
+    const wf = load("ci.yml");
+    delete wf.jobs.bench;
+    expect(lintWorkflow("ci.yml", wf, policy.workflows["ci.yml"]).join()).toMatch(
+      /missing required job "bench"/,
+    );
+  });
+});
+
+describe("workflow-lint: AI steps never see GitHub tokens", () => {
+  const SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+  const wf = (env: Record<string, string>, persist = false) => ({
+    permissions: {},
+    on: { pull_request: {} },
+    jobs: {
+      review: {
+        steps: [
+          {
+            uses: `actions/checkout@${SHA}`,
+            with: persist ? {} : { "persist-credentials": false },
+          },
+          { name: "Run Grok", env, run: "grok --no-auto-update -p x" },
+        ],
+      },
+    },
+  });
+
+  it("passes when the AI step only gets its own key", () => {
+    expect(lintWorkflow("ai.yml", wf({ XAI_API_KEY: ghExpr("secrets.XAI_API_KEY") }))).toEqual([]);
+  });
+
+  it.each([
+    ["github.token", ghExpr("github.token")],
+    ["secrets.GITHUB_TOKEN", ghExpr("secrets.GITHUB_TOKEN")],
+  ])("fails when the AI step can read %s", (_n, value) => {
+    expect(lintWorkflow("ai.yml", wf({ GH_TOKEN: value })).join()).toMatch(/AI step.*GitHub token/);
+  });
+
+  it("fails when checkout persists credentials in a job that runs an AI agent", () => {
+    expect(lintWorkflow("ai.yml", wf({}, true)).join()).toMatch(/persist-credentials/);
+  });
+});
+
+describe("workflow-lint: workflow-level env", () => {
+  it("also catches a GitHub token exposed in the workflow-level env", () => {
+    const SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+    const w = {
+      permissions: {},
+      env: { GH_TOKEN: ghExpr("github.token") },
+      jobs: {
+        r: {
+          steps: [
+            { uses: `actions/checkout@${SHA}`, with: { "persist-credentials": false } },
+            { run: "grok -p x" },
+          ],
+        },
+      },
+    };
+    expect(lintWorkflow("ai.yml", w).join()).toMatch(/AI step.*GitHub token/);
   });
 });

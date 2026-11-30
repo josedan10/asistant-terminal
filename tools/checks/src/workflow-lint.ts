@@ -16,6 +16,9 @@ export interface Policy {
 }
 
 const PINNED = /^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/;
+/** Steps that run an AI agent on repository content (prompt-injection exposure). */
+const AI_STEP = /(^|[\s;&|(])(grok|claude|codex|agent|gemini|junie|agy)\s/;
+const GITHUB_TOKEN = /github\.token|secrets\.GITHUB_TOKEN/;
 
 function jobOses(job: any): string[] {
   const runsOn = job?.["runs-on"];
@@ -50,7 +53,30 @@ export function lintWorkflow(name: string, wf: any, policy?: WorkflowPolicy): st
   }
 
   for (const [jobName, job] of Object.entries<any>(jobs)) {
-    for (const step of job?.steps ?? []) {
+    const steps: any[] = job?.steps ?? [];
+    const runsAi = steps.some((st) => typeof st?.run === "string" && AI_STEP.test(st.run));
+    for (const step of steps) {
+      if (typeof step?.run === "string" && AI_STEP.test(step.run)) {
+        const env = JSON.stringify({
+          ...(wf.env ?? {}),
+          ...(job?.env ?? {}),
+          ...(step?.env ?? {}),
+        });
+        if (GITHUB_TOKEN.test(env)) {
+          v.push(
+            `${name}: job "${jobName}" AI step "${step.name ?? step.run}" must not receive a GitHub token`,
+          );
+        }
+      }
+      if (runsAi && typeof step?.uses === "string" && step.uses.startsWith("actions/checkout@")) {
+        if (step?.with?.["persist-credentials"] !== false) {
+          v.push(
+            `${name}: job "${jobName}" runs an AI agent, so checkout must set persist-credentials: false`,
+          );
+        }
+      }
+    }
+    for (const step of steps) {
       const uses: unknown = step?.uses;
       if (typeof uses !== "string" || uses.startsWith("./") || uses.startsWith("docker://"))
         continue;

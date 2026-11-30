@@ -17,6 +17,8 @@ Each phase ends with something usable and the memory benchmark passing.
 - Spikes also cover the context tools (Serena, Context7): maintenance, license, memory use, per-session MCP config
 - Exit: empty app under the idle memory budget; adapter matrix filled in; security CI green
 
+- Measured idle memory (2026-11-28): macOS ~71 MB; Linux ~200 MB on CI (WebKitGTK). Linux CI gate set to a 220 MB baseline; target stays 120 MB.
+
 ## Phase 1 – Core daemon (`rookd`, Rust)
 
 - Runs as a background service (launchd/systemd); the desktop UI connects over local IPC
@@ -26,14 +28,28 @@ Each phase ends with something usable and the memory benchmark passing.
 - Keeps the computer awake while agents run
 - Generic PTY adapter (tier 2), so any CLI can run supervised
 - Clean agent environment (allowlisted env vars) + policy engine skeleton
+- **Isolated agent profiles** (MCP, hooks, skills, settings per agent), with a test that no user-global server is reachable (spike finding)
 - Exit: sessions survive closing the UI; events persist; budget holds
+- Progress: **1A done**: `rookd run|status|stop`, single-instance lock, Unix-socket JSON-RPC (hello handshake,
+  same-uid peers, 1 MiB frames), SQLite store (WAL, migrations, writer thread), event bus. Idle RSS **3.0 MB** (macOS).
+  **1B done**: sessions in a PTY (ring-buffered scrollback, attach/detach, input), state machine, stop escalation
+  SIGINT → SIGTERM → SIGKILL over the whole process tree (no orphans), clean env, policy skeleton (`policy.json`),
+  per-tree RSS/CPU sampling, keep-awake. Idle RSS 8.9 MB / 2.4 MB footprint; +~0.3 MB per idle session (macOS).
+  IPC reference: [RPC.md](RPC.md).
+  **1C-a done**: usage rows with incremental rollups per session/task/UTC day and a versioned price table
+  (reported vs estimated cost kept apart), isolated agent profiles for Claude Code and `codex exec` (tested with
+  a negative control), and `rookd service install|uninstall [--dry-run]` (launchd / systemd user unit).
+  **1C-b done**: the desktop app is a read-only IPC client (daemon online/offline, sessions with live memory and
+  isolation) through the new `rook-client` crate, and `rookd-bench` gates rookd memory in CI (`bench/rookd.toml`:
+  15 MB idle, 2 MB per idle session; measured 7.6 MB and +0.31 MB on macOS).
 
 ## Phase 2 – First structured adapters
 
 - Claude Code adapter (structured output + hooks for subagents)
 - Codex adapter
 - Usage events (tokens, cache, cost, plan info where exposed) + log-parser fallback
-- Context Broker v1: shared ignore lists + MCP config injection (Serena, Context7) per adapter
+- Generic ACP client adapter (Grok Build as reference; Antigravity, Gemini API-key accounts; Junie omitted for now)
+- Context Broker v1: shared ignore lists, rook code-nav MCP (tree-sitter + ripgrep), Context7 per adapter
 - Exit: both report tool calls, subagents and usage in the normalized model
 
 ## Phase 3 – Mission Control UI (desktop MVP: use it daily from here)
@@ -62,7 +78,7 @@ Each phase ends with something usable and the memory benchmark passing.
 ## Phase 6 – Task backlog & autonomous runner
 
 - Task model + backlog in the cloud; leases with heartbeat
-- Task Runner in `rookd`: claim → worktree/branch → dispatch (rule-based) → monitor → push branch / open PR → `review`
+- Task Runner in `rookd`: claim → worktree/branch → dispatch by role profile (`AGENT_ROLES.md`) → monitor → push branch / open PR → `review`
 - Autonomy levels (`supervised` / `auto_safe` / `full`), budgets (USD, tokens, time), timeouts, global kill switch
 - Token usage rolled up per task (all sessions + subagents); usage alerts; defer tasks when an agent's plan window is ≥ 90%
 - Context Packs per task (repo map + candidate files + decisions) and the rook MCP
@@ -111,6 +127,8 @@ Each phase ends with something usable and the memory benchmark passing.
 - Editor pane (CodeMirror 6), git UI (diffs, PRs), drag & drop, highlight-to-context, theming
 
 ## Later
+
+- **Linux memory work (120 MB target):** have the app itself disable the DMA-BUF renderer when appropriate, tune the WebKitGTK cache model and hardware-acceleration policy, then lower the `bench/budgets.toml` Linux baseline step by step
 
 - End-to-end encryption of synced content
 - Multiple worker computers with capability-based task routing

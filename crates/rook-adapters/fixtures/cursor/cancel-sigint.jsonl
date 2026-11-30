@@ -1,0 +1,22 @@
+{"_fixture":{"agent":"cursor","version":"2026.11.22","capturedAt":"2026-11-28","command":"agent -p <long prompt> --output-format stream-json --mode plan, then SIGINT"}}
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"<WORKSPACE>/sample-repo","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","model":"Auto","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Write a detailed 2000-word essay about the history of terminals."}]},"session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3"}
+{"type":"thinking","subtype":"delta","text":"The","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893012484}
+{"type":"thinking","subtype":"delta","text":" user","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893012529}
+{"type":"thinking","subtype":"delta","text":" wants","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893012659}
+{"type":"thinking","subtype":"delta","text":" me","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893012720}
+{"type":"thinking","subtype":"delta","text":" to","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893012787}
+{"type":"thinking","subtype":"delta","text":" write","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893012851}
+{"type":"thinking","subtype":"delta","text":" a","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893012914}
+{"type":"thinking","subtype":"delta","text":" detailed","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893012978}
+{"type":"thinking","subtype":"delta","text":" 2000-wor","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893013109}
+{"type":"thinking","subtype":"delta","text":"d","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893013238}
+{"type":"thinking","subtype":"delta","text":" essay about","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893013306}
+{"type":"thinking","subtype":"delta","text":" the","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893013368}
+{"type":"thinking","subtype":"delta","text":" history","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893013433}
+{"type":"thinking","subtype":"delta","text":" of terminal","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893013499}
+{"type":"thinking","subtype":"delta","text":"s.\n\nI'm in plan mode. ","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893013565}
+{"type":"thinking","subtype":"delta","text":"I'll outline the essay","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893013697}
+{"type":"thinking","subtype":"delta","text":" structure before writing.","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893013831}
+{"type":"thinking","subtype":"delta","text":"\n\nI'm checking repository","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893016333}
+{"type":"thinking","subtype":"delta","text":" context and active ","session_id":"0845ef7e-e398-4125-81d1-55b4a93177d3","timestamp_ms":1795893016398}

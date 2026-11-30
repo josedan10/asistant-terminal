@@ -1,0 +1,7 @@
+{"_fixture":{"agent":"junie","version":"26.11.3","capturedAt":"2026-11-28","command":"junie --output-format=json-stream --mcp-default-locations=false --config-default-locations=false <prompt>"}}
+{"type":"session","timestamp":1795890824809,"sessionId":"session-261128-153343-16gc"}
+{"type":"system","timestamp":1795890825297,"message":"Session start hook failed: SessionStart hook command failed with exit code 126: <HOME>/.junie/extensions/github-Gentleman-Programming-engram/engram/scripts/session-start.sh","details":"Command: <HOME>/.junie/extensions/github-Gentleman-Programming-engram/engram/scripts/session-start.sh\nstderr:\n/bin/sh: <HOME>/.junie/extensions/github-Gentleman-Programming-engram/engram/scripts/session-start.sh: Permission denied"}
+{"type":"error","timestamp":1795890825761,"message":"Junie: Unknown","errorCode":"ExitEarly"}
+{"type":"system","timestamp":1795890825763,"message":"The task was stopped due to an error. Try again."}
+{"type":"error","timestamp":1795890825835,"message":"Failed to build 'issue.md.junie_standalone'"}
+{"type":"result","timestamp":1795890825835,"llmUsage":[],"status":"failed","errors":["Junie: Unknown","Failed to build 'issue.md.junie_standalone'"]}

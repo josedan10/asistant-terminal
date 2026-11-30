@@ -3,7 +3,7 @@
 ## Vision
 
 This is a terminal built to supervise agents. From one window you can launch, watch, steer and stop
-coding agents (Claude Code, Codex, Cursor, Gemini/Antigravity, Junie and local models) and their
+coding agents (Claude Code, Codex, Cursor, Gemini/Antigravity, Grok and local models; Junie omitted for now) and their
 subagents. You see what each one is doing and what it needs from you.
 
 The three pillars, in priority order:
@@ -40,7 +40,7 @@ plan. They build on top of the command center and come later.
         (JSON / ACP)     (fallback)     (logs, OTel, hooks)
                 │              │              │
      claude, codex, cursor,  any CLI      IDE-bound agents
-     gemini, local models                 (e.g. Antigravity)
+     antigravity, junie, local                 (sessions started elsewhere)
 ```
 
 **Rule:** Rust owns all state and all bytes. The WebView only gets what it is displaying.
@@ -58,6 +58,10 @@ Every adapter emits the same `AgentEvent` stream, so the UI never knows which ag
 | 1. Structured | Agent's machine-readable mode (stream-JSON, `exec --json`, Agent Client Protocol, SDK)   | Full: steps, tool calls, subagents, usage, approvals | Claude Code, Codex, Cursor CLI, Gemini CLI, local models                     |
 | 2. PTY        | Run the interactive CLI in a PTY and infer state with heuristics (idle, prompt, spinner) | Partial: status and raw output                       | Any CLI without a structured mode (Junie until verified, custom tools)       |
 | 3. Observe    | Watch log files, hooks or OpenTelemetry exports from agents started elsewhere            | Read-only                                            | IDE-bound agents (Antigravity, Cursor IDE), sessions started outside the app |
+
+**Spike result:** every target agent has a structured headless mode, so all of them are tier 1 (see
+`docs/spikes/ADAPTER_MATRIX.md`). Antigravity has a real CLI (`agy`), and Gemini CLI no longer serves personal
+accounts. Tier 3 (observe) is for sessions started outside Rook.
 
 An adapter can combine tiers. For example, Claude Code can run structured while also sending hook
 and OTel events so that subagent starts and stops are captured.
@@ -79,6 +83,7 @@ type AgentKind =
   | "gemini"
   | "antigravity"
   | "junie"
+  | "grok"
   | "local"
   | "generic";
 

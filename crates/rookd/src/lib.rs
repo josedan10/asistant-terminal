@@ -1,0 +1,24 @@
+//! `rookd`: the Rook background daemon.
+//!
+//! The daemon owns all state (sessions, events, usage) and serves it to local clients (the desktop
+//! app, the CLI) over a Unix socket speaking JSON-RPC 2.0, one message per line.
+
+pub mod awake;
+pub mod b64;
+pub mod bus;
+pub mod daemon;
+pub mod env;
+pub mod policy;
+pub mod prices;
+pub mod proctree;
+pub mod profiles;
+pub mod pty;
+pub mod ring;
+pub mod rpc;
+pub mod server;
+pub mod service;
+pub mod sessions;
+pub mod state;
+pub mod store;
+
+pub use rook_client::{PROTOCOL_VERSION, client, paths};
