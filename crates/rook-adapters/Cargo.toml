@@ -9,8 +9,8 @@ rust-version.workspace = true
 
 [dependencies]
 rook-protocol = { path = "../rook-protocol" }
-[dev-dependencies]
 serde_json.workspace = true
+[dev-dependencies]
 regex = "=1.13.2"
 
 [lints]
