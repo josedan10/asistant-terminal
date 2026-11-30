@@ -3,6 +3,7 @@
 //! The daemon owns all state (sessions, events, usage) and serves it to local clients (the desktop
 //! app, the CLI) over a Unix socket speaking JSON-RPC 2.0, one message per line.
 
+pub mod agent_logs;
 pub mod awake;
 pub mod b64;
 pub mod bus;
