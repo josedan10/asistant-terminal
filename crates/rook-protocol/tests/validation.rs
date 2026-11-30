@@ -79,3 +79,22 @@ fn nan_cost_fails() {
     u.cost_usd = Some(f64::NAN);
     assert!(u.validate().is_err());
 }
+
+#[test]
+fn permission_denied_needs_an_id_and_plan_events_are_validated() {
+    let denied = event(EventKind::PermissionDenied {
+        id: String::new(),
+        tool: "Bash".into(),
+        message: "no".into(),
+    });
+    assert_eq!(denied.validate(), Err(ValidationError::Empty("id")));
+    let mut plan = plan_snapshot();
+    plan.used_pct = Some(120.0);
+    assert!(matches!(
+        event(EventKind::Plan(plan)).validate(),
+        Err(ValidationError::OutOfRange {
+            field: "usedPct",
+            ..
+        })
+    ));
+}
