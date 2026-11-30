@@ -44,6 +44,16 @@ pub trait StreamParser: Send {
     fn feed(&mut self, line: &str) -> Vec<Out>;
     /// The stream ended (process exited): flush totals.
     fn finish(&mut self) -> Vec<Out>;
+
+    /// Some agents keep facts the stream lacks (plan windows, a cancelled turn's usage) in a
+    /// session log. After EOF and before [`finish`](Self::finish), `rookd` asks for the log's
+    /// key (Codex: the thread id), locates the file and feeds it here line by line.
+    fn log_key(&self) -> Option<String> {
+        None
+    }
+
+    /// One line of the session log named by [`log_key`](Self::log_key).
+    fn feed_log(&mut self, _line: &str) {}
 }
 
 /// Longest tool summary kept (paths, commands, patterns; never file contents).
