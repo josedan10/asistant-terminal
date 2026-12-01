@@ -1,6 +1,7 @@
 mod board;
-mod plans;
+mod oneshot;
 mod ready;
+mod terminal;
 
 fn bench_mode() -> bool {
     ready::bench_enabled(std::env::var("ROOK_BENCH").ok().as_deref())
@@ -13,15 +14,41 @@ fn app_ready(ms: u64) {
     }
 }
 
-/// The latest plan-window readings (`usage.plans`). Runs the blocking IPC off the async runtime.
-#[tauri::command]
-async fn usage_plans() -> Result<serde_json::Value, String> {
-    let socket = rook_client::paths::Paths::resolve()
+fn socket() -> Result<std::path::PathBuf, String> {
+    Ok(rook_client::paths::Paths::resolve()
         .map_err(|e| e.to_string())?
-        .socket();
-    tauri::async_runtime::spawn_blocking(move || plans::fetch(&socket))
+        .socket())
+}
+
+/// One daemon call off the async runtime (the client is blocking).
+async fn oneshot(
+    method: &'static str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let socket = socket()?;
+    tauri::async_runtime::spawn_blocking(move || oneshot::call(&socket, method, params))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The latest plan-window readings (`usage.plans`).
+#[tauri::command]
+async fn usage_plans() -> Result<serde_json::Value, String> {
+    oneshot("usage.plans", serde_json::Value::Null).await
+}
+
+/// One page of a session's timeline (`events.page`), older than `before_seq` when given.
+#[tauri::command]
+async fn events_page(
+    session_id: String,
+    before_seq: Option<i64>,
+    limit: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    oneshot(
+        "events.page",
+        oneshot::page_params(&session_id, before_seq, limit),
+    )
+    .await
 }
 
 /// The running board watcher's stop flag; a new watch replaces the old one.
@@ -51,11 +78,69 @@ fn board_watch(watcher: tauri::State<'_, Watcher>, on_event: tauri::ipc::Channel
     });
 }
 
+/// Open terminals: session id → the control line to its attachment thread.
+#[derive(Default)]
+struct Terminals(
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<terminal::Control>>>,
+);
+
+impl Terminals {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<
+        '_,
+        std::collections::HashMap<String, std::sync::mpsc::Sender<terminal::Control>>,
+    > {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Attach a terminal view to a session; output arrives on `on_event`. Re-attaching the same
+/// session replaces the previous view.
+#[tauri::command]
+fn terminal_attach(
+    terminals: tauri::State<'_, Terminals>,
+    session_id: String,
+    on_event: tauri::ipc::Channel<terminal::TermMsg>,
+) -> Result<(), String> {
+    let socket = socket()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(old) = terminals.lock().insert(session_id.clone(), tx) {
+        let _ = old.send(terminal::Control::Detach);
+    }
+    std::thread::spawn(move || {
+        terminal::run(&socket, &session_id, rx, |m| on_event.send(m).is_ok());
+    });
+    Ok(())
+}
+
+/// Keystrokes for an attached terminal (PTY sessions only).
+#[tauri::command]
+fn terminal_input(
+    terminals: tauri::State<'_, Terminals>,
+    session_id: String,
+    data: String,
+) -> Result<(), String> {
+    let terminals = terminals.lock();
+    let tx = terminals.get(&session_id).ok_or("terminal not attached")?;
+    tx.send(terminal::Control::Input(data))
+        .map_err(|_| "terminal closed".to_string())
+}
+
+/// Close a terminal view; the session keeps running.
+#[tauri::command]
+fn terminal_detach(terminals: tauri::State<'_, Terminals>, session_id: String) {
+    if let Some(tx) = terminals.lock().remove(&session_id) {
+        let _ = tx.send(terminal::Control::Detach);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let started = std::time::Instant::now();
     tauri::Builder::default()
         .manage(Watcher::default())
+        .manage(Terminals::default())
         .setup(move |_app| {
             if bench_mode() {
                 eprintln!("{}", ready::setup_line(started.elapsed().as_millis()));
@@ -74,7 +159,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_ready,
             board_watch,
-            usage_plans
+            usage_plans,
+            events_page,
+            terminal_attach,
+            terminal_input,
+            terminal_detach
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rook");

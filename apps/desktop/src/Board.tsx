@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMemo, useRef } from "react";
-import { AgentCard } from "./AgentCard.tsx";
+import { AgentCard, type Select } from "./AgentCard.tsx";
 import { type BoardStore, rootsByCwd, useBoard } from "./board.ts";
 
 type Row = { kind: "group"; cwd: string; count: number } | { kind: "card"; id: string };
@@ -24,7 +24,7 @@ function Empty({ store }: { store: BoardStore }) {
  * Mission Control: root sessions grouped by project, newest first. Only the rows in view are
  * mounted (virtualized), and each card re-renders only when its own card changes.
  */
-export function Board({ store }: { store: BoardStore }) {
+export function Board({ store, onSelect }: { store: BoardStore; onSelect?: Select }) {
   const cards = useBoard(store, (s) => s.cards);
   const rows = useMemo<Row[]>(
     () =>
@@ -65,7 +65,7 @@ export function Board({ store }: { store: BoardStore }) {
                   {row.cwd || "(no directory)"} · {row.count}
                 </h2>
               ) : (
-                <AgentCard store={store} id={row.id} />
+                <AgentCard store={store} id={row.id} onSelect={onSelect} />
               )}
             </div>
           );

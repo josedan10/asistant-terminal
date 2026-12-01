@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { BoardStore } from "./board.ts";
@@ -16,7 +16,13 @@ describe("App", () => {
     const start = vi.fn(async (s: BoardStore) => {
       store = s;
     });
-    render(<App start={start} plansFetcher={noPlans} />);
+    render(
+      <App
+        start={start}
+        plansFetcher={noPlans}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
     expect(screen.getByRole("heading", { name: "Rook Mission Control" })).toBeTruthy();
     expect(screen.getByRole("status").textContent).toBe("Connecting to rookd…");
     expect(start).toHaveBeenCalledOnce();
@@ -46,5 +52,42 @@ describe("App", () => {
     expect(screen.getByRole("alert").textContent).toContain("-32003");
     await act(async () => {});
     expect(screen.getByRole("region", { name: "plans" })).toBeTruthy();
+
+    // Opening a session swaps the plans for its detail; closing brings them back.
+    fireEvent.click(screen.getByRole("button", { name: "open session s1" }));
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: "session s1" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "plans" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "close session" }));
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: "plans" })).toBeTruthy();
+  });
+
+  it("opens a subagent from the tree", async () => {
+    let store: BoardStore | undefined;
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
+    act(() => {
+      store?.push({
+        type: "snapshot",
+        cards: [
+          card("s1", { children: ["s1:a"] }),
+          card("s1:a", { parentId: "s1", rootId: "s1", task: "explore" }),
+        ],
+        seq: 1,
+        version: null,
+      });
+      store?.flush();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "explore" }));
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: "session s1:a" })).toBeTruthy();
   });
 });

@@ -4,6 +4,8 @@ import { type BoardStore, BoardStore as Store, useBoard, watchBoard } from "./bo
 import { ended } from "./format.ts";
 import { PlansPanel } from "./PlansPanel.tsx";
 import type { Plans } from "./plans.ts";
+import { SessionDetail } from "./SessionDetail.tsx";
+import type { FetchPage } from "./timeline.ts";
 
 function StatusLine({ store }: { store: BoardStore }) {
   const connection = useBoard(store, (s) => s.connection);
@@ -43,11 +45,14 @@ function ErrorLine({ store }: { store: BoardStore }) {
 export function App({
   start = watchBoard,
   plansFetcher,
+  timelineFetcher,
 }: {
   start?: (store: BoardStore) => Promise<void>;
   plansFetcher?: () => Promise<Plans>;
+  timelineFetcher?: FetchPage;
 }) {
   const [store] = useState(() => new Store());
+  const [selected, setSelected] = useState<string | null>(null);
   useEffect(() => {
     void start(store);
     return () => store.dispose();
@@ -61,11 +66,23 @@ export function App({
       <ErrorLine store={store} />
       <div className="flex min-h-0 flex-1 gap-6 px-6 pb-6">
         <div className="min-w-0 flex-1">
-          <Board store={store} />
+          <Board store={store} onSelect={setSelected} />
         </div>
-        <aside className="w-72 shrink-0 overflow-auto">
-          <PlansPanel fetcher={plansFetcher} />
-        </aside>
+        {selected ? (
+          <aside className="flex w-[40rem] max-w-[55%] shrink-0 flex-col">
+            <SessionDetail
+              key={selected}
+              store={store}
+              id={selected}
+              onClose={() => setSelected(null)}
+              fetcher={timelineFetcher}
+            />
+          </aside>
+        ) : (
+          <aside className="w-72 shrink-0 overflow-auto">
+            <PlansPanel fetcher={plansFetcher} />
+          </aside>
+        )}
       </div>
     </main>
   );

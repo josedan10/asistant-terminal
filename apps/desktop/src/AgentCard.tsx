@@ -39,14 +39,19 @@ function pendingInTree(cards: ReadonlyMap<string, SessionCard>, id: string): num
   return total;
 }
 
+/** Opens a session's detail; a stable function (a state setter) so memoized views stay put. */
+export type Select = (id: string) => void;
+
 const TreeNode = memo(function TreeNode({
   store,
   id,
   path,
+  onSelect,
 }: {
   store: BoardStore;
   id: string;
   path: readonly string[];
+  onSelect?: Select;
 }) {
   const card = useBoard(store, (s) => s.cards.get(id));
   if (!card) return null;
@@ -55,7 +60,17 @@ const TreeNode = memo(function TreeNode({
     <li className="mt-1">
       <div className="flex items-center gap-2 text-xs">
         <StateBadge card={card} />
-        <span className="truncate text-neutral-300">{card.task ?? card.id}</span>
+        {onSelect ? (
+          <button
+            type="button"
+            onClick={() => onSelect(id)}
+            className="truncate text-left text-neutral-300 hover:underline"
+          >
+            {card.task ?? card.id}
+          </button>
+        ) : (
+          <span className="truncate text-neutral-300">{card.task ?? card.id}</span>
+        )}
         {card.step && <span className="truncate text-neutral-500">{card.step}</span>}
         {card.pendingApprovals > 0 && (
           <span className="text-amber-300">{card.pendingApprovals} approval</span>
@@ -64,7 +79,7 @@ const TreeNode = memo(function TreeNode({
       {children.length > 0 && (
         <ul className="ml-3 border-l border-neutral-800 pl-2">
           {children.map((c) => (
-            <TreeNode key={c} store={store} id={c} path={[...path, id]} />
+            <TreeNode key={c} store={store} id={c} path={[...path, id]} onSelect={onSelect} />
           ))}
         </ul>
       )}
@@ -73,19 +88,35 @@ const TreeNode = memo(function TreeNode({
 });
 
 /** The agent → subagent tree under a root card (cycles are cut, never followed). */
-export function SubagentTree({ store, root }: { store: BoardStore; root: SessionCard }) {
+export function SubagentTree({
+  store,
+  root,
+  onSelect,
+}: {
+  store: BoardStore;
+  root: SessionCard;
+  onSelect?: Select;
+}) {
   if (root.children.length === 0) return null;
   return (
     <ul aria-label="subagents" className="mt-2">
       {root.children.map((c) => (
-        <TreeNode key={c} store={store} id={c} path={[root.id]} />
+        <TreeNode key={c} store={store} id={c} path={[root.id]} onSelect={onSelect} />
       ))}
     </ul>
   );
 }
 
 /** One root session: agent, task, state, current step, time, tokens, cost, memory, approvals. */
-export const AgentCard = memo(function AgentCard({ store, id }: { store: BoardStore; id: string }) {
+export const AgentCard = memo(function AgentCard({
+  store,
+  id,
+  onSelect,
+}: {
+  store: BoardStore;
+  id: string;
+  onSelect?: Select;
+}) {
   const card = useBoard(store, (s) => s.cards.get(id));
   const pending = useBoard(store, (s) => pendingInTree(s.cards, id));
   if (!card) return null;
@@ -104,6 +135,16 @@ export const AgentCard = memo(function AgentCard({ store, id }: { store: BoardSt
           </span>
         )}
         <span className="ml-auto font-mono text-xs text-neutral-500">{card.id}</span>
+        {onSelect && (
+          <button
+            type="button"
+            aria-label={`open session ${card.id}`}
+            onClick={() => onSelect(card.id)}
+            className="rounded bg-neutral-800 px-2 text-xs text-neutral-200 hover:bg-neutral-700"
+          >
+            Open
+          </button>
+        )}
       </header>
       <p className="mt-1 truncate text-sm">{card.task ?? "(no task)"}</p>
       {card.step && <p className="truncate text-xs text-sky-300">{card.step}</p>}
@@ -139,7 +180,7 @@ export const AgentCard = memo(function AgentCard({ store, id }: { store: BoardSt
           </div>
         )}
       </dl>
-      <SubagentTree store={store} root={card} />
+      <SubagentTree store={store} root={card} onSelect={onSelect} />
     </article>
   );
 });

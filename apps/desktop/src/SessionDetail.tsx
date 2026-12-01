@@ -1,0 +1,76 @@
+import { useState } from "react";
+import { StateBadge } from "./AgentCard.tsx";
+import { type BoardStore, useBoard } from "./board.ts";
+import { ended } from "./format.ts";
+import { TerminalView } from "./TerminalView.tsx";
+import { Timeline } from "./Timeline.tsx";
+import type { TermHandle, TerminalApi } from "./terminal.ts";
+import type { FetchPage } from "./timeline.ts";
+
+type Tab = "timeline" | "terminal";
+
+/**
+ * One session up close: its timeline, or its raw terminal. Only the open tab is mounted, so a
+ * terminal (and its daemon connection) exists only while it is on screen.
+ */
+export function SessionDetail({
+  store,
+  id,
+  onClose,
+  fetcher,
+  terminalApi,
+  createTerminal,
+}: {
+  store: BoardStore;
+  id: string;
+  onClose: () => void;
+  fetcher?: FetchPage;
+  terminalApi?: TerminalApi;
+  createTerminal?: () => Promise<TermHandle>;
+}) {
+  const card = useBoard(store, (s) => s.cards.get(id));
+  const [tab, setTab] = useState<Tab>("timeline");
+  const live = card ? !ended(card.state) : false;
+  const tabButton = (t: Tab, label: string) => (
+    <button
+      type="button"
+      aria-pressed={tab === t}
+      onClick={() => setTab(t)}
+      className={`rounded px-2 py-0.5 text-xs ${tab === t ? "bg-neutral-700 text-white" : "text-neutral-400 hover:text-neutral-200"}`}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <section aria-label={`session ${id}`} className="flex h-full min-h-0 flex-col gap-2">
+      <header className="flex items-center gap-2">
+        <span className="font-medium">{card?.agent ?? "session"}</span>
+        {card && <StateBadge card={card} />}
+        <span className="truncate text-sm text-neutral-300">{card?.task ?? id}</span>
+        <button
+          type="button"
+          aria-label="close session"
+          onClick={onClose}
+          className="ml-auto rounded px-2 text-neutral-400 hover:text-white"
+        >
+          ×
+        </button>
+      </header>
+      <nav className="flex gap-1">
+        {tabButton("timeline", "Timeline")}
+        {tabButton("terminal", "Terminal")}
+      </nav>
+      <div className="min-h-0 flex-1">
+        {tab === "timeline" ? (
+          <Timeline sessionId={id} live={live} fetcher={fetcher} />
+        ) : card?.parentId ? (
+          <p className="text-xs text-neutral-500">
+            Subagents run inside their parent's process; open the parent session for its terminal.
+          </p>
+        ) : (
+          <TerminalView sessionId={id} api={terminalApi} create={createTerminal} />
+        )}
+      </div>
+    </section>
+  );
+}
