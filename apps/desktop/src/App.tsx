@@ -1,6 +1,72 @@
-import { Dashboard } from "./Dashboard.tsx";
-import { useOverview } from "./useOverview.ts";
+import { useEffect, useState } from "react";
+import { Board } from "./Board.tsx";
+import { type BoardStore, BoardStore as Store, useBoard, watchBoard } from "./board.ts";
+import { ended } from "./format.ts";
+import { PlansPanel } from "./PlansPanel.tsx";
+import type { Plans } from "./plans.ts";
 
-export function App() {
-  return <Dashboard overview={useOverview()} />;
+function StatusLine({ store }: { store: BoardStore }) {
+  const connection = useBoard(store, (s) => s.connection);
+  const version = useBoard(store, (s) => s.version);
+  const running = useBoard(store, (s) => {
+    let n = 0;
+    for (const c of s.cards.values()) if (!c.parentId && !ended(c.state)) n++;
+    return n;
+  });
+  const text =
+    connection === "online"
+      ? `Daemon online · v${version ?? "?"} · ${running} running`
+      : connection === "offline"
+        ? "Daemon offline. Start it with rookd run."
+        : "Connecting to rookd…";
+  return (
+    <p
+      role="status"
+      className={connection === "online" ? "text-sm text-emerald-400" : "text-sm text-neutral-400"}
+    >
+      {text}
+    </p>
+  );
+}
+
+function ErrorLine({ store }: { store: BoardStore }) {
+  const error = useBoard(store, (s) => s.error);
+  if (!error) return null;
+  return (
+    <p role="alert" className="px-6 text-sm text-red-400">
+      {error}
+    </p>
+  );
+}
+
+/** Mission Control: the live board of agents next to the plan windows. */
+export function App({
+  start = watchBoard,
+  plansFetcher,
+}: {
+  start?: (store: BoardStore) => Promise<void>;
+  plansFetcher?: () => Promise<Plans>;
+}) {
+  const [store] = useState(() => new Store());
+  useEffect(() => {
+    void start(store);
+    return () => store.dispose();
+  }, [store, start]);
+  return (
+    <main className="flex h-screen flex-col bg-neutral-950 text-neutral-100">
+      <header className="flex items-baseline justify-between px-6 pt-5 pb-3">
+        <h1 className="text-2xl font-semibold tracking-tight">Rook Mission Control</h1>
+        <StatusLine store={store} />
+      </header>
+      <ErrorLine store={store} />
+      <div className="flex min-h-0 flex-1 gap-6 px-6 pb-6">
+        <div className="min-w-0 flex-1">
+          <Board store={store} />
+        </div>
+        <aside className="w-72 shrink-0 overflow-auto">
+          <PlansPanel fetcher={plansFetcher} />
+        </aside>
+      </div>
+    </main>
+  );
 }

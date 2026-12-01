@@ -66,6 +66,10 @@ Each phase ends with something usable and the memory benchmark passing.
 
 Progress: **3A done**: the live board in rookd (`board.subscribe` snapshot + coalesced deltas, `events.page`), and
 `rook-client` reads notifications on a subscribed connection.
+**3B done**: the desktop runs on the live board (no more polling): a backend watcher relays `board.subscribe` through
+a Tauri Channel and reconnects with backoff; a frame-batched store; a virtualized board grouped by project with agent
+cards (state, step, time, tokens, reported/estimated cost, memory, approvals) and the subagent tree; a plans panel
+(gauges, reset countdowns, source badges).
 
 - Board of agent cards (with live tokens/cost), agent → subagent tree, session timeline
 - Plans panel: plan-window gauges with reset countdown and source badges
