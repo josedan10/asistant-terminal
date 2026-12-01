@@ -7,6 +7,14 @@ import type { Controls } from "./controls.ts";
 import { ended } from "./format.ts";
 import { Launcher } from "./Launcher.tsx";
 import type { LauncherApi } from "./launcher.ts";
+import { NotificationSettings } from "./NotificationSettings.tsx";
+import {
+  loadPrefs,
+  type Notifier,
+  type Prefs,
+  savePrefs,
+  useNotifications,
+} from "./notifications.ts";
 import { PlansPanel } from "./PlansPanel.tsx";
 import type { Plans } from "./plans.ts";
 import { SessionDetail } from "./SessionDetail.tsx";
@@ -55,6 +63,7 @@ export function App({
   approvalsFetcher,
   controls,
   launcher,
+  notifier,
 }: {
   start?: (store: BoardStore) => Promise<void>;
   plansFetcher?: () => Promise<Plans>;
@@ -64,10 +73,13 @@ export function App({
   approvalsFetcher?: Fetcher;
   controls?: Controls;
   launcher?: LauncherApi;
+  notifier?: Notifier;
 }) {
   const [store] = useState(() => new Store());
   const [selected, setSelected] = useState<string | null>(null);
   const [launching, setLaunching] = useState(false);
+  const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
+  useNotifications(store, prefs, notifier);
   const first = useBoard(store, (s) => {
     for (const c of s.cards.values()) if (!c.parentId && !ended(c.state)) return c.id;
     return null;
@@ -85,6 +97,14 @@ export function App({
         <h1 className="text-2xl font-semibold tracking-tight">Rook Mission Control</h1>
         <div className="flex items-center gap-4">
           <StatusLine store={store} />
+          <NotificationSettings
+            prefs={prefs}
+            notifier={notifier}
+            onChange={(next) => {
+              setPrefs(next);
+              savePrefs(next);
+            }}
+          />
           <button
             type="button"
             onClick={() => setLaunching(true)}

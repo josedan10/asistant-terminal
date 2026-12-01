@@ -204,4 +204,27 @@ describe("App", () => {
     expect(screen.queryByRole("dialog", { name: "new session" })).toBeNull();
     expect(screen.getByRole("region", { name: "session s9" })).toBeTruthy();
   });
+
+  it("saves a notification choice and keeps it", async () => {
+    localStorage.clear();
+    const notifier = {
+      granted: vi.fn(async () => true),
+      request: vi.fn(async () => true),
+      send: vi.fn(),
+    };
+    render(
+      <App
+        start={async () => undefined}
+        plansFetcher={noPlans}
+        notifier={notifier}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText("A session finished"));
+    await act(async () => {});
+    expect(JSON.parse(localStorage.getItem("rook.notifications") ?? "{}")).toMatchObject({
+      finished: true,
+      approval: false,
+    });
+  });
 });
