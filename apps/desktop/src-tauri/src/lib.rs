@@ -1,5 +1,6 @@
 mod board;
 mod overview;
+mod plans;
 mod ready;
 
 fn bench_mode() -> bool {
@@ -31,6 +32,17 @@ async fn daemon_overview() -> overview::Overview {
             error: Some(e.to_string()),
             ..Default::default()
         })
+}
+
+/// The latest plan-window readings (`usage.plans`). Runs the blocking IPC off the async runtime.
+#[tauri::command]
+async fn usage_plans() -> Result<serde_json::Value, String> {
+    let socket = rook_client::paths::Paths::resolve()
+        .map_err(|e| e.to_string())?
+        .socket();
+    tauri::async_runtime::spawn_blocking(move || plans::fetch(&socket))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// The running board watcher's stop flag; a new watch replaces the old one.
@@ -83,7 +95,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_ready,
             daemon_overview,
-            board_watch
+            board_watch,
+            usage_plans
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rook");
