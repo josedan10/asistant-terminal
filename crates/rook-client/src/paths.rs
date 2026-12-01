@@ -56,6 +56,10 @@ impl Paths {
     pub fn profiles(&self) -> PathBuf {
         self.home.join("profiles")
     }
+    /// Git worktrees rookd creates for agents (`worktrees::Worktrees`).
+    pub fn worktrees(&self) -> PathBuf {
+        self.home.join("worktrees")
+    }
     pub fn logs(&self) -> PathBuf {
         self.home.join("logs")
     }

@@ -24,5 +24,6 @@ pub mod service;
 pub mod sessions;
 pub mod state;
 pub mod store;
+pub mod worktrees;
 
 pub use rook_client::{PROTOCOL_VERSION, client, paths};

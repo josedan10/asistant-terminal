@@ -31,6 +31,7 @@ use crate::proctree::{self, Grace, Sampler, StopLevel, TreeUsage};
 use crate::profiles::Profiles;
 use crate::ring::Ring;
 use crate::state::Machine;
+use crate::worktrees::Worktrees;
 use crate::{env, pty};
 
 pub const RING_BYTES: usize = 256 * 1024;
@@ -227,6 +228,7 @@ pub struct Manager {
     /// The daemon's environment at startup; children only see its allowlisted part.
     parent_env: Vec<(String, String)>,
     approvals: Arc<Approvals>,
+    worktrees: Option<Arc<Worktrees>>,
 }
 
 impl Manager {
@@ -248,6 +250,7 @@ impl Manager {
             sampler: Mutex::default(),
             counter: AtomicU64::new(0),
             parent_env: std::env::vars().collect(),
+            worktrees: None,
         }
     }
 
@@ -255,6 +258,16 @@ impl Manager {
     pub fn with_policy_file(mut self, path: std::path::PathBuf) -> Self {
         self.policy = self.policy.with_file(path);
         self
+    }
+
+    /// Let this manager create git worktrees for agents (the daemon's `worktrees.*` calls).
+    pub fn with_worktrees(mut self, worktrees: Worktrees) -> Self {
+        self.worktrees = Some(Arc::new(worktrees));
+        self
+    }
+
+    pub fn worktrees(&self) -> Option<&Arc<Worktrees>> {
+        self.worktrees.as_ref()
     }
 
     /// The live policy.

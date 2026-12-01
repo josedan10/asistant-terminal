@@ -24,6 +24,7 @@ use crate::board_feed;
 use crate::bus::Bus;
 use crate::sessions::{Adapter, Attach, Manager, SessionError, StartRequest};
 use crate::store::Scope;
+use crate::worktrees::WorktreeError;
 
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
@@ -37,6 +38,7 @@ pub const NEEDS_APPROVAL: i64 = -32011;
 pub const UNKNOWN_SESSION: i64 = -32012;
 pub const NOT_RUNNING: i64 = -32013;
 pub const UNKNOWN_APPROVAL: i64 = -32014;
+pub const UNKNOWN_WORKTREE: i64 = -32015;
 
 pub const MAX_TAIL: u32 = 500;
 
@@ -202,6 +204,32 @@ struct SessionParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorktreeCreateParams {
+    repo: PathBuf,
+    base: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorktreeRemoveParams {
+    id: String,
+    #[serde(default)]
+    force: bool,
+}
+
+fn worktree_error(e: WorktreeError) -> RpcError {
+    let code = match &e {
+        WorktreeError::Unknown(_) => UNKNOWN_WORKTREE,
+        WorktreeError::NotGit(_) | WorktreeError::BadBase(_) | WorktreeError::Dirty(_) => {
+            INVALID_PARAMS
+        }
+        WorktreeError::Git(_) | WorktreeError::Io(_) => INTERNAL_ERROR,
+    };
+    RpcError::new(code, e.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StopParams {
     session_id: String,
     /// Skip the interrupt and terminate steps and kill the tree at once.
@@ -214,6 +242,13 @@ struct StopParams {
 struct InputParams {
     session_id: String,
     text: String,
+}
+
+fn worktrees(ctx: &Ctx) -> Result<Arc<crate::worktrees::Worktrees>, RpcError> {
+    ctx.sessions
+        .worktrees()
+        .cloned()
+        .ok_or_else(|| RpcError::new(INTERNAL_ERROR, "worktrees are not available"))
 }
 
 fn session_error(e: SessionError) -> RpcError {
@@ -549,6 +584,32 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
             }
             .map_err(session_error)?;
             Ok(json!({ "stoppedWith": level }))
+        }
+        "worktrees.create" => {
+            let WorktreeCreateParams { repo, base } = params(p)?;
+            let wt = worktrees(ctx)?;
+            let entry = tokio::task::spawn_blocking(move || wt.create(&repo, base.as_deref()))
+                .await
+                .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?
+                .map_err(worktree_error)?;
+            Ok(serde_json::to_value(entry).unwrap_or_default())
+        }
+        "worktrees.list" => {
+            let NoParams {} = params(p)?;
+            let wt = worktrees(ctx)?;
+            let list = tokio::task::spawn_blocking(move || wt.list())
+                .await
+                .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
+            Ok(json!({ "worktrees": list }))
+        }
+        "worktrees.remove" => {
+            let WorktreeRemoveParams { id, force } = params(p)?;
+            let wt = worktrees(ctx)?;
+            tokio::task::spawn_blocking(move || wt.remove(&id, force))
+                .await
+                .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?
+                .map_err(worktree_error)?;
+            Ok(json!({ "ok": true }))
         }
         "sessions.restart" => {
             let SessionParams { session_id } = params(p)?;

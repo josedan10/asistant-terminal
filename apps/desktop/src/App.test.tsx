@@ -174,4 +174,34 @@ describe("App", () => {
     expect(screen.getByRole("region", { name: "approvals" })).toBeTruthy();
     expect(screen.getByText("fake_tool: touch x")).toBeTruthy();
   });
+
+  it("launches a new session from the header and opens it", async () => {
+    let store: BoardStore | undefined;
+    const launcher = {
+      launch: vi.fn(async () => ({ sessionId: "s9" })),
+      worktrees: vi.fn(async () => []),
+      remove: vi.fn(async () => undefined),
+    };
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        launcher={launcher}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
+    act(() => {
+      store?.push({ type: "snapshot", cards: [card("s9")], seq: 1, version: null });
+      store?.flush();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    fireEvent.change(screen.getByLabelText("Project directory"), { target: { value: "/repo" } });
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "go" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await act(async () => {});
+    expect(screen.queryByRole("dialog", { name: "new session" })).toBeNull();
+    expect(screen.getByRole("region", { name: "session s9" })).toBeTruthy();
+  });
 });

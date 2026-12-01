@@ -17,6 +17,7 @@ use crate::rpc::Ctx;
 use crate::server;
 use crate::sessions::{self, Manager};
 use crate::store::Store;
+use crate::worktrees::Worktrees;
 
 #[derive(thiserror::Error, Debug)]
 pub enum RunError {
@@ -67,7 +68,8 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
             Grace::default(),
             context_profiles(),
         )
-        .with_policy_file(paths.policy()),
+        .with_policy_file(paths.policy())
+        .with_worktrees(Worktrees::open(paths.worktrees())?),
     );
     let ctx = Arc::new(Ctx {
         bus,

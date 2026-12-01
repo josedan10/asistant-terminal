@@ -1,0 +1,111 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type AdapterId = "claude" | "codex" | "grok";
+
+export const ADAPTERS: { id: AdapterId; label: string; takesModel: boolean }[] = [
+  { id: "claude", label: "Claude Code", takesModel: true },
+  { id: "codex", label: "Codex", takesModel: true },
+  { id: "grok", label: "Grok", takesModel: false },
+];
+
+export interface LaunchInput {
+  adapter: AdapterId;
+  prompt: string;
+  dir: string;
+  model: string;
+  worktree: boolean;
+  base: string;
+}
+
+export interface Worktree {
+  id: string;
+  repo: string;
+  path: string;
+  branch: string;
+  exists: boolean;
+  dirty: boolean;
+}
+
+export interface LauncherApi {
+  launch(input: LaunchInput): Promise<{ sessionId: string; worktreeId?: string }>;
+  worktrees(): Promise<Worktree[]>;
+  remove(id: string, force: boolean): Promise<void>;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+export function parseWorktrees(raw: unknown): Worktree[] {
+  const list = isObj(raw) && Array.isArray(raw.worktrees) ? raw.worktrees : [];
+  return list.flatMap((w) =>
+    isObj(w) &&
+    typeof w.id === "string" &&
+    typeof w.path === "string" &&
+    typeof w.branch === "string"
+      ? [
+          {
+            id: w.id,
+            repo: typeof w.repo === "string" ? w.repo : "",
+            path: w.path,
+            branch: w.branch,
+            exists: w.exists !== false,
+            dirty: w.dirty === true,
+          },
+        ]
+      : [],
+  );
+}
+
+export const tauriLauncher: LauncherApi = {
+  async launch(input) {
+    const r = await invoke<{ sessionId?: unknown; worktreeId?: unknown }>("session_launch", {
+      launch: {
+        adapter: input.adapter,
+        prompt: input.prompt,
+        dir: input.dir,
+        model: input.model || null,
+        worktree: input.worktree,
+        base: input.base || null,
+      },
+    });
+    if (typeof r?.sessionId !== "string") throw new Error("the daemon did not return a session id");
+    return {
+      sessionId: r.sessionId,
+      worktreeId: typeof r.worktreeId === "string" ? r.worktreeId : undefined,
+    };
+  },
+  async worktrees() {
+    return parseWorktrees(await invoke("worktrees_list"));
+  },
+  async remove(id, force) {
+    await invoke("worktree_remove", { id, force });
+  },
+};
+
+/** Why `input` can't be launched yet, or null. Mirrors what the daemon would refuse. */
+export function problem(input: LaunchInput): string | null {
+  if (!input.dir.trim().startsWith("/") && !/^[A-Za-z]:[\\/]/.test(input.dir.trim()))
+    return "Project directory must be an absolute path.";
+  if (!input.prompt.trim()) return "Write a prompt.";
+  if (input.prompt.trim().startsWith("-")) return "The prompt must not start with '-'.";
+  return null;
+}
+
+const RECENT_KEY = "rook.launcher.dir";
+
+/** The last project directory used (best effort: storage can be unavailable). */
+export function loadDir(storage: Pick<Storage, "getItem"> = localStorage): string {
+  try {
+    return storage.getItem(RECENT_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveDir(dir: string, storage: Pick<Storage, "setItem"> = localStorage): void {
+  try {
+    storage.setItem(RECENT_KEY, dir);
+  } catch {
+    /* a remembered folder is a convenience only */
+  }
+}
