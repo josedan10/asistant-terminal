@@ -26,7 +26,7 @@ use crate::agent_logs;
 use crate::approvals::{self, Approvals, Waiting};
 use crate::awake::KeepAwake;
 use crate::bus::Bus;
-use crate::policy::{Decision, Policy};
+use crate::policy::{Decision, Policy, PolicyHandle};
 use crate::proctree::{self, Grace, Sampler, StopLevel, TreeUsage};
 use crate::profiles::Profiles;
 use crate::ring::Ring;
@@ -212,7 +212,7 @@ fn now_ms() -> u64 {
 
 pub struct Manager {
     bus: Bus,
-    policy: Policy,
+    policy: PolicyHandle,
     awake: Arc<KeepAwake>,
     grace: Grace,
     profiles: Profiles,
@@ -235,7 +235,7 @@ impl Manager {
         Self {
             approvals: Approvals::new(bus.clone()),
             bus,
-            policy,
+            policy: PolicyHandle::new(policy),
             awake,
             grace,
             profiles,
@@ -244,6 +244,17 @@ impl Manager {
             counter: AtomicU64::new(0),
             parent_env: std::env::vars().collect(),
         }
+    }
+
+    /// Persist policy changes made while running (e.g. "always allow") to `path`.
+    pub fn with_policy_file(mut self, path: std::path::PathBuf) -> Self {
+        self.policy = self.policy.with_file(path);
+        self
+    }
+
+    /// The live policy.
+    pub fn policy(&self) -> &PolicyHandle {
+        &self.policy
     }
 
     /// Permission requests agents are waiting on.
@@ -284,7 +295,7 @@ impl Manager {
 
     pub async fn start(&self, req: StartRequest) -> Result<Arc<Live>, SessionError> {
         let worktree = req.worktree.clone().unwrap_or_else(|| req.cwd.clone());
-        let verdict = self.policy.decide(&req.argv, &req.cwd, &worktree);
+        let verdict = self.policy.read().decide(&req.argv, &req.cwd, &worktree);
         match verdict.decision {
             Decision::Allow => {}
             Decision::Deny => return Err(SessionError::Denied(verdict.reason)),
@@ -294,7 +305,7 @@ impl Manager {
         let child_env = env::build(self.parent_env.clone(), &id, &req.env)?;
         // Isolated agents get Rook's MCP servers instead of the user's (R11/R12).
         let servers = if req.isolate {
-            let context7 = self.policy.context7_for(&req.cwd);
+            let context7 = self.policy.read().context7_for(&req.cwd);
             self.profiles.servers(&req.cwd, context7)
         } else {
             Vec::new()
@@ -612,7 +623,7 @@ struct Wiring {
     env: BTreeMap<String, String>,
     live: Arc<Live>,
     approvals: Arc<Approvals>,
-    policy: Policy,
+    policy: PolicyHandle,
 }
 
 type SharedStdin = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
@@ -643,7 +654,7 @@ fn handle_ask(w: &Wiring, stdin: &SharedStdin, ask: PermissionAsk, rt: &tokio::r
         risk: ask.risk,
         can_allow: ask.allow.is_some(),
     };
-    match (w.policy.decide_tool(&ask.tool), ask.allow) {
+    match (w.policy.read().decide_tool(&ask.tool), ask.allow) {
         (Decision::Allow, Some(allow)) => {
             write_line(stdin, &allow);
             rt.block_on(w.approvals.settled_by_policy(req, true));
@@ -663,7 +674,7 @@ fn handle_ask(w: &Wiring, stdin: &SharedStdin, ask: PermissionAsk, rt: &tokio::r
             let root: Arc<dyn Waiting> = w.live.clone();
             rt.block_on(
                 w.approvals
-                    .open(req, reply, root, w.policy.approval_timeout()),
+                    .open(req, reply, root, w.policy.read().approval_timeout()),
             );
         }
     }

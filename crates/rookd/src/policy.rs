@@ -15,6 +15,7 @@
 //! The list lives in the user's policy, so a repository cannot opt itself in.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +85,17 @@ impl Default for Policy {
     }
 }
 
+/// Longest tool name a rule may carry.
+pub const MAX_TOOL_NAME: usize = 128;
+
+#[derive(thiserror::Error, Debug, PartialEq, Eq)]
+pub enum AllowError {
+    #[error("invalid tool name: {0}")]
+    InvalidTool(&'static str),
+    #[error("tool \"{0}\" has a deny rule; pass force to replace it")]
+    DenyRule(String),
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum PolicyError {
     #[error("reading {path}: {source}")]
@@ -113,6 +125,72 @@ impl Policy {
                 source,
             }),
         }
+    }
+
+    /// Add `{tool, allow}` for exactly this tool name (no wildcards). Returns whether the policy
+    /// changed. An existing deny rule is only replaced with `force`; `ask` rules are upgraded.
+    pub fn allow_tool(&mut self, tool: &str, force: bool) -> Result<bool, AllowError> {
+        if tool.is_empty() {
+            return Err(AllowError::InvalidTool("empty"));
+        }
+        if tool.len() > MAX_TOOL_NAME {
+            return Err(AllowError::InvalidTool("too long"));
+        }
+        if tool.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(AllowError::InvalidTool("whitespace or control character"));
+        }
+        if tool.contains('*') || tool.contains('?') {
+            return Err(AllowError::InvalidTool("wildcards are not allowed"));
+        }
+        match self.tools.iter_mut().find(|r| r.tool == tool) {
+            Some(r) if r.decision == Decision::Allow => Ok(false),
+            Some(r) if r.decision == Decision::Deny && !force => {
+                Err(AllowError::DenyRule(tool.into()))
+            }
+            Some(r) => {
+                r.decision = Decision::Allow;
+                Ok(true)
+            }
+            None => {
+                self.tools.push(ToolRule {
+                    tool: tool.into(),
+                    decision: Decision::Allow,
+                });
+                Ok(true)
+            }
+        }
+    }
+
+    /// Write the policy to `path` atomically: a private (0600) temp file in the same directory,
+    /// flushed to disk, then renamed over the target.
+    pub fn save(&self, path: &Path) -> Result<(), PolicyError> {
+        use std::io::Write;
+        let shown = path.display().to_string();
+        let io = |source| PolicyError::Io {
+            path: shown.clone(),
+            source,
+        };
+        let json = serde_json::to_vec_pretty(self).map_err(|source| PolicyError::Json {
+            path: shown.clone(),
+            source,
+        })?;
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".tmp{}", std::process::id()));
+        let tmp = PathBuf::from(tmp);
+        let _ = std::fs::remove_file(&tmp);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let written = opts.open(&tmp).and_then(|mut f| {
+            f.write_all(&json)?;
+            f.sync_all()
+        });
+        if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io(e));
+        }
+        Ok(())
     }
 
     pub fn decide(&self, argv: &[String], cwd: &Path, worktree: &Path) -> Verdict {
@@ -178,6 +256,57 @@ impl Policy {
     }
 }
 
+#[derive(thiserror::Error, Debug)]
+pub enum ChangeError {
+    #[error(transparent)]
+    Invalid(#[from] AllowError),
+    #[error(transparent)]
+    Save(#[from] PolicyError),
+}
+
+/// The live policy, shared by the daemon and every session worker, so a rule added while an
+/// agent is running applies to its next request. Changes are written to the file first.
+#[derive(Clone)]
+pub struct PolicyHandle {
+    inner: Arc<RwLock<Policy>>,
+    path: Option<Arc<PathBuf>>,
+}
+
+impl PolicyHandle {
+    pub fn new(policy: Policy) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(policy)),
+            path: None,
+        }
+    }
+
+    /// Persist changes to `path` (the user's policy.json).
+    pub fn with_file(mut self, path: PathBuf) -> Self {
+        self.path = Some(Arc::new(path));
+        self
+    }
+
+    pub fn read(&self) -> RwLockReadGuard<'_, Policy> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Allow `tool` (exact name). The file is written before the live policy changes, so a
+    /// failed write leaves both untouched. Returns whether anything changed.
+    pub fn allow_tool(&self, tool: &str, force: bool) -> Result<bool, ChangeError> {
+        let mut live = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut next = live.clone();
+        let changed = next.allow_tool(tool, force)?;
+        if changed {
+            if let Some(path) = &self.path {
+                next.save(path)?;
+            }
+            tracing::warn!(tool, "policy: tool allowed by the user");
+            *live = next;
+        }
+        Ok(changed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +329,102 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn allow_tool_adds_an_exact_rule_once() {
+        let mut p = Policy::default();
+        assert_eq!(p.allow_tool("Edit", false), Ok(true));
+        assert_eq!(p.allow_tool("Edit", false), Ok(false), "idempotent");
+        assert_eq!(p.decide_tool("Edit"), Decision::Allow);
+        assert_eq!(p.decide_tool("Edit2"), Decision::Ask, "exact match only");
+        assert_eq!(p.tools.len(), 1);
+    }
+
+    #[test]
+    fn allow_tool_rejects_bad_names() {
+        let mut p = Policy::default();
+        for bad in ["", "a b", "a\nb", "Ed*", "x?"] {
+            assert!(matches!(
+                p.allow_tool(bad, false),
+                Err(AllowError::InvalidTool(_))
+            ));
+        }
+        let long = "a".repeat(MAX_TOOL_NAME + 1);
+        assert!(p.allow_tool(&long, false).is_err());
+        assert!(p.tools.is_empty());
+    }
+
+    #[test]
+    fn a_deny_rule_needs_force_and_ask_is_upgraded() {
+        let mut p = Policy {
+            tools: vec![
+                ToolRule {
+                    tool: "Bash".into(),
+                    decision: Decision::Deny,
+                },
+                ToolRule {
+                    tool: "Read".into(),
+                    decision: Decision::Ask,
+                },
+            ],
+            ..Policy::default()
+        };
+        assert_eq!(
+            p.allow_tool("Bash", false),
+            Err(AllowError::DenyRule("Bash".into()))
+        );
+        assert_eq!(p.decide_tool("Bash"), Decision::Deny);
+        assert_eq!(p.allow_tool("Bash", true), Ok(true));
+        assert_eq!(p.allow_tool("Read", false), Ok(true));
+        assert_eq!(p.decide_tool("Read"), Decision::Allow);
+    }
+
+    #[test]
+    fn save_round_trips_privately_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        let mut p = Policy::default();
+        p.allow_tool("Edit", false).unwrap();
+        p.save(&path).unwrap();
+        p.save(&path).unwrap(); // overwriting works
+        assert_eq!(Policy::load(&path).unwrap(), p);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "policy must be owner-only");
+        }
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, 1, "no temp file left behind");
+    }
+
+    #[test]
+    fn the_handle_applies_changes_live_and_persists_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        let handle = PolicyHandle::new(Policy::default()).with_file(path.clone());
+        let other = handle.clone();
+        assert_eq!(other.read().decide_tool("Edit"), Decision::Ask);
+        assert!(handle.allow_tool("Edit", false).unwrap());
+        assert_eq!(other.read().decide_tool("Edit"), Decision::Allow);
+        assert_eq!(
+            Policy::load(&path).unwrap().decide_tool("Edit"),
+            Decision::Allow
+        );
+        assert!(!handle.allow_tool("Edit", false).unwrap());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_live_policy_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nope").join("policy.json");
+        let handle = PolicyHandle::new(Policy::default()).with_file(missing);
+        assert!(matches!(
+            handle.allow_tool("Edit", false),
+            Err(ChangeError::Save(_))
+        ));
+        assert_eq!(handle.read().decide_tool("Edit"), Decision::Ask);
     }
 
     #[test]

@@ -86,6 +86,11 @@ loaded, +12.4 MB per session, frame p95 18 ms (one 60 Hz vsync interval).
 
 ## Phase 4 – Operate & supervise (desktop)
 
+Progress: **4A done**: the approvals inbox. Permission requests waiting on the user appear above the board with the
+agent, tool, action, risk and a countdown to the automatic denial; Allow, Deny, or "Always allow <tool>", which adds an
+exact-name rule to `policy.json` (user-only `policy.allow`, atomic 0600 write, applied to running sessions at once).
+Requests an agent can't be allowed to continue can only be denied.
+
 - Approvals inbox enforced by the policy engine (not the model); command allowlists; reply/send input, stop/kill/restart
 - New-session launcher with a git worktree per agent
 - ⌘K command bar, OS notifications

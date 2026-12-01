@@ -54,6 +54,26 @@ async fn usage_plans() -> Result<serde_json::Value, String> {
     oneshot("usage.plans", serde_json::Value::Null).await
 }
 
+/// Pending permission requests (`approvals.list`).
+#[tauri::command]
+async fn approvals_list() -> Result<serde_json::Value, String> {
+    oneshot("approvals.list", serde_json::Value::Null).await
+}
+
+/// Answer a request; `always_tool` also adds an exact "always allow" rule (allow only).
+#[tauri::command]
+async fn approvals_resolve(
+    id: String,
+    allow: bool,
+    always_tool: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let socket = socket()?;
+    let calls = oneshot::resolve_calls(&id, allow, always_tool.as_deref());
+    tauri::async_runtime::spawn_blocking(move || oneshot::call_all(&socket, calls))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// One page of a session's timeline (`events.page`), older than `before_seq` when given.
 #[tauri::command]
 async fn events_page(
@@ -180,6 +200,8 @@ pub fn run() {
             board_watch,
             usage_plans,
             events_page,
+            approvals_list,
+            approvals_resolve,
             terminal_attach,
             terminal_input,
             terminal_detach
