@@ -202,6 +202,15 @@ struct SessionParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StopParams {
+    session_id: String,
+    /// Skip the interrupt and terminate steps and kill the tree at once.
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InputParams {
     session_id: String,
     text: String,
@@ -213,6 +222,7 @@ fn session_error(e: SessionError) -> RpcError {
         SessionError::NeedsApproval(_) => NEEDS_APPROVAL,
         SessionError::Unknown(_) => UNKNOWN_SESSION,
         SessionError::NotRunning(_) | SessionError::NoInput(_) => NOT_RUNNING,
+        SessionError::StillRunning(_) => INVALID_PARAMS,
         SessionError::Env(_) => INVALID_PARAMS,
         SessionError::Spawn(_) | SessionError::Io(_) | SessionError::Process(_) => INTERNAL_ERROR,
     };
@@ -531,13 +541,29 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
             Ok(json!({ "changed": changed }))
         }
         "sessions.stop" => {
+            let StopParams { session_id, force } = params(p)?;
+            let level = if force {
+                ctx.sessions.kill(&session_id).await
+            } else {
+                ctx.sessions.stop(&session_id).await
+            }
+            .map_err(session_error)?;
+            Ok(json!({ "stoppedWith": level }))
+        }
+        "sessions.restart" => {
             let SessionParams { session_id } = params(p)?;
-            let level = ctx
+            let live = ctx
                 .sessions
-                .stop(&session_id)
+                .restart(&session_id)
                 .await
                 .map_err(session_error)?;
-            Ok(json!({ "stoppedWith": level }))
+            Ok(json!({
+                "sessionId": live.id,
+                "restartedFrom": session_id,
+                "pid": live.pid,
+                "isolated": live.isolated,
+                "adapter": live.adapter,
+            }))
         }
         "sessions.live" => {
             let NoParams {} = params(p)?;

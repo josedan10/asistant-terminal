@@ -45,6 +45,7 @@ describe("SessionDetail", () => {
         store={storeWith(card("s1", { task: "fix it" }))}
         id="s1"
         onClose={onClose}
+        onOpen={vi.fn()}
         fetcher={noEvents}
         terminalApi={api}
         createTerminal={async () => term}
@@ -79,6 +80,7 @@ describe("SessionDetail", () => {
         store={storeWith(card("s1"), card("s1:a", { parentId: "s1", rootId: "s1" }))}
         id="s1:a"
         onClose={vi.fn()}
+        onOpen={vi.fn()}
         fetcher={noEvents}
         terminalApi={api}
       />,
@@ -87,5 +89,32 @@ describe("SessionDetail", () => {
     await act(async () => {});
     expect(screen.getByText(/Subagents run inside their parent's process/)).toBeTruthy();
     expect(api.attach).not.toHaveBeenCalled();
+  });
+
+  it("shows the session's controls and opens the restarted session", async () => {
+    const store = new BoardStore();
+    act(() => {
+      store.push({
+        type: "snapshot",
+        cards: [card("s1", { state: "stopped" })],
+        seq: 1,
+        version: null,
+      });
+      store.flush();
+    });
+    const onOpen = vi.fn();
+    render(
+      <SessionDetail
+        store={store}
+        id="s1"
+        onClose={vi.fn()}
+        onOpen={onOpen}
+        controls={{ stop: vi.fn(), restart: vi.fn(async () => "s9") }}
+        fetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    await act(async () => {});
+    expect(onOpen).toHaveBeenCalledWith("s9");
   });
 });

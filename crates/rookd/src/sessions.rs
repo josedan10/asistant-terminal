@@ -108,6 +108,8 @@ pub enum SessionError {
     Unknown(String),
     #[error("session {0} is not running")]
     NotRunning(String),
+    #[error("session {0} is still running; stop it first")]
+    StillRunning(String),
     #[error("session {0} does not take input (structured output mode)")]
     NoInput(String),
     #[error(transparent)]
@@ -120,6 +122,7 @@ pub enum SessionError {
     Process(String),
 }
 
+#[derive(Clone)]
 pub struct StartRequest {
     pub agent: AgentKind,
     pub argv: Vec<String>,
@@ -145,6 +148,8 @@ pub struct Live {
     /// Whether the agent runs with an isolated profile.
     pub isolated: bool,
     pub adapter: Option<Adapter>,
+    /// How it was started, kept in memory only (it may carry env values) so it can be restarted.
+    request: StartRequest,
     machine: Mutex<Machine>,
     /// Scrollback; output is pushed and broadcast while holding this lock (no gap on attach).
     ring: Mutex<Ring>,
@@ -348,6 +353,7 @@ impl Manager {
             pid,
             isolated,
             adapter: req.adapter,
+            request: req.clone(),
             machine: Mutex::new(Machine::default()),
             ring: Mutex::new(Ring::new(RING_BYTES, RING_LINES)),
             out,
@@ -501,6 +507,40 @@ impl Manager {
         let _ =
             tokio::time::timeout(Duration::from_secs(5), exited.wait_for(Option::is_some)).await;
         Ok(level)
+    }
+
+    /// Stop a session now: no interrupt or terminate grace, straight to the kill step. For a
+    /// session that ignored a graceful stop.
+    pub async fn kill(&self, id: &str) -> Result<StopLevel, SessionError> {
+        let live = self.get(id)?;
+        if live.exited.borrow().is_some() {
+            return Ok(StopLevel::AlreadyExited);
+        }
+        live.stopping.store(true, Ordering::SeqCst);
+        let pid = live.pid;
+        let grace = Grace {
+            interrupt: Duration::ZERO,
+            terminate: Duration::ZERO,
+            kill: self.grace.kill,
+        };
+        let level = tokio::task::spawn_blocking(move || proctree::stop_tree(pid, grace))
+            .await
+            .map_err(|e| SessionError::Process(e.to_string()))?
+            .map_err(|e| SessionError::Process(e.to_string()))?;
+        let mut exited = live.exited.subscribe();
+        let _ =
+            tokio::time::timeout(Duration::from_secs(5), exited.wait_for(Option::is_some)).await;
+        Ok(level)
+    }
+
+    /// Start a new session from how `id` was started. Only for sessions this daemon ran (the
+    /// start request is not stored on disk) and only once they have ended.
+    pub async fn restart(&self, id: &str) -> Result<Arc<Live>, SessionError> {
+        let live = self.get(id)?;
+        if live.is_running() {
+            return Err(SessionError::StillRunning(id.into()));
+        }
+        self.start(live.request.clone()).await
     }
 
     /// Stop every running session concurrently (daemon shutdown), so shutdown takes one

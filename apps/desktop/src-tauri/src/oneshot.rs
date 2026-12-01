@@ -41,6 +41,15 @@ pub fn call_all(socket: &Path, calls: Vec<(&'static str, Value)>) -> Result<Valu
     Ok(last)
 }
 
+/// `sessions.stop` params: `force` is sent only when set.
+pub fn stop_params(session_id: &str, force: bool) -> Value {
+    let mut p = serde_json::json!({ "sessionId": session_id });
+    if force {
+        p["force"] = true.into();
+    }
+    p
+}
+
 /// `events.page` params: only the fields the caller set.
 pub fn page_params(session_id: &str, before_seq: Option<i64>, limit: Option<u32>) -> Value {
     let mut p = serde_json::json!({ "sessionId": session_id });
@@ -143,6 +152,15 @@ mod tests {
         assert!(
             !methods.contains(&"approvals.resolve".to_string()),
             "{methods:?}"
+        );
+    }
+
+    #[test]
+    fn stop_params_send_force_only_when_set() {
+        assert_eq!(stop_params("s1", false), json!({ "sessionId": "s1" }));
+        assert_eq!(
+            stop_params("s1", true),
+            json!({ "sessionId": "s1", "force": true })
         );
     }
 
