@@ -1,3 +1,4 @@
+mod board;
 mod overview;
 mod ready;
 
@@ -32,10 +33,38 @@ async fn daemon_overview() -> overview::Overview {
         })
 }
 
+/// The running board watcher's stop flag; a new watch replaces the old one.
+#[derive(Default)]
+struct Watcher(std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>);
+
+/// Stream the live board to the WebView through `on_event` until the page asks again or closes.
+#[tauri::command]
+fn board_watch(watcher: tauri::State<'_, Watcher>, on_event: tauri::ipc::Channel<board::Msg>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let previous = watcher
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(stop.clone());
+    if let Some(old) = previous {
+        old.store(true, Ordering::Relaxed);
+    }
+    std::thread::spawn(move || match rook_client::paths::Paths::resolve() {
+        Ok(paths) => board::watch(&paths.socket(), &stop, |m| on_event.send(m).is_ok()),
+        Err(e) => {
+            let _ = on_event.send(board::Msg::Offline {
+                error: Some(e.to_string()),
+            });
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let started = std::time::Instant::now();
     tauri::Builder::default()
+        .manage(Watcher::default())
         .setup(move |_app| {
             if bench_mode() {
                 eprintln!("{}", ready::setup_line(started.elapsed().as_millis()));
@@ -51,7 +80,11 @@ pub fn run() {
                 eprintln!("{}", ready::page_load_line(event, payload.url().as_str()));
             }
         })
-        .invoke_handler(tauri::generate_handler![app_ready, daemon_overview])
+        .invoke_handler(tauri::generate_handler![
+            app_ready,
+            daemon_overview,
+            board_watch
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Rook");
 }
