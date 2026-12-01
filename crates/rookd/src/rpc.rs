@@ -124,6 +124,14 @@ struct TailParams {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PageParams {
+    session_id: String,
+    before_seq: Option<i64>,
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
@@ -413,6 +421,27 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .await
                 .map_err(internal)?;
             Ok(serde_json::to_value(events).unwrap_or_default())
+        }
+        "events.page" => {
+            let PageParams {
+                session_id,
+                before_seq,
+                limit,
+            } = params(p)?;
+            let limit = limit.unwrap_or(100);
+            if limit == 0 || limit > MAX_TAIL {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    format!("limit must be 1..={MAX_TAIL}"),
+                ));
+            }
+            let page = ctx
+                .bus
+                .store()
+                .events_page_async(session_id, before_seq, limit as usize)
+                .await
+                .map_err(internal)?;
+            Ok(serde_json::to_value(page).unwrap_or_default())
         }
         "sessions.start" => {
             let req = start_params(params(p)?)?;
