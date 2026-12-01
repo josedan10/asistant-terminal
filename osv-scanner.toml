@@ -14,3 +14,18 @@ reason = "proc-macro-error unmaintained (informational). Build-time only, transi
 id = "RUSTSEC-2026-0543"
 ignoreUntil = 2027-02-27
 reason = "chrono unmaintained (informational), transitive. No known vulnerability. Track replacement upstream; re-check at ignoreUntil."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+ignoreUntil = 2027-02-27
+reason = "zvariant unmaintained (informational; merged into zbus 6). No known vulnerability. Transitive via tauri-plugin-notification -> notify-rust -> zbus 4 (Linux D-Bus notifications only). Re-check when the plugin moves to zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+ignoreUntil = 2027-02-27
+reason = "zbus_names unmaintained (informational; merged into zbus 6). No known vulnerability. Transitive via tauri-plugin-notification -> notify-rust -> zbus 4 (Linux D-Bus notifications only). Re-check when the plugin moves to zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+ignoreUntil = 2027-02-27
+reason = "zvariant_derive unmaintained (informational; merged into zbus 6). No known vulnerability. Transitive via tauri-plugin-notification -> notify-rust -> zbus 4 (Linux D-Bus notifications only). Re-check when the plugin moves to zbus 6."
