@@ -59,13 +59,16 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
     let store = Store::open_with(paths.db(), prices)?;
     let bus = Bus::new(store.clone(), 1024);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let manager = Arc::new(Manager::new(
-        bus.clone(),
-        policy,
-        Arc::new(KeepAwake::platform()),
-        Grace::default(),
-        context_profiles(),
-    ));
+    let manager = Arc::new(
+        Manager::new(
+            bus.clone(),
+            policy,
+            Arc::new(KeepAwake::platform()),
+            Grace::default(),
+            context_profiles(),
+        )
+        .with_policy_file(paths.policy()),
+    );
     let ctx = Arc::new(Ctx {
         bus,
         started: Instant::now(),
