@@ -37,3 +37,14 @@ fn report_json_has_every_schema_required_key() {
     let back: Report = serde_json::from_value(json).unwrap();
     assert_eq!(back, report);
 }
+
+#[test]
+fn idle_reports_omit_frame_fields_and_loaded_ones_carry_them() {
+    let idle = summarize(&[BTreeMap::from([(1, ("app".into(), MB))])]);
+    let json = serde_json::to_value(&idle).unwrap();
+    assert_eq!(json["scenario"], "idle");
+    assert!(json.get("frameP95Ms").is_none());
+    let loaded = serde_json::to_value(Report::example()).unwrap();
+    assert_eq!(loaded["scenario"], "loaded");
+    assert_eq!(loaded["frameP95Ms"], 18.2);
+}

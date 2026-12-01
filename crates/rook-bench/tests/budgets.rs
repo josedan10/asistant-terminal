@@ -34,3 +34,17 @@ fn every_budget_documents_its_reason() {
         assert!(reason.len() >= 20, "budget for {os} needs a real reason");
     }
 }
+
+#[test]
+fn loaded_budget_is_optional() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.toml");
+    std::fs::write(
+        &path,
+        "[linux]\nidle_mb = 1\ngate = true\nreason = \"r\"\n[macos]\nidle_mb = 2\nloaded_mb = 9\ngate = false\nreason = \"r\"\n",
+    )
+    .unwrap();
+    let b = rook_bench::budgets::Budgets::load(path.to_str().unwrap()).unwrap();
+    assert_eq!(b.for_os("linux").unwrap().loaded_mb, None);
+    assert_eq!(b.for_os("macos").unwrap().loaded_mb, Some(9.0));
+}

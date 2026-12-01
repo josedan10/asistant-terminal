@@ -34,6 +34,10 @@
     },
     "totalP50Mb": { "type": "number", "minimum": 0 },
     "totalMaxMb": { "type": "number", "minimum": 0 },
-    "gate": { "type": "string", "enum": ["pass", "warn", "fail"] }
+    "gate": { "type": "string", "enum": ["pass", "warn", "fail"] },
+    "scenario": { "type": "string", "enum": ["idle", "loaded"] },
+    "sessions": { "type": "integer", "minimum": 0 },
+    "frameP50Ms": { "type": "number", "minimum": 0 },
+    "frameP95Ms": { "type": "number", "minimum": 0 }
   }
 }
