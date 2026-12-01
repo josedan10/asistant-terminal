@@ -1,5 +1,5 @@
 mod board;
-mod plans;
+mod oneshot;
 mod ready;
 
 fn bench_mode() -> bool {
@@ -13,15 +13,41 @@ fn app_ready(ms: u64) {
     }
 }
 
-/// The latest plan-window readings (`usage.plans`). Runs the blocking IPC off the async runtime.
-#[tauri::command]
-async fn usage_plans() -> Result<serde_json::Value, String> {
-    let socket = rook_client::paths::Paths::resolve()
+fn socket() -> Result<std::path::PathBuf, String> {
+    Ok(rook_client::paths::Paths::resolve()
         .map_err(|e| e.to_string())?
-        .socket();
-    tauri::async_runtime::spawn_blocking(move || plans::fetch(&socket))
+        .socket())
+}
+
+/// One daemon call off the async runtime (the client is blocking).
+async fn oneshot(
+    method: &'static str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let socket = socket()?;
+    tauri::async_runtime::spawn_blocking(move || oneshot::call(&socket, method, params))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The latest plan-window readings (`usage.plans`).
+#[tauri::command]
+async fn usage_plans() -> Result<serde_json::Value, String> {
+    oneshot("usage.plans", serde_json::Value::Null).await
+}
+
+/// One page of a session's timeline (`events.page`), older than `before_seq` when given.
+#[tauri::command]
+async fn events_page(
+    session_id: String,
+    before_seq: Option<i64>,
+    limit: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    oneshot(
+        "events.page",
+        oneshot::page_params(&session_id, before_seq, limit),
+    )
+    .await
 }
 
 /// The running board watcher's stop flag; a new watch replaces the old one.
@@ -74,7 +100,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_ready,
             board_watch,
-            usage_plans
+            usage_plans,
+            events_page
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rook");
