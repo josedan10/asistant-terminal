@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use rook_adapters::acp::{AcpClient, grok_argv};
+use rook_adapters::mcp::McpServer;
 use rook_adapters::{Context, Out, PermissionAsk, StreamParser};
 use rook_protocol::{EventKind, Risk, SessionState, UsageSource, Validate};
 use serde_json::{Value, json};
@@ -293,6 +294,54 @@ fn without_turn_totals_response_usage_is_summed() {
         u.cost_source, None,
         "estimated later, if the model is priced"
     );
+}
+
+fn context_servers() -> Vec<McpServer> {
+    vec![
+        McpServer::stdio(
+            "rook-context",
+            "/opt/rookd",
+            &["context-mcp", "--root", "/work"],
+        ),
+        McpServer::http("context7", "https://mcp.context7.com/mcp"),
+    ]
+}
+
+// R12: the session gets Rook's MCP servers; Grok advertises HTTP support, so both go.
+#[test]
+fn session_new_offers_rooks_mcp_servers() {
+    let r = replay(AcpClient::new(ctx(), "find add").with_mcp_servers(context_servers()));
+    let new = r
+        .sent
+        .iter()
+        .find(|m| m["method"] == "session/new")
+        .unwrap();
+    assert_eq!(
+        new["params"]["mcpServers"],
+        json!([
+            {"name": "rook-context", "command": "/opt/rookd", "args": ["context-mcp", "--root", "/work"], "env": []},
+            {"type": "http", "name": "context7", "url": "https://mcp.context7.com/mcp", "headers": []}
+        ])
+    );
+}
+
+#[test]
+fn http_servers_are_withheld_from_agents_without_http_support() {
+    let mut p = AcpClient::new(ctx(), "x").with_mcp_servers(context_servers());
+    let init: Value = serde_json::from_str(&p.outgoing()[0]).unwrap();
+    p.feed(
+        &json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":false}}}})
+            .to_string(),
+    );
+    let new: Value = serde_json::from_str(&p.outgoing()[0]).unwrap();
+    assert_eq!(new["method"], "session/new");
+    let names: Vec<_> = new["params"]["mcpServers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["rook-context"]);
 }
 
 #[test]

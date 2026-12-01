@@ -90,7 +90,7 @@ improving the success rate.
 
 ## Rollout
 
-- **Phase 2:** isolated agent profiles, ignore lists, the rook code-nav MCP and Context7 injection for each adapter.
+- **Phase 2 (done):** isolated agent profiles, ignore lists, the rook code-nav MCP (`rook-context`: `repo_map`, `search`, `read_file`) and Context7 injection for each adapter. The repo map lists files in path order; ranking by the reference graph comes with the Context Packs.
 - **Phase 6:** Context Packs for backlog tasks (repo map + candidate files + decisions); the rook MCP.
 - **Phase 11:** decisions from memory feed the pack; context-efficiency metrics drive tuning.
 - **Later:** optional local semantic index. **No cloud RAG:** code and code embeddings never leave the device (see `RAG_MODULE.md`).

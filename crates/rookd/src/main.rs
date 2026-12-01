@@ -28,6 +28,13 @@ enum Cmd {
         #[command(subcommand)]
         action: ServiceAction,
     },
+    /// Serve the rook-context code-nav tools (MCP over stdio) for one project. Agents start this;
+    /// it needs no running daemon.
+    ContextMcp {
+        /// Project root: the tools only see in-scope files below it.
+        #[arg(long)]
+        root: std::path::PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -47,6 +54,9 @@ enum ServiceAction {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Cmd::ContextMcp { root } = &cli.cmd {
+        return context_mcp(root);
+    }
     let paths = match Paths::resolve() {
         Ok(p) => p,
         Err(e) => {
@@ -59,6 +69,27 @@ fn main() -> ExitCode {
         Cmd::Status => status(&paths),
         Cmd::Stop => stop(&paths),
         Cmd::Service { action } => service(&paths, action),
+        Cmd::ContextMcp { .. } => unreachable!("handled before resolving paths"),
+    }
+}
+
+fn context_mcp(root: &std::path::Path) -> ExitCode {
+    use rook_context::{mcp::Server, scope::Scope};
+    let scope = match Scope::new(root) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("rookd: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let stdin = std::io::stdin().lock();
+    let stdout = std::io::stdout().lock();
+    match Server::new(scope).serve(stdin, stdout) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("rookd: context-mcp: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

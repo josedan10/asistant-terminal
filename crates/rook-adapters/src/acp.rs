@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use rook_protocol::{EventKind, Risk, Role, SessionState, UsageEvent, UsageSource};
 use serde_json::{Value, json};
 
+use crate::mcp::{McpServer, acp_servers};
 use crate::{Context, Out, PermissionAsk, SUMMARY_MAX, StreamParser, TEXT_MAX, truncate};
 
 /// The ACP protocol version Rook speaks.
@@ -80,6 +81,10 @@ pub struct AcpClient {
     /// Fallback: every `response_completed`, summed.
     responses: Option<Tokens>,
     reported_garbage: bool,
+    /// MCP servers offered in `session/new`.
+    mcp_servers: Vec<McpServer>,
+    /// The agent accepts HTTP MCP servers (`mcpCapabilities.http`).
+    mcp_http: bool,
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -157,7 +162,15 @@ impl AcpClient {
             turns: Vec::new(),
             responses: None,
             reported_garbage: false,
+            mcp_servers: Vec::new(),
+            mcp_http: false,
         }
+    }
+
+    /// Offer these MCP servers to the agent's session.
+    pub fn with_mcp_servers(mut self, servers: Vec<McpServer>) -> Self {
+        self.mcp_servers = servers;
+        self
     }
 
     fn out(&self, session: &str, kind: EventKind) -> Out {
@@ -244,6 +257,10 @@ impl AcpClient {
         let result = v.get("result").cloned().unwrap_or(Value::Null);
         match call {
             Call::Initialize => {
+                self.mcp_http = result
+                    .pointer("/agentCapabilities/mcpCapabilities/http")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let offered: Vec<&str> = result
                     .get("authMethods")
                     .and_then(Value::as_array)
@@ -304,7 +321,10 @@ impl AcpClient {
         self.request(
             Call::NewSession,
             "session/new",
-            json!({ "cwd": self.ctx.cwd, "mcpServers": [] }),
+            json!({
+                "cwd": self.ctx.cwd,
+                "mcpServers": acp_servers(&self.mcp_servers, self.mcp_http),
+            }),
         );
     }
 

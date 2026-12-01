@@ -49,6 +49,9 @@ Each phase ends with something usable and the memory benchmark passing.
   for the model, plan windows and the usage of cancelled turns.
   **2C done**: generic ACP client (Grok as reference: subagent tree, reported cost) and the approvals inbox
   (`approvals.list` / `approvals.resolve`, policy tool rules, timeout and session end deny).
+  **2D done**: Context Broker v1: the shared ignore list (`.gitignore` + `.rookignore` + secret defaults), the
+  `rook-context` MCP server (`repo_map` with tree-sitter, `search` with ripgrep's engine, `read_file`), given to every
+  isolated Claude Code, `codex exec` and ACP session, and Context7 for projects opted in through the policy.
 
 ## Phase 2 – First structured adapters
 

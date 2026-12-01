@@ -49,7 +49,7 @@ fn env() -> Env {
         policy,
         common::mgr::noop_awake(),
         common::mgr::grace(),
-        Profiles::new(root.join("profiles")),
+        Profiles::default(),
     )
     .with_parent_env(parent);
     Env {

@@ -32,7 +32,7 @@ fn harness() -> Harness {
         common::mgr::policy(),
         common::mgr::noop_awake(),
         common::mgr::grace(),
-        rookd::profiles::Profiles::new(dir.path().join("profiles")),
+        rookd::profiles::Profiles::default(),
     );
     let ctx = Ctx {
         bus,

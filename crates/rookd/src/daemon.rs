@@ -64,7 +64,7 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         policy,
         Arc::new(KeepAwake::platform()),
         Grace::default(),
-        Profiles::new(paths.profiles()),
+        context_profiles(),
     ));
     let ctx = Arc::new(Ctx {
         bus,
@@ -110,6 +110,20 @@ async fn wait_for_signal() {
         }
         Err(_) => {
             let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
+/// Isolated agents start `rook-context` with this daemon's own binary (`rookd context-mcp`).
+fn context_profiles() -> Profiles {
+    // The agent runs the binary the daemon itself was started from.
+    // reason: MCP config must name this binary to serve context-mcp. review-by: 2027-05-30
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    match std::env::current_exe().and_then(|p| p.canonicalize()) {
+        Ok(exe) => Profiles::with_context_server(exe),
+        Err(e) => {
+            tracing::warn!(error = %e, "rookd binary not found; agents get no code-nav server");
+            Profiles::default()
         }
     }
 }

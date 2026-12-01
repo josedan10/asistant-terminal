@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rook_adapters::codex::Sandbox;
+use rook_adapters::mcp::McpServer;
 use rook_adapters::{Context, Out, PermissionAsk, StreamParser, acp, claude, codex};
 use rook_protocol::{AgentEvent, AgentKind, EventKind, SessionState};
 use serde::{Deserialize, Serialize};
@@ -79,11 +80,12 @@ impl Adapter {
         }
     }
 
-    fn parser(self, ctx: Context, prompt: &str) -> Box<dyn StreamParser> {
+    /// `servers` reach ACP agents through the protocol; the others got them on the command line.
+    fn parser(self, ctx: Context, prompt: &str, servers: Vec<McpServer>) -> Box<dyn StreamParser> {
         match self {
             Adapter::Claude => Box::new(claude::ClaudeParser::new(ctx)),
             Adapter::Codex => Box::new(codex::CodexParser::new(ctx)),
-            Adapter::Grok => Box::new(acp::AcpClient::new(ctx, prompt)),
+            Adapter::Grok => Box::new(acp::AcpClient::new(ctx, prompt).with_mcp_servers(servers)),
         }
     }
 
@@ -290,8 +292,15 @@ impl Manager {
         }
         let id = self.new_id();
         let child_env = env::build(self.parent_env.clone(), &id, &req.env)?;
+        // Isolated agents get Rook's MCP servers instead of the user's (R11/R12).
+        let servers = if req.isolate {
+            let context7 = self.policy.context7_for(&req.cwd);
+            self.profiles.servers(&req.cwd, context7)
+        } else {
+            Vec::new()
+        };
         let (argv, isolated) = if req.isolate {
-            let iso = self.profiles.isolate(&req.argv)?;
+            let iso = self.profiles.isolate(&req.argv, &servers);
             (iso.argv, iso.isolated)
         } else {
             (req.argv.clone(), false)
@@ -367,7 +376,7 @@ impl Manager {
                     bus: self.bus.clone(),
                     agent: req.agent,
                     adapter,
-                    parser: adapter.parser(ctx, req.prompt.as_deref().unwrap_or_default()),
+                    parser: adapter.parser(ctx, req.prompt.as_deref().unwrap_or_default(), servers),
                     stdout,
                     stdin: agent_stdin,
                     env: log_env.unwrap_or_default(),

@@ -5,6 +5,7 @@ pub mod acp;
 pub mod claude;
 pub mod codex;
 pub mod codex_log;
+pub mod mcp;
 
 pub use rook_protocol::AgentKind;
 use rook_protocol::EventKind;
