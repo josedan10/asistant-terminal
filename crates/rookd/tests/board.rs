@@ -253,8 +253,10 @@ async fn running_sessions_get_resource_samples() {
     assert_eq!(first["isolated"], false);
     assert!(first.get("rssBytes").is_none(), "{first}");
     let deadline = Instant::now() + Duration::from_secs(8);
+    // A process caught right after it spawned can sample at 0 bytes: keep sampling until the
+    // card shows real memory (each change is a new delta).
     let mut rss = None;
-    while rss.is_none() && Instant::now() < deadline {
+    while !rss.is_some_and(|r: u64| r > 0) && Instant::now() < deadline {
         h.ctx.sessions.sample();
         if let Some(d) = h.next("board.delta", 3).await
             && let Some(c) = d["cards"]
