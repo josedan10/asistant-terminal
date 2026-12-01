@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { StateBadge } from "./AgentCard.tsx";
 import { type BoardStore, useBoard } from "./board.ts";
+import type { Controls } from "./controls.ts";
 import { ended } from "./format.ts";
+import { SessionControls } from "./SessionControls.tsx";
 import { TerminalView } from "./TerminalView.tsx";
 import { Timeline } from "./Timeline.tsx";
 import type { TermHandle, TerminalApi } from "./terminal.ts";
@@ -17,6 +19,8 @@ export function SessionDetail({
   store,
   id,
   onClose,
+  onOpen,
+  controls,
   fetcher,
   terminalApi,
   createTerminal,
@@ -24,6 +28,9 @@ export function SessionDetail({
   store: BoardStore;
   id: string;
   onClose: () => void;
+  /** Open another session (the new one after a restart). */
+  onOpen: (id: string) => void;
+  controls?: Controls;
   fetcher?: FetchPage;
   terminalApi?: TerminalApi;
   createTerminal?: () => Promise<TermHandle>;
@@ -47,6 +54,7 @@ export function SessionDetail({
         <span className="font-medium">{card?.agent ?? "session"}</span>
         {card && <StateBadge card={card} />}
         <span className="truncate text-sm text-neutral-300">{card?.task ?? id}</span>
+        {card && <SessionControls card={card} controls={controls} onOpen={onOpen} />}
         <button
           type="button"
           aria-label="close session"

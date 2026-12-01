@@ -3,6 +3,7 @@ import { ApprovalsPanel } from "./ApprovalsPanel.tsx";
 import type { Fetcher } from "./approvals.ts";
 import { Board } from "./Board.tsx";
 import { type BoardStore, BoardStore as Store, useBoard, watchBoard } from "./board.ts";
+import type { Controls } from "./controls.ts";
 import { ended } from "./format.ts";
 import { PlansPanel } from "./PlansPanel.tsx";
 import type { Plans } from "./plans.ts";
@@ -50,6 +51,7 @@ export function App({
   timelineFetcher,
   autoOpen = false,
   approvalsFetcher,
+  controls,
 }: {
   start?: (store: BoardStore) => Promise<void>;
   plansFetcher?: () => Promise<Plans>;
@@ -57,6 +59,7 @@ export function App({
   /** Open the first running session's detail as soon as one exists (load benchmark). */
   autoOpen?: boolean;
   approvalsFetcher?: Fetcher;
+  controls?: Controls;
 }) {
   const [store] = useState(() => new Store());
   const [selected, setSelected] = useState<string | null>(null);
@@ -90,6 +93,8 @@ export function App({
               store={store}
               id={selected}
               onClose={() => setSelected(null)}
+              onOpen={setSelected}
+              controls={controls}
               fetcher={timelineFetcher}
             />
           </aside>
