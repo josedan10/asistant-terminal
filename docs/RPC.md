@@ -85,7 +85,7 @@ Notifications start after the attach reply, so the replay and the live output ha
 | -32012 | Unknown session                                                   |
 | -32013 | Session not running, or it takes no input (structured session)    |
 | -32014 | Unknown approval (already answered, timed out, or never existed)  |
-| -32015 | Unknown worktree                                                   |
+| -32015 | Unknown worktree                                                  |
 
 ## Session safety
 
