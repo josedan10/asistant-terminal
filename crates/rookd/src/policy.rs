@@ -15,6 +15,7 @@
 //! The list lives in the user's policy, so a repository cannot opt itself in.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use serde::{Deserialize, Serialize};
 
@@ -255,6 +256,57 @@ impl Policy {
     }
 }
 
+#[derive(thiserror::Error, Debug)]
+pub enum ChangeError {
+    #[error(transparent)]
+    Invalid(#[from] AllowError),
+    #[error(transparent)]
+    Save(#[from] PolicyError),
+}
+
+/// The live policy, shared by the daemon and every session worker, so a rule added while an
+/// agent is running applies to its next request. Changes are written to the file first.
+#[derive(Clone)]
+pub struct PolicyHandle {
+    inner: Arc<RwLock<Policy>>,
+    path: Option<Arc<PathBuf>>,
+}
+
+impl PolicyHandle {
+    pub fn new(policy: Policy) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(policy)),
+            path: None,
+        }
+    }
+
+    /// Persist changes to `path` (the user's policy.json).
+    pub fn with_file(mut self, path: PathBuf) -> Self {
+        self.path = Some(Arc::new(path));
+        self
+    }
+
+    pub fn read(&self) -> RwLockReadGuard<'_, Policy> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Allow `tool` (exact name). The file is written before the live policy changes, so a
+    /// failed write leaves both untouched. Returns whether anything changed.
+    pub fn allow_tool(&self, tool: &str, force: bool) -> Result<bool, ChangeError> {
+        let mut live = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let mut next = live.clone();
+        let changed = next.allow_tool(tool, force)?;
+        if changed {
+            if let Some(path) = &self.path {
+                next.save(path)?;
+            }
+            tracing::warn!(tool, "policy: tool allowed by the user");
+            *live = next;
+        }
+        Ok(changed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +397,34 @@ mod tests {
         }
         let files = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(files, 1, "no temp file left behind");
+    }
+
+    #[test]
+    fn the_handle_applies_changes_live_and_persists_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        let handle = PolicyHandle::new(Policy::default()).with_file(path.clone());
+        let other = handle.clone();
+        assert_eq!(other.read().decide_tool("Edit"), Decision::Ask);
+        assert!(handle.allow_tool("Edit", false).unwrap());
+        assert_eq!(other.read().decide_tool("Edit"), Decision::Allow);
+        assert_eq!(
+            Policy::load(&path).unwrap().decide_tool("Edit"),
+            Decision::Allow
+        );
+        assert!(!handle.allow_tool("Edit", false).unwrap());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_live_policy_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nope").join("policy.json");
+        let handle = PolicyHandle::new(Policy::default()).with_file(missing);
+        assert!(matches!(
+            handle.allow_tool("Edit", false),
+            Err(ChangeError::Save(_))
+        ));
+        assert_eq!(handle.read().decide_tool("Edit"), Decision::Ask);
     }
 
     #[test]
