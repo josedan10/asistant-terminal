@@ -69,6 +69,11 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// Skip live events up to `seq` (already covered by a snapshot read elsewhere).
+    pub fn skip_through(&mut self, seq: i64) {
+        self.last_seq = self.last_seq.max(seq);
+    }
+
     /// The next live event after the snapshot. `None` when the bus is gone.
     pub async fn next(&mut self) -> Option<BusItem> {
         loop {

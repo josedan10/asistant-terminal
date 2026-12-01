@@ -20,6 +20,7 @@ use tokio::task::AbortHandle;
 use crate::PROTOCOL_VERSION;
 use crate::approvals::ApprovalError;
 use crate::b64;
+use crate::board_feed;
 use crate::bus::Bus;
 use crate::sessions::{Adapter, Attach, Manager, SessionError, StartRequest};
 use crate::store::Scope;
@@ -53,6 +54,8 @@ pub struct ConnState {
     pub hello: bool,
     pub outbox: Option<mpsc::Sender<String>>,
     attached: HashMap<String, AbortHandle>,
+    /// The live board feed (`board.subscribe`), at most one per connection.
+    board: Option<AbortHandle>,
     after_reply: Vec<oneshot::Sender<()>>,
 }
 
@@ -62,6 +65,7 @@ impl ConnState {
             hello: false,
             outbox: Some(outbox),
             attached: HashMap::new(),
+            board: None,
             after_reply: Vec::new(),
         }
     }
@@ -82,6 +86,9 @@ impl Drop for ConnState {
     fn drop(&mut self) {
         for task in self.attached.values() {
             task.abort();
+        }
+        if let Some(board) = &self.board {
+            board.abort();
         }
     }
 }
@@ -134,6 +141,12 @@ struct PageParams {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoParams {}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BoardParams {
+    limit: Option<u32>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -536,6 +549,43 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
             let task = tokio::spawn(forward(session_id.clone(), attach, outbox, wait));
             conn.attached.insert(session_id, task.abort_handle());
             Ok(json!({ "state": state, "replay": replay }))
+        }
+        "board.subscribe" => {
+            let BoardParams { limit } = params(p)?;
+            let roots = limit.map_or(board_feed::DEFAULT_ROOTS, |l| l as usize);
+            if roots == 0 || roots > board_feed::MAX_ROOTS {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    format!("limit must be 1..={}", board_feed::MAX_ROOTS),
+                ));
+            }
+            let Some(outbox) = conn.outbox.clone() else {
+                return Err(RpcError::new(
+                    INTERNAL_ERROR,
+                    "this connection cannot stream",
+                ));
+            };
+            if conn.board.is_some() {
+                return Err(RpcError::new(INVALID_PARAMS, "already subscribed"));
+            }
+            let feed = board_feed::Feed::open(ctx.bus.clone(), ctx.sessions.clone(), roots)
+                .await
+                .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
+            let snapshot = feed.snapshot();
+            let (go, wait) = oneshot::channel();
+            conn.after_reply.push(go);
+            conn.board = Some(tokio::spawn(feed.run(outbox, wait)).abort_handle());
+            Ok(serde_json::to_value(snapshot).unwrap_or_default())
+        }
+        "board.unsubscribe" => {
+            let NoParams {} = params(p)?;
+            match conn.board.take() {
+                Some(task) => {
+                    task.abort();
+                    Ok(json!({ "ok": true }))
+                }
+                None => Err(RpcError::new(INVALID_PARAMS, "not subscribed")),
+            }
         }
         "sessions.detach" => {
             let SessionParams { session_id } = params(p)?;

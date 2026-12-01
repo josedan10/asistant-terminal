@@ -8,6 +8,7 @@ pub mod approvals;
 pub mod awake;
 pub mod b64;
 pub mod board;
+pub mod board_feed;
 pub mod bus;
 pub mod daemon;
 pub mod env;
