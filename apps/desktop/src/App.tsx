@@ -46,13 +46,23 @@ export function App({
   start = watchBoard,
   plansFetcher,
   timelineFetcher,
+  autoOpen = false,
 }: {
   start?: (store: BoardStore) => Promise<void>;
   plansFetcher?: () => Promise<Plans>;
   timelineFetcher?: FetchPage;
+  /** Open the first running session's detail as soon as one exists (load benchmark). */
+  autoOpen?: boolean;
 }) {
   const [store] = useState(() => new Store());
   const [selected, setSelected] = useState<string | null>(null);
+  const first = useBoard(store, (s) => {
+    for (const c of s.cards.values()) if (!c.parentId && !ended(c.state)) return c.id;
+    return null;
+  });
+  useEffect(() => {
+    if (autoOpen && first) setSelected((cur) => cur ?? first);
+  }, [autoOpen, first]);
   useEffect(() => {
     void start(store);
     return () => store.dispose();
