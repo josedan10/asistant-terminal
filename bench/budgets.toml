@@ -4,9 +4,9 @@
 
 [linux]
 idle_mb = 220
-loaded_mb = 330
+loaded_mb = 250
 gate = true
-reason = "Baseline: measured 199.7 MB PSS on the GitHub ubuntu-26.04 x86 runner (xvfb, WEBKIT_DISABLE_DMABUF_RENDERER=1; WebKitGTK web process dominates) + ~10% headroom. Gates regressions; reduction to 120 MB tracked in ROADMAP (Linux memory work). Approved 2026-11-28. loaded_mb (10 streaming sessions + 1 terminal, Phase 3 exit) is the idle baseline + ~110 MB headroom: first CI measurement pending, tighten toward the 250 MB target with evidence."
+reason = "Baseline: measured 199.7 MB PSS on the GitHub ubuntu-26.04 x86 runner (xvfb, WEBKIT_DISABLE_DMABUF_RENDERER=1; WebKitGTK web process dominates) + ~10% headroom. Gates regressions; reduction to 120 MB tracked in ROADMAP (Linux memory work). Approved 2026-11-28. loaded_mb (10 streaming sessions + 1 terminal, Phase 3 exit): measured 219.3 MB PSS on the same runner (PR #23, 2026-12-01) + ~14% headroom = the 250 MB target."
 
 [macos]
 idle_mb = 120
