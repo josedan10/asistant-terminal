@@ -3,17 +3,22 @@
 //! All writes go through a single thread that owns the read-write connection, so there is never
 //! write contention. Reads open short-lived read-only connections (WAL allows them concurrently).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use rook_protocol::{AgentEvent, EventKind, PlanUsageSnapshot, UsageEvent, UsageSource};
+use rook_protocol::{
+    AgentEvent, AgentKind, CardTokens, EventKind, PlanUsageSnapshot, SessionCard, SessionState,
+    UsageEvent, UsageSource,
+};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::board::UsageTotals;
 use crate::prices::PriceTable;
 
 /// Ordered schema migrations. Index `i` upgrades `user_version` from `i` to `i + 1`.
@@ -386,6 +391,287 @@ impl Store {
             .await
             .map_err(|e| StoreError::Join(e.to_string()))?
     }
+}
+
+/// Ids per SQL statement when a query takes a list (well under SQLite's variable limit).
+const ID_CHUNK: usize = 500;
+
+fn placeholders(n: usize) -> String {
+    vec!["?"; n].join(",")
+}
+
+/// A serde enum from its wire name, or `fallback` for names this build does not know.
+fn from_wire<T: serde::de::DeserializeOwned>(name: &str, fallback: T) -> T {
+    serde_json::from_value(serde_json::Value::String(name.into())).unwrap_or(fallback)
+}
+
+/// One page of a session's events, oldest first, and where the previous page ends.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EventPage {
+    pub events: Vec<StoredEvent>,
+    /// Pass as `beforeSeq` for older events; `None` when this page reaches the first event.
+    pub next_before: Option<i64>,
+}
+
+impl Store {
+    /// Cards for the newest `max_roots` root sessions and all their subagents, with usage
+    /// totals, current step and last error, plus the newest event `seq` they include. Read in
+    /// one transaction, so the cards and the `seq` agree.
+    pub fn board(&self, max_roots: usize) -> Result<(Vec<SessionCard>, i64), StoreError> {
+        let conn = self.read_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let seq: i64 =
+            tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))?;
+        let mut stmt = tx.prepare(
+            "WITH RECURSIVE roots(id) AS (
+               SELECT id FROM sessions WHERE parent_id IS NULL
+               ORDER BY updated_at DESC, id DESC LIMIT ?1
+             ),
+             tree(id, root) AS (
+               SELECT id, id FROM roots
+               UNION
+               SELECT s.id, tree.root FROM sessions s JOIN tree ON s.parent_id = tree.id
+             )
+             SELECT s.id, s.parent_id, tree.root, s.agent, s.state, s.cwd, s.model, s.task,
+                    s.created_at, s.updated_at
+             FROM tree JOIN sessions s ON s.id = tree.id
+             ORDER BY s.created_at ASC, s.id ASC",
+        )?;
+        let rows = stmt.query_map(params![max_roots as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, i64>(9)?,
+            ))
+        })?;
+        let mut cards: Vec<SessionCard> = Vec::new();
+        for row in rows {
+            let (id, parent, root, agent, state, cwd, model, task, created, updated) = row?;
+            let mut card = SessionCard::new(
+                id,
+                parent,
+                from_wire(&agent, AgentKind::Generic),
+                created.max(0) as u64,
+            );
+            card.root_id = root;
+            card.state = from_wire(&state, SessionState::Queued);
+            card.cwd = cwd;
+            card.model = model;
+            card.task = task;
+            card.updated_at = updated.max(0) as u64;
+            cards.push(card);
+        }
+        drop(stmt);
+        let ids: Vec<String> = cards.iter().map(|c| c.id.clone()).collect();
+        let usage = session_usage(&tx, &ids)?;
+        let steps = latest_payloads(&tx, &ids, &["tool_call", "progress", "finished"])?;
+        let errors = latest_payloads(&tx, &ids, &["error"])?;
+        let index: HashMap<String, usize> = cards
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.id.clone(), i))
+            .collect();
+        for i in 0..cards.len() {
+            if let Some(p) = cards[i].parent_id.clone()
+                && let Some(&pi) = index.get(&p)
+            {
+                let child = cards[i].id.clone();
+                cards[pi].children.push(child);
+            }
+        }
+        for card in &mut cards {
+            if let Some(u) = usage.get(&card.id) {
+                card.tokens = u.tokens;
+                card.cost_usd = u.cost_usd;
+                card.cost_estimated_usd = u.cost_estimated_usd;
+                card.unpriced_turns = u.unpriced_turns;
+            }
+            let live = !matches!(
+                card.state,
+                SessionState::Done | SessionState::Failed | SessionState::Stopped
+            );
+            card.step = steps
+                .get(&card.id)
+                .filter(|_| live)
+                .and_then(|e| match &e.kind {
+                    EventKind::ToolCall { name, summary, .. } if summary.is_empty() => {
+                        Some(name.clone())
+                    }
+                    EventKind::ToolCall { name, summary, .. } => Some(format!("{name}: {summary}")),
+                    EventKind::Progress { step, .. } => step.clone(),
+                    _ => None,
+                })
+                .map(|s| cut(&s, crate::board::STEP_MAX));
+            card.last_error = errors.get(&card.id).and_then(|e| match &e.kind {
+                EventKind::Error { message } => Some(cut(message, crate::board::ERROR_MAX)),
+                _ => None,
+            });
+        }
+        tx.commit()?;
+        Ok((cards, seq))
+    }
+
+    pub async fn board_async(
+        &self,
+        max_roots: usize,
+    ) -> Result<(Vec<SessionCard>, i64), StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.board(max_roots))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
+
+    /// Usage totals per session (all models summed), from the session rollups.
+    pub fn session_usage(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, UsageTotals>, StoreError> {
+        let conn = self.read_conn()?;
+        session_usage(&conn, ids)
+    }
+
+    pub async fn session_usage_async(
+        &self,
+        ids: Vec<String>,
+    ) -> Result<HashMap<String, UsageTotals>, StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.session_usage(&ids))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
+
+    /// Up to `limit` events of a session before `before` (newest when `None`), oldest first.
+    pub fn events_page(
+        &self,
+        session_id: &str,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<EventPage, StoreError> {
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT seq, payload FROM events
+             WHERE session_id = ?1 AND (?2 IS NULL OR seq < ?2)
+             ORDER BY seq DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![session_id, before, limit as i64 + 1], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut events = rows
+            .map(|row| {
+                let (seq, payload) = row?;
+                Ok(StoredEvent {
+                    seq,
+                    event: serde_json::from_str(&payload)?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let more = events.len() > limit;
+        events.truncate(limit);
+        events.reverse();
+        let next_before = more.then(|| events.first().map(|e| e.seq)).flatten();
+        Ok(EventPage {
+            events,
+            next_before,
+        })
+    }
+
+    pub async fn events_page_async(
+        &self,
+        session_id: String,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<EventPage, StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.events_page(&session_id, before, limit))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
+}
+
+fn cut(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+fn session_usage(
+    conn: &Connection,
+    ids: &[String],
+) -> Result<HashMap<String, UsageTotals>, StoreError> {
+    let mut out = HashMap::new();
+    for chunk in ids.chunks(ID_CHUNK) {
+        let sql = format!(
+            "SELECT key, SUM(input_tokens), SUM(output_tokens), SUM(cache_read), SUM(cache_write),
+                    SUM(reasoning), SUM(cost_usd), SUM(cost_estimated_usd), SUM(unpriced_turns)
+             FROM usage_rollup WHERE scope = 'session' AND key IN ({}) GROUP BY key",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |r| {
+            let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
+            Ok((
+                r.get::<_, String>(0)?,
+                UsageTotals {
+                    tokens: CardTokens {
+                        input: n(1)?,
+                        output: n(2)?,
+                        cache_read: n(3)?,
+                        cache_write: n(4)?,
+                        reasoning: n(5)?,
+                    },
+                    cost_usd: r.get(6)?,
+                    cost_estimated_usd: r.get(7)?,
+                    unpriced_turns: n(8)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (key, totals) = row?;
+            out.insert(key, totals);
+        }
+    }
+    Ok(out)
+}
+
+/// The newest event of one of `kinds` for each session.
+fn latest_payloads(
+    conn: &Connection,
+    ids: &[String],
+    kinds: &[&str],
+) -> Result<HashMap<String, AgentEvent>, StoreError> {
+    let mut out = HashMap::new();
+    for chunk in ids.chunks(ID_CHUNK) {
+        let sql = format!(
+            "SELECT session_id, payload FROM events WHERE seq IN (
+               SELECT MAX(seq) FROM events
+               WHERE session_id IN ({}) AND kind IN ({})
+               GROUP BY session_id)",
+            placeholders(chunk.len()),
+            placeholders(kinds.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let args = chunk
+            .iter()
+            .map(String::as_str)
+            .chain(kinds.iter().copied());
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, payload) = row?;
+            out.insert(id, serde_json::from_str(&payload)?);
+        }
+    }
+    Ok(out)
 }
 
 fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, prices: PriceTable) {

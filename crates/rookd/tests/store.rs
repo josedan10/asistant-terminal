@@ -134,3 +134,162 @@ async fn append_after_close_fails_cleanly() {
         Err(StoreError::Closed)
     ));
 }
+
+fn ev(
+    session: &str,
+    parent: Option<&str>,
+    ts: u64,
+    kind: rook_protocol::EventKind,
+) -> rook_protocol::AgentEvent {
+    rook_protocol::AgentEvent {
+        session_id: session.into(),
+        parent_id: parent.map(String::from),
+        agent: rook_protocol::AgentKind::Claude,
+        ts,
+        kind,
+    }
+}
+
+// 3A S2.1: the board is built from stored sessions, their subagents, usage, steps and errors.
+#[tokio::test]
+async fn board_has_the_newest_roots_with_subagents_usage_steps_and_errors() {
+    use rook_protocol::{EventKind, UsageEvent, UsageSource};
+    let (_d, path) = db();
+    let store = Store::open(&path).unwrap();
+    store.append(started("old", 1)).await.unwrap();
+    store
+        .append(state("old", 2, SessionState::Done))
+        .await
+        .unwrap();
+    store.append(started("s1", 10)).await.unwrap();
+    store
+        .append(state("s1", 11, SessionState::Running))
+        .await
+        .unwrap();
+    store
+        .append(ev(
+            "s1:a",
+            Some("s1"),
+            12,
+            EventKind::State {
+                state: SessionState::Running,
+            },
+        ))
+        .await
+        .unwrap();
+    store
+        .append(ev(
+            "s1",
+            None,
+            13,
+            EventKind::ToolCall {
+                id: "c1".into(),
+                name: "Bash".into(),
+                summary: "ls".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    store
+        .append(ev(
+            "s1:a",
+            Some("s1"),
+            14,
+            EventKind::Error {
+                message: "boom".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    let usage = |input, cost| {
+        EventKind::Usage(UsageEvent {
+            model: Some("claude-sonnet-5-5".into()),
+            input_tokens: input,
+            output_tokens: 10,
+            cache_read_tokens: Some(5),
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: cost,
+            cost_source: cost.map(|_| UsageSource::Reported),
+        })
+    };
+    store
+        .append(ev("s1", None, 15, usage(100, Some(0.5))))
+        .await
+        .unwrap();
+    store
+        .append(ev("s1", None, 16, usage(50, None)))
+        .await
+        .unwrap();
+    let last = store.append(message("s1", 17, "hi")).await.unwrap();
+
+    let (cards, seq) = store.board(1).unwrap();
+    assert_eq!(seq, last);
+    let ids: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["s1", "s1:a"], "only the newest root and its subagent");
+    let root = &cards[0];
+    assert_eq!(root.children, ["s1:a"]);
+    assert_eq!(root.state, SessionState::Running);
+    assert_eq!(root.cwd, "/work");
+    assert_eq!(root.step.as_deref(), Some("Bash: ls"));
+    assert_eq!(root.tokens.input, 150);
+    assert_eq!(root.tokens.output, 20);
+    assert_eq!(root.tokens.cache_read, 10);
+    assert_eq!(root.cost_usd, 0.5);
+    assert!(
+        root.cost_estimated_usd > 0.0,
+        "the unreported turn is estimated"
+    );
+    assert_eq!(cards[1].root_id, "s1");
+    assert_eq!(cards[1].last_error.as_deref(), Some("boom"));
+
+    let (all, _) = store.board(10).unwrap();
+    let old = all.iter().find(|c| c.id == "old").unwrap();
+    assert_eq!(old.state, SessionState::Done);
+    assert_eq!(old.step, None);
+    store.close().await;
+}
+
+// 3A R3: events.page pages backwards from the newest event.
+#[tokio::test]
+async fn event_pages_go_backwards_oldest_first() {
+    let (_d, path) = db();
+    let store = Store::open(&path).unwrap();
+    let mut seqs = Vec::new();
+    for i in 0..5 {
+        seqs.push(
+            store
+                .append(message("s1", i, &format!("m{i}")))
+                .await
+                .unwrap(),
+        );
+        store.append(message("s2", i, "other")).await.unwrap();
+    }
+    let p1 = store.events_page("s1", None, 2).unwrap();
+    assert_eq!(
+        p1.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        seqs[3..]
+    );
+    assert_eq!(p1.next_before, Some(seqs[3]));
+    let p2 = store.events_page("s1", p1.next_before, 2).unwrap();
+    assert_eq!(
+        p2.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        seqs[1..3]
+    );
+    let p3 = store.events_page("s1", p2.next_before, 2).unwrap();
+    assert_eq!(
+        p3.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        seqs[..1]
+    );
+    assert_eq!(p3.next_before, None);
+    let exact = store.events_page("s1", None, 5).unwrap();
+    assert_eq!((exact.events.len(), exact.next_before), (5, None));
+    assert!(
+        store
+            .events_page("nope", None, 5)
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    store.close().await;
+}
