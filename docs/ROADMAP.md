@@ -90,6 +90,11 @@ Progress: **4A done**: the approvals inbox. Permission requests waiting on the u
 agent, tool, action, risk and a countdown to the automatic denial; Allow, Deny, or "Always allow <tool>", which adds an
 exact-name rule to `policy.json` (user-only `policy.allow`, atomic 0600 write, applied to running sessions at once).
 Requests an agent can't be allowed to continue can only be denied.
+**4B done**: session controls in the detail view: Stop (graceful), Kill (asks twice; skips the grace steps) and Restart
+(a new session from how the ended one started; available for sessions this daemon ran, since the start request, which
+may carry env values, is never written to disk). Replying to a structured session (claude/codex/grok) is deferred:
+those agents run one turn per process, so a reply needs a multi-turn session model; PTY sessions already take input in
+the terminal tab.
 
 - Approvals inbox enforced by the policy engine (not the model); command allowlists; reply/send input, stop/kill/restart
 - New-session launcher with a git worktree per agent
