@@ -227,4 +227,67 @@ describe("App", () => {
       approval: false,
     });
   });
+
+  it("opens the command bar with Ctrl+K and runs a command", async () => {
+    let store: BoardStore | undefined;
+    const controls = { stop: vi.fn(async () => undefined), restart: vi.fn(async () => "s2") };
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        controls={controls}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
+    act(() => {
+      store?.push({
+        type: "snapshot",
+        cards: [card("s1", { task: "fix login" })],
+        seq: 1,
+        version: null,
+      });
+      store?.flush();
+    });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = screen.getByLabelText("command");
+    fireEvent.change(input, { target: { value: "stop" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await act(async () => {});
+    expect(controls.stop).toHaveBeenCalledWith("s1", false);
+    expect(screen.queryByRole("dialog", { name: "command bar" })).toBeNull();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(screen.getByRole("dialog", { name: "command bar" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(screen.queryByRole("dialog", { name: "command bar" })).toBeNull();
+  });
+
+  it("opens a session from the command bar", async () => {
+    let store: BoardStore | undefined;
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
+    act(() => {
+      store?.push({
+        type: "snapshot",
+        cards: [card("s1", { task: "fix login" })],
+        seq: 1,
+        version: null,
+      });
+      store?.flush();
+    });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = screen.getByLabelText("command");
+    fireEvent.change(input, { target: { value: "open fix" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: "session s1" })).toBeTruthy();
+  });
 });

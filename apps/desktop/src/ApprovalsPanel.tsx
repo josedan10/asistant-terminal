@@ -77,7 +77,12 @@ export function ApprovalsPanel({
   const { items, error, resolve } = useApprovals(store, fetcher, resolver);
   if (items.length === 0 && !error) return null;
   return (
-    <section aria-label="approvals" className="flex flex-col gap-2 px-6 pb-3">
+    <section
+      id="approvals"
+      tabIndex={-1}
+      aria-label="approvals"
+      className="flex flex-col gap-2 px-6 pb-3 outline-none"
+    >
       <h2 className="text-sm font-semibold text-amber-300">{items.length} awaiting approval</h2>
       {error && (
         <p role="alert" className="text-xs text-red-400">
