@@ -36,6 +36,14 @@ pub struct UsageTotals {
     pub unpriced_turns: u64,
 }
 
+/// What the sampler knows about one live session.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Resources {
+    pub rss_bytes: Option<u64>,
+    pub cpu_pct: Option<f32>,
+    pub isolated: bool,
+}
+
 pub struct Board {
     cards: BTreeMap<String, SessionCard>,
     /// Pending approval id → the session that asked.
@@ -238,11 +246,12 @@ impl Board {
         }
     }
 
-    /// Resource samples for the live sessions; sessions not in `live` lose theirs.
-    pub fn set_resources(&mut self, live: &HashMap<String, (u64, f32, bool)>) {
+    /// Resource samples for the live sessions (`None` until the sampler measured them);
+    /// sessions not in `live` lose theirs.
+    pub fn set_resources(&mut self, live: &HashMap<String, Resources>) {
         for (id, card) in &mut self.cards {
             let (rss, cpu, isolated) = match live.get(id) {
-                Some((rss, cpu, iso)) => (Some(*rss), Some(*cpu), Some(*iso)),
+                Some(r) => (r.rss_bytes, r.cpu_pct, Some(r.isolated)),
                 None => (None, None, card.isolated),
             };
             if (card.rss_bytes, card.cpu_pct, card.isolated) != (rss, cpu, isolated) {
@@ -485,7 +494,14 @@ mod tests {
         assert_eq!(b.take_delta().unwrap().cards[0].cost_usd, 0.5);
         b.set_usage("s1", u);
         assert!(b.take_delta().is_none());
-        let live = HashMap::from([("s1".to_string(), (1024u64, 2.0f32, true))]);
+        let live = HashMap::from([(
+            "s1".to_string(),
+            Resources {
+                rss_bytes: Some(1024),
+                cpu_pct: Some(2.0),
+                isolated: true,
+            },
+        )]);
         b.set_resources(&live);
         assert_eq!(b.take_delta().unwrap().cards[0].rss_bytes, Some(1024));
         b.set_resources(&live);

@@ -247,8 +247,11 @@ async fn running_sessions_get_resource_samples() {
         })
         .await
         .unwrap();
-    h.ctx.sessions.sample();
-    h.subscribe().await;
+    // Not sampled yet: the card is there, with no memory figure.
+    let snap = h.subscribe().await;
+    let first = card(&snap["cards"], &live.id);
+    assert_eq!(first["isolated"], false);
+    assert!(first.get("rssBytes").is_none(), "{first}");
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut rss = None;
     while rss.is_none() && Instant::now() < deadline {

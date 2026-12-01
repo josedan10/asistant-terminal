@@ -16,7 +16,7 @@ use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 
-use crate::board::Board;
+use crate::board::{Board, Resources};
 use crate::bus::{Bus, BusError, BusItem, Subscription};
 use crate::rpc::notification;
 use crate::sessions::Manager;
@@ -47,11 +47,20 @@ pub struct Feed {
     seq: i64,
 }
 
-fn resources(sessions: &Manager) -> HashMap<String, (u64, f32, bool)> {
+/// Live sessions' resources; a session the sampler has not measured yet has none.
+fn resources(sessions: &Manager) -> HashMap<String, Resources> {
     sessions
         .live()
         .into_iter()
-        .map(|l| (l.id, (l.usage.rss_bytes, l.usage.cpu_pct, l.isolated)))
+        .map(|l| {
+            let sampled = l.usage.processes > 0;
+            let r = Resources {
+                rss_bytes: sampled.then_some(l.usage.rss_bytes),
+                cpu_pct: sampled.then_some(l.usage.cpu_pct),
+                isolated: l.isolated,
+            };
+            (l.id, r)
+        })
         .collect()
 }
 
