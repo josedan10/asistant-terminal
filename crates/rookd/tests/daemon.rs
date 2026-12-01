@@ -332,6 +332,60 @@ fn sessions_over_the_socket_with_policy_clean_env_and_shutdown() {
     );
 }
 
+// 3A R2/R4: a viewer subscribes over the real socket and sees a new session arrive as a delta,
+// while calls on the same connection still get their replies.
+#[test]
+fn the_board_streams_over_the_socket() {
+    let h = home();
+    std::fs::write(
+        h.path().join("policy.json"),
+        r#"{"rules":[{"command":"sh","decision":"allow"}]}"#,
+    )
+    .unwrap();
+    let mut d = Daemon::start(h.path());
+    let mut viewer = d.client();
+    let snapshot = viewer.call("board.subscribe", json!({})).unwrap();
+    assert_eq!(snapshot["cards"], json!([]));
+    let cwd = h.path().canonicalize().unwrap();
+    let r = d
+        .client()
+        .call(
+            "sessions.start",
+            json!({ "agent": "generic", "command": ["sh", "-c", "sleep 300"], "cwd": cwd, "task": "watch me" }),
+        )
+        .unwrap();
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = None;
+    while seen.is_none() && Instant::now() < deadline {
+        if let Some(n) = viewer
+            .read_notification(Duration::from_millis(500))
+            .unwrap()
+        {
+            assert_eq!(n.method, "board.delta");
+            seen = n.params["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == id.as_str() && c["state"] == "running")
+                .cloned();
+        }
+    }
+    let card = seen.expect("the new session reached the viewer");
+    assert_eq!(card["task"], "watch me");
+    // A call on the subscribed connection still gets its own reply.
+    assert_eq!(
+        viewer.call("daemon.status", Value::Null).unwrap()["running"],
+        1
+    );
+    assert_eq!(
+        viewer.call("board.unsubscribe", Value::Null).unwrap()["ok"],
+        true
+    );
+    assert!(d.cli("stop").status.success());
+    assert!(d.wait_exit().success());
+}
+
 // R15: the service dry run renders the unit for this platform and changes nothing.
 #[test]
 fn service_install_dry_run_prints_the_plan_only() {
