@@ -152,10 +152,13 @@ impl Client {
         if let Some(n) = self.queued.pop_front() {
             return Ok(Some(n));
         }
-        self.writer
-            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+        // On macOS, changing the timeout of a socket the daemon already closed fails (EINVAL);
+        // the read below then reports the real state (end of stream), so that error is ignored.
+        let _ = self
+            .writer
+            .set_read_timeout(Some(wait.max(Duration::from_millis(1))));
         let line = self.read_line();
-        self.writer.set_read_timeout(Some(REPLY_TIMEOUT))?;
+        let _ = self.writer.set_read_timeout(Some(REPLY_TIMEOUT));
         let line = match line {
             Ok(l) => l,
             Err(e) if timed_out(&e) => return Ok(None),
@@ -258,7 +261,10 @@ mod tests {
                 other => break other,
             }
         };
-        assert!(matches!(gone, Err(ClientError::Io(_))), "{gone:?}");
+        assert!(
+            matches!(&gone, Err(ClientError::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof),
+            "{gone:?}"
+        );
     }
 
     #[test]
