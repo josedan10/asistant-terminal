@@ -217,6 +217,7 @@ fn terminal_detach(terminals: tauri::State<'_, Terminals>, session_id: String) {
 pub fn run() {
     let started = std::time::Instant::now();
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(Watcher::default())
         .manage(Terminals::default())
         .setup(move |_app| {
