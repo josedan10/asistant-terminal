@@ -174,6 +174,66 @@ async fn stop_escalates_to_kill_for_a_stubborn_tree() {
     bus.store().close().await;
 }
 
+// 4B R5: kill skips the grace steps and ends a tree that ignores INT and TERM.
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_ends_a_stubborn_tree_without_the_grace_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let (m, bus) = manager(dir.path(), noop_awake());
+    let script = "trap '' INT TERM; sleep 300 & echo child=$!; while :; do sleep 1; done";
+    let live = m.start(sh(dir.path(), script)).await.unwrap();
+    let mut a = m.attach(&live.id).unwrap();
+    let replay = a.replay.clone();
+    let out = read_until(&mut a, replay, "\n").await;
+    let child: u32 = out
+        .split("child=")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no child pid in {out:?}"));
+
+    assert_eq!(m.kill(&live.id).await.unwrap(), StopLevel::Kill);
+    assert_eq!(live.state(), SessionState::Stopped);
+    assert!(!pid_alive(live.pid) && !pid_alive(child));
+    assert_eq!(m.kill(&live.id).await.unwrap(), StopLevel::AlreadyExited);
+    assert!(matches!(
+        m.kill("nope").await,
+        Err(SessionError::Unknown(_))
+    ));
+    bus.store().close().await;
+}
+
+// 4B R6: an ended session restarts as a new session with the same command, cwd and task.
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_runs_the_same_request_again_once_it_has_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let (m, bus) = manager(dir.path(), noop_awake());
+    let first = m.start(sh(dir.path(), "echo again; read x")).await.unwrap();
+    wait_state(&m, &first.id, SessionState::Running).await;
+    assert!(matches!(
+        m.restart(&first.id).await,
+        Err(SessionError::StillRunning(_))
+    ));
+    m.stop(&first.id).await.unwrap();
+    wait_state(&m, &first.id, SessionState::Stopped).await;
+
+    let second = m.restart(&first.id).await.unwrap();
+    assert_ne!(second.id, first.id);
+    let mut a = m.attach(&second.id).unwrap();
+    let replay = a.replay.clone();
+    read_until(&mut a, replay, "again").await;
+    let tail = bus.store().tail(Some(&second.id), 20).unwrap();
+    assert!(tail.iter().any(|s| matches!(
+        &s.event.kind,
+        EventKind::Started { task: Some(t), .. } if t == "test"
+    )));
+    assert!(matches!(
+        m.restart("nope").await,
+        Err(SessionError::Unknown(_))
+    ));
+    m.stop(&second.id).await.unwrap();
+    bus.store().close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cooperative_process_stops_on_interrupt() {
     let dir = tempfile::tempdir().unwrap();

@@ -213,6 +213,7 @@ fn session_error(e: SessionError) -> RpcError {
         SessionError::NeedsApproval(_) => NEEDS_APPROVAL,
         SessionError::Unknown(_) => UNKNOWN_SESSION,
         SessionError::NotRunning(_) | SessionError::NoInput(_) => NOT_RUNNING,
+        SessionError::StillRunning(_) => INVALID_PARAMS,
         SessionError::Env(_) => INVALID_PARAMS,
         SessionError::Spawn(_) | SessionError::Io(_) | SessionError::Process(_) => INTERNAL_ERROR,
     };
