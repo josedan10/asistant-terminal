@@ -365,6 +365,55 @@ fn policy_allow_writes_the_rule_and_rejects_bad_names() {
     assert!(d.wait_exit().success());
 }
 
+// 4B R5/R6 over the socket: force-stop a stubborn session, restart it, and the errors.
+#[test]
+fn stop_force_and_restart_over_the_socket() {
+    let h = home();
+    std::fs::write(
+        h.path().join("policy.json"),
+        r#"{"rules":[{"command":"sh","decision":"allow"}]}"#,
+    )
+    .unwrap();
+    let mut d = Daemon::start(h.path());
+    let mut c = d.client();
+    let cwd = h.path().canonicalize().unwrap();
+    let r = c
+        .call(
+            "sessions.start",
+            json!({ "agent": "generic", "command": ["sh", "-c", "trap '' INT TERM; while :; do sleep 1; done"], "cwd": cwd }),
+        )
+        .unwrap();
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    wait_session(&mut c, &id, "running");
+
+    let busy = c.call("sessions.restart", json!({ "sessionId": id }));
+    assert!(
+        matches!(busy, Err(ClientError::Rpc { code: -32602, .. })),
+        "{busy:?}"
+    );
+    let stopped = c
+        .call("sessions.stop", json!({ "sessionId": id, "force": true }))
+        .unwrap();
+    assert_eq!(stopped["stoppedWith"], "kill");
+    wait_session(&mut c, &id, "stopped");
+
+    let again = c
+        .call("sessions.restart", json!({ "sessionId": id }))
+        .unwrap();
+    assert_eq!(again["restartedFrom"], id.as_str());
+    let new_id = again["sessionId"].as_str().unwrap();
+    assert_ne!(new_id, id);
+    wait_session(&mut c, new_id, "running");
+
+    let unknown = c.call("sessions.restart", json!({ "sessionId": "nope" }));
+    assert!(
+        matches!(unknown, Err(ClientError::Rpc { code: -32012, .. })),
+        "{unknown:?}"
+    );
+    assert!(d.cli("stop").status.success());
+    assert!(d.wait_exit().success());
+}
+
 // 3A R2/R4: a viewer subscribes over the real socket and sees a new session arrive as a delta,
 // while calls on the same connection still get their replies.
 #[test]
