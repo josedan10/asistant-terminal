@@ -34,6 +34,9 @@ pub struct Report {
     #[serde(default)]
     pub sessions: u32,
     /// Frame-time percentiles reported by the app during a `loaded` run.
+    /// App memory added per streaming session (loaded p50 − idle p50) / sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_session_mb: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_p50_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +96,7 @@ pub fn summarize(ticks: &[BTreeMap<u32, (String, u64)>]) -> Report {
         gate: String::new(),
         scenario: idle(),
         sessions: 0,
+        per_session_mb: None,
         frame_p50_ms: None,
         frame_p95_ms: None,
     }
@@ -118,6 +122,7 @@ impl Report {
             gate: "pass".into(),
             scenario: "loaded".into(),
             sessions: 10,
+            per_session_mb: Some(4.5),
             frame_p50_ms: Some(16.7),
             frame_p95_ms: Some(18.2),
         }
