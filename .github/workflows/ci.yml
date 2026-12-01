@@ -161,6 +161,14 @@ jobs:
         run: |
           cargo build -p rook-bench --release
           dbus-run-session -- xvfb-run -a target/release/rook-bench --app target/release/desktop --ready-timeout-secs 90
+      - name: Loaded memory benchmark (10 streaming sessions + 1 terminal, gated by loaded_mb)
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          NO_AT_BRIDGE: "1"
+          GTK_A11Y: none
+        run: |
+          cargo build -p rookd -p rook-bench --release
+          dbus-run-session -- xvfb-run -a target/release/rook-bench --app target/release/desktop --rookd target/release/rookd --ready-timeout-secs 90
       - name: rookd memory benchmark (gated by bench/rookd.toml)
         run: |
           cargo build -p rookd -p rook-bench --release
