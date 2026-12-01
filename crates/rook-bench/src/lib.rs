@@ -7,5 +7,6 @@ pub mod attribute;
 pub mod budgets;
 pub mod daemon;
 pub mod gate;
+pub mod harness;
 pub mod report;
 pub mod sampler;
