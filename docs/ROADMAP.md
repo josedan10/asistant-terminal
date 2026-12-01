@@ -70,6 +70,9 @@ Progress: **3A done**: the live board in rookd (`board.subscribe` snapshot + coa
 a Tauri Channel and reconnects with backoff; a frame-batched store; a virtualized board grouped by project with agent
 cards (state, step, time, tokens, reported/estimated cost, memory, approvals) and the subagent tree; a plans panel
 (gauges, reset countdowns, source badges).
+**3C done**: session detail from any card or subagent: a timeline paged from `events.page` (live while running) and the
+raw terminal (xterm.js loaded on demand, mounted only while shown, WebGL only when focused, keystrokes for PTY
+sessions, read-only for structured ones).
 
 - Board of agent cards (with live tokens/cost), agent → subagent tree, session timeline
 - Plans panel: plan-window gauges with reset countdown and source badges
