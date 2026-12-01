@@ -64,6 +64,9 @@ Each phase ends with something usable and the memory benchmark passing.
 
 ## Phase 3 – Mission Control UI (desktop MVP: use it daily from here)
 
+Progress: **3A done**: the live board in rookd (`board.subscribe` snapshot + coalesced deltas, `events.page`), and
+`rook-client` reads notifications on a subscribed connection.
+
 - Board of agent cards (with live tokens/cost), agent → subagent tree, session timeline
 - Plans panel: plan-window gauges with reset countdown and source badges
 - Terminal attach/detach (mounted only while visible); batched streaming; virtualized lists
