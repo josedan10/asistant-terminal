@@ -248,6 +248,36 @@ async fn a_policy_rule_denies_without_asking() {
     e.bus.store().close().await;
 }
 
+// 4A R1: "always allow" added while a session waits settles the next request for that tool.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_added_while_running_settles_the_next_session_without_asking() {
+    let e = env(vec![], None);
+    let first = e.m.start(req(&e, &[])).await.unwrap();
+    let waiting = until("an approval", 10, || e.m.approvals().list().pop()).await;
+    assert!(e.m.policy().allow_tool(&waiting.tool, false).unwrap());
+    e.m.approvals()
+        .resolve(&waiting.id, true, Decider::User)
+        .await
+        .unwrap();
+    assert_eq!(final_state(&e.m, &first.id).await, SessionState::Done);
+    std::fs::remove_file(e.root.join("answer")).unwrap();
+
+    let second = e.m.start(req(&e, &[])).await.unwrap();
+    assert_eq!(final_state(&e.m, &second.id).await, SessionState::Done);
+    assert!(answer(&e).contains("allow-once"), "{}", answer(&e));
+    let k = kinds(&e, &second.id);
+    assert!(k.iter().any(|x| matches!(
+        x,
+        EventKind::ApprovalResolved {
+            allowed: true,
+            by: Decider::Policy,
+            ..
+        }
+    )));
+    assert!(e.m.approvals().list().is_empty(), "it never waited");
+    e.bus.store().close().await;
+}
+
 // R9: nobody answers → denied after the policy's timeout.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unanswered_request_is_denied_after_the_timeout() {
