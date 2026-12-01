@@ -332,6 +332,39 @@ fn sessions_over_the_socket_with_policy_clean_env_and_shutdown() {
     );
 }
 
+// 4A R1: policy.allow over the socket persists an exact tool rule (private file) and rejects bad names.
+#[test]
+fn policy_allow_writes_the_rule_and_rejects_bad_names() {
+    let h = home();
+    let mut d = Daemon::start(h.path());
+    let mut c = d.client();
+    let r = c.call("policy.allow", json!({ "tool": "Edit" })).unwrap();
+    assert_eq!(r["changed"], true);
+    let again = c.call("policy.allow", json!({ "tool": "Edit" })).unwrap();
+    assert_eq!(again["changed"], false);
+    for bad in ["", "Ed*", "a b"] {
+        let e = c.call("policy.allow", json!({ "tool": bad }));
+        assert!(
+            matches!(e, Err(ClientError::Rpc { code: -32602, .. })),
+            "{bad:?}: {e:?}"
+        );
+    }
+    let path = h.path().join("policy.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["tools"],
+        json!([{ "tool": "Edit", "decision": "allow" }])
+    );
+    assert_eq!(saved["rules"][0]["command"], "claude", "defaults kept");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+    }
+    assert!(d.cli("stop").status.success());
+    assert!(d.wait_exit().success());
+}
+
 // 3A R2/R4: a viewer subscribes over the real socket and sees a new session arrive as a delta,
 // while calls on the same connection still get their replies.
 #[test]

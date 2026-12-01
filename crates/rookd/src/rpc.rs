@@ -173,6 +173,14 @@ struct StartParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AllowParams {
+    tool: String,
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ResolveParams {
     id: String,
     allow: bool,
@@ -505,6 +513,22 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                     RpcError::new(code, e.to_string())
                 })?;
             Ok(json!({ "ok": true }))
+        }
+        "policy.allow" => {
+            let AllowParams { tool, force } = params(p)?;
+            let changed = ctx
+                .sessions
+                .policy()
+                .allow_tool(&tool, force)
+                .map_err(|e| match e {
+                    crate::policy::ChangeError::Invalid(_) => {
+                        RpcError::new(INVALID_PARAMS, e.to_string())
+                    }
+                    crate::policy::ChangeError::Save(_) => {
+                        RpcError::new(INTERNAL_ERROR, e.to_string())
+                    }
+                })?;
+            Ok(json!({ "changed": changed }))
         }
         "sessions.stop" => {
             let SessionParams { session_id } = params(p)?;
