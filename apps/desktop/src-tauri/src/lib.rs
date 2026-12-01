@@ -1,5 +1,4 @@
 mod board;
-mod overview;
 mod plans;
 mod ready;
 
@@ -12,26 +11,6 @@ fn app_ready(ms: u64) {
     if bench_mode() {
         println!("{}", ready::ready_line(ms));
     }
-}
-
-/// Read-only daemon overview for the UI. Runs the blocking IPC off the async runtime.
-#[tauri::command]
-async fn daemon_overview() -> overview::Overview {
-    let socket = match rook_client::paths::Paths::resolve() {
-        Ok(p) => p.socket(),
-        Err(e) => {
-            return overview::Overview {
-                error: Some(e.to_string()),
-                ..Default::default()
-            };
-        }
-    };
-    tauri::async_runtime::spawn_blocking(move || overview::fetch(&socket))
-        .await
-        .unwrap_or_else(|e| overview::Overview {
-            error: Some(e.to_string()),
-            ..Default::default()
-        })
 }
 
 /// The latest plan-window readings (`usage.plans`). Runs the blocking IPC off the async runtime.
@@ -94,7 +73,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_ready,
-            daemon_overview,
             board_watch,
             usage_plans
         ])

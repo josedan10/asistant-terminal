@@ -1,27 +1,10 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { Board } from "./Board.tsx";
 import { BoardStore } from "./board.ts";
-import { card } from "./testing.ts";
+import { card, stubLayout } from "./testing.ts";
 
-// jsdom has no layout: give the viewport a size and every row a height, as a browser would.
-const sizes = ["clientWidth", "clientHeight", "offsetHeight"] as const;
-const original = sizes.map((k) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, k));
-beforeAll(() => {
-  for (const [k, v] of [
-    ["clientWidth", 800],
-    ["clientHeight", 600],
-    ["offsetHeight", 150],
-  ] as const) {
-    Object.defineProperty(HTMLElement.prototype, k, { configurable: true, get: () => v });
-  }
-});
-afterAll(() => {
-  sizes.forEach((k, i) => {
-    const d = original[i];
-    if (d) Object.defineProperty(HTMLElement.prototype, k, d);
-  });
-});
+stubLayout();
 
 function store() {
   return new BoardStore(() => () => undefined);
