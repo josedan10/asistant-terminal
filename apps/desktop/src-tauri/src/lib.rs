@@ -14,6 +14,23 @@ fn app_ready(ms: u64) {
     }
 }
 
+/// Whether the page should run the load scenario (open a terminal, record frame times).
+#[tauri::command]
+fn bench_load() -> bool {
+    ready::load_enabled(
+        bench_mode(),
+        std::env::var("ROOK_BENCH_LOAD").ok().as_deref(),
+    )
+}
+
+/// Frame-time stats from the page; printed for the benchmark in bench mode only.
+#[tauri::command]
+fn bench_frames(frames: u32, p50_ms: f64, p95_ms: f64) {
+    if bench_mode() {
+        println!("{}", ready::frames_line(frames, p50_ms, p95_ms));
+    }
+}
+
 fn socket() -> Result<std::path::PathBuf, String> {
     Ok(rook_client::paths::Paths::resolve()
         .map_err(|e| e.to_string())?
@@ -158,6 +175,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_ready,
+            bench_load,
+            bench_frames,
             board_watch,
             usage_plans,
             events_page,
