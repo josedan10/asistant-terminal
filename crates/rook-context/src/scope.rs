@@ -308,8 +308,8 @@ mod tests {
         let scope = Scope::new(dir.path()).unwrap();
         assert_eq!(listed(&scope), [".env.example", "src/keys.rs"]);
         let root = scope.root().to_path_buf();
-        for secret in [".env", ".env.local", "home/.ssh/config", "keys/id_ed25519"] {
-            assert!(!scope.allows(&root.join(secret)), "{secret}");
+        for hidden in [".env", ".env.local", "home/.ssh/config", "keys/id_ed25519"] {
+            assert!(!scope.allows(&root.join(hidden)), "{hidden}");
         }
     }
 
