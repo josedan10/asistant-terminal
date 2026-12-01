@@ -99,6 +99,13 @@ the terminal tab.
 own git worktree (`<ROOK_HOME>/worktrees/<id>` on a `rook/<id>` branch, made by rookd with a scrubbed `git`, hooks off).
 A failed start removes the worktree it just made; removing one later refuses uncommitted changes without an explicit
 discard, and keeps the branch unless it is fully merged. The user's own checkout is never changed.
+**4D done**: ⌘K / Ctrl+K opens a command bar (open or stop a session, new session, review the next approval, show the
+board), and opt-in OS notifications (approval waiting, session finished, session failed) fire only while Rook is in
+the background, with text limited to the agent and task. The notification plugin is the only new Tauri permission
+(three notification entries, recorded in the allowlist and SECURITY.md). Loaded memory is unchanged with all of Phase 4
+(macOS 190 MB, +12.3 MB per session), so the Linux loaded budget is now the 250 MB target. Not done: clicking a
+notification does not focus a session (the desktop plugin has no click event), and the bar's "review approvals"
+moves focus to the inbox instead of approving blindly.
 
 - Approvals inbox enforced by the policy engine (not the model); command allowlists; reply/send input, stop/kill/restart
 - New-session launcher with a git worktree per agent
