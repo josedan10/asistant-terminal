@@ -34,3 +34,10 @@ fn report_only_mode_warns_instead_of_failing() {
         GateResult::Pass
     );
 }
+
+#[test]
+fn the_scenario_name_appears_in_the_failure() {
+    use rook_bench::gate::{GateMode, GateResult, gate_named};
+    let r = gate_named("loaded", 300.0 * 1024.0 * 1024.0, 250.0, GateMode::Enforce);
+    assert!(matches!(r, GateResult::Fail(m) if m.starts_with("loaded memory 300.0 MB")));
+}

@@ -10,6 +10,9 @@ use crate::gate::GateMode;
 #[derive(Debug, Deserialize)]
 pub struct OsBudget {
     pub idle_mb: f64,
+    /// Budget with the load scenario (10 streaming sessions + a visible terminal); optional.
+    #[serde(default)]
+    pub loaded_mb: Option<f64>,
     /// true = enforce (fail CI), false = report only.
     pub gate: bool,
     /// Why this number; required so baselines are always justified.

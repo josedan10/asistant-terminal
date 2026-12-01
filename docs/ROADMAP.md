@@ -73,6 +73,11 @@ cards (state, step, time, tokens, reported/estimated cost, memory, approvals) an
 **3C done**: session detail from any card or subagent: a timeline paged from `events.page` (live while running) and the
 raw terminal (xterm.js loaded on demand, mounted only while shown, WebGL only when focused, keystrokes for PTY
 sessions, read-only for structured ones).
+**3D done**: the exit gate. `rook-bench --rookd` runs the app against a private rookd with 10 streaming sessions and
+the first terminal open, gates the loaded total against `loaded_mb` (`bench/budgets.toml`; enforced on Linux CI,
+report-only on macOS), and reports per-session memory and the app's frame-time p50/p95 (target < 16 ms, report-only:
+frame pacing on a headless CI display is not representative). Measured on macOS (release app, 2026-12-01): 190 MB
+loaded, +12.4 MB per session, frame p95 18 ms (one 60 Hz vsync interval).
 
 - Board of agent cards (with live tokens/cost), agent → subagent tree, session timeline
 - Plans panel: plan-window gauges with reset countdown and source badges

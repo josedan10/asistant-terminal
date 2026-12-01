@@ -181,3 +181,67 @@ fn ready_failure_includes_the_apps_stderr_tail() {
     .code(2)
     .stderr(predicates::str::contains("webkit: renderer stalled"));
 }
+
+fn rookd_binary() -> Option<PathBuf> {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    ["debug", "release"]
+        .iter()
+        .map(|p| target.join(p).join("rookd"))
+        .find(|p| p.is_file())
+}
+
+fn loaded_budgets(tmp: &Tmp, loaded: Option<f64>) -> PathBuf {
+    let path = tmp.0.join("loaded.toml");
+    let os = std::env::consts::OS;
+    let loaded = loaded.map_or(String::new(), |mb| format!("loaded_mb = {mb}\n"));
+    std::fs::write(
+        &path,
+        format!("[{os}]\nidle_mb = 100000\n{loaded}gate = true\nreason = \"test\"\n"),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn load_scenario_needs_a_loaded_budget() {
+    let tmp = Tmp::new("noloaded");
+    let budgets = loaded_budgets(&tmp, None);
+    bench(
+        &tmp,
+        &budgets,
+        "echo ROOK_READY 1; sleep 5",
+        &["--rookd", "/nonexistent/rookd"],
+    )
+    .code(2)
+    .stderr(predicates::str::contains("no loaded_mb"));
+}
+
+#[test]
+fn load_scenario_reports_sessions_and_frames_against_a_real_rookd() {
+    let Some(rookd) = rookd_binary() else {
+        eprintln!("skipping: build rookd first (cargo build -p rookd)");
+        return;
+    };
+    let tmp = Tmp::new("loaded");
+    let budgets = loaded_budgets(&tmp, Some(100_000.0));
+    let script = r#"echo ROOK_READY 1; while :; do echo 'ROOK_FRAMES {"frames":300,"p50Ms":16.7,"p95Ms":18.2}'; sleep 0.2; done"#;
+    bench(
+        &tmp,
+        &budgets,
+        script,
+        &["--rookd", rookd.to_str().unwrap(), "--sessions", "2"],
+    )
+    .success()
+    .stdout(predicates::str::contains("2 sessions"));
+    let reports = tmp.reports();
+    assert_eq!(reports.len(), 1);
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&reports[0]).unwrap()).unwrap();
+    assert_eq!(json["scenario"], "loaded");
+    assert_eq!(json["sessions"], 2);
+    assert_eq!(json["frameP95Ms"], 18.2);
+    assert!(json["perSessionMb"].as_f64().is_some());
+    assert_eq!(json["gate"], "pass");
+}

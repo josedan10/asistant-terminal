@@ -1,16 +1,14 @@
 //! Measure `rookd` RSS idle and with N idle PTY sessions, gated by `bench/rookd.toml` (R17).
 
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Parser;
 use rook_bench::daemon::{DaemonBudget, evaluate, median};
 use rook_bench::gate::GateResult;
-use rook_client::client::Client;
-use rook_client::paths::Paths;
-use serde_json::json;
+use rook_bench::harness::{Daemon, start_shell};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Parser, Debug)]
@@ -30,47 +28,6 @@ struct Cli {
     settle_secs: u64,
     #[arg(long, default_value_t = 5)]
     sample_secs: u64,
-}
-
-/// Stops the daemon (gracefully, so its sessions are cleaned up) and removes the temp home.
-struct Daemon {
-    child: Child,
-    rookd: PathBuf,
-    /// Removed when dropped, after the daemon has stopped.
-    home: tempfile::TempDir,
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = Command::new(&self.rookd)
-            .arg("stop")
-            .env("ROOK_HOME", self.home.path())
-            .stdout(Stdio::null())
-            .status();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// A short, randomly named, owner-only home (macOS sockets must fit in 103 bytes, so prefer
-/// `/tmp` over the long per-user temp dir).
-fn temp_home() -> Result<tempfile::TempDir> {
-    let builder = {
-        let mut b = tempfile::Builder::new();
-        b.prefix("rkb");
-        b
-    };
-    let home = if Path::new("/tmp").is_dir() {
-        builder.tempdir_in("/tmp")
-    } else {
-        builder.tempdir()
-    }
-    .context("creating a private temp home")?;
-    std::fs::write(
-        home.path().join("policy.json"),
-        r#"{"rules":[{"command":"sh","decision":"allow"}]}"#,
-    )?;
-    Ok(home)
 }
 
 fn rss(sys: &mut System, pid: u32) -> Result<u64> {
@@ -96,41 +53,13 @@ fn sample(sys: &mut System, pid: u32, settle: u64, secs: u64) -> Result<u64> {
 
 fn run(cli: &Cli) -> Result<GateResult> {
     let budget = DaemonBudget::load(&cli.budget)?;
-    let home = temp_home()?;
-    let home_path = home.path().to_path_buf();
-    let child = Command::new(&cli.rookd)
-        .arg("run")
-        .env("ROOK_HOME", &home_path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("launching {}", cli.rookd.display()))?;
-    let pid = child.id();
-    let _daemon = Daemon {
-        child,
-        rookd: cli.rookd.clone(),
-        home,
-    };
-
-    let socket = Paths::new(&home_path).socket();
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut client = loop {
-        match Client::connect_hello(&socket) {
-            Ok(c) => break c,
-            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => bail!("rookd did not become ready: {e}"),
-        }
-    };
+    let (daemon, mut client) = Daemon::start(&cli.rookd)?;
+    let pid = daemon.pid();
+    let home_path = daemon.home().to_path_buf();
     let mut sys = System::new().context("process table")?;
     let idle = sample(&mut sys, pid, cli.settle_secs, cli.sample_secs)?;
-    let cwd = home_path.canonicalize()?;
     for _ in 0..cli.sessions {
-        client
-            .call(
-                "sessions.start",
-                json!({ "agent": "generic", "command": ["sh", "-c", "read x"], "cwd": cwd }),
-            )
-            .context("starting an idle session")?;
+        start_shell(&mut client, &home_path, "read x")?;
     }
     let with = sample(&mut sys, pid, cli.settle_secs, cli.sample_secs)?;
     let (report, result) = evaluate(idle, with, cli.sessions, &budget);

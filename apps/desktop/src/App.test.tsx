@@ -90,4 +90,47 @@ describe("App", () => {
     await act(async () => {});
     expect(screen.getByRole("region", { name: "session s1:a" })).toBeTruthy();
   });
+
+  describe("autoOpen (load benchmark)", () => {
+    async function mount(autoOpen: boolean) {
+      let store: BoardStore | undefined;
+      render(
+        <App
+          autoOpen={autoOpen}
+          start={async (s) => {
+            store = s;
+          }}
+          plansFetcher={noPlans}
+          timelineFetcher={async () => ({ events: [], nextBefore: null })}
+        />,
+      );
+      act(() => {
+        store?.push({
+          type: "snapshot",
+          cards: [card("old", { state: "done" }), card("live")],
+          seq: 1,
+          version: null,
+        });
+        store?.flush();
+      });
+      await act(async () => {});
+    }
+
+    it("opens the first running session once it appears", async () => {
+      await mount(true);
+      expect(screen.getByRole("region", { name: "session live" })).toBeTruthy();
+    });
+
+    it("does nothing by default", async () => {
+      await mount(false);
+      expect(screen.queryByRole("region", { name: "session live" })).toBeNull();
+    });
+
+    it("lets the user close it without reopening", async () => {
+      await mount(true);
+      fireEvent.click(screen.getByRole("button", { name: "close session" }));
+      await act(async () => {});
+      expect(screen.queryByRole("region", { name: "session live" })).toBeNull();
+    });
+  });
 });

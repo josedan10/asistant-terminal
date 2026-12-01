@@ -27,6 +27,24 @@ pub struct Report {
     pub total_p50_mb: f64,
     pub total_max_mb: f64,
     pub gate: String,
+    /// `idle` or `loaded`.
+    #[serde(default = "idle")]
+    pub scenario: String,
+    /// Streaming sessions during a `loaded` run.
+    #[serde(default)]
+    pub sessions: u32,
+    /// Frame-time percentiles reported by the app during a `loaded` run.
+    /// App memory added per streaming session (loaded p50 − idle p50) / sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_session_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_p50_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_p95_ms: Option<f64>,
+}
+
+fn idle() -> String {
+    "idle".into()
 }
 
 /// Lower median: deterministic and always an observed value.
@@ -76,6 +94,11 @@ pub fn summarize(ticks: &[BTreeMap<u32, (String, u64)>]) -> Report {
         total_p50_mb: round1(p50(&mut totals) as f64 / MB),
         total_max_mb: round1(max_total as f64 / MB),
         gate: String::new(),
+        scenario: idle(),
+        sessions: 0,
+        per_session_mb: None,
+        frame_p50_ms: None,
+        frame_p95_ms: None,
     }
 }
 
@@ -97,6 +120,11 @@ impl Report {
             total_p50_mb: 80.5,
             total_max_mb: 82.0,
             gate: "pass".into(),
+            scenario: "loaded".into(),
+            sessions: 10,
+            per_session_mb: Some(4.5),
+            frame_p50_ms: Some(16.7),
+            frame_p95_ms: Some(18.2),
         }
     }
 }
