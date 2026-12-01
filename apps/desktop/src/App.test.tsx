@@ -133,4 +133,45 @@ describe("App", () => {
       expect(screen.queryByRole("region", { name: "session live" })).toBeNull();
     });
   });
+
+  it("shows the approvals inbox when a session is waiting on the user", async () => {
+    let store: BoardStore | undefined;
+    const approvalsFetcher = async () => [
+      {
+        id: "a1",
+        sessionId: "s1",
+        rootId: "s1",
+        agent: "grok",
+        tool: "fake_tool",
+        action: "fake_tool: touch x",
+        risk: "low" as const,
+        canAllow: true,
+        createdAt: 0,
+        expiresAt: Date.now() + 60_000,
+      },
+    ];
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        approvalsFetcher={approvalsFetcher}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
+    expect(screen.queryByRole("region", { name: "approvals" })).toBeNull();
+    act(() => {
+      store?.push({
+        type: "snapshot",
+        cards: [card("s1", { state: "needs_approval", pendingApprovals: 1 })],
+        seq: 1,
+        version: null,
+      });
+      store?.flush();
+    });
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: "approvals" })).toBeTruthy();
+    expect(screen.getByText("fake_tool: touch x")).toBeTruthy();
+  });
 });

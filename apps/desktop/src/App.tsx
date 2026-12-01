@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { ApprovalsPanel } from "./ApprovalsPanel.tsx";
+import type { Fetcher } from "./approvals.ts";
 import { Board } from "./Board.tsx";
 import { type BoardStore, BoardStore as Store, useBoard, watchBoard } from "./board.ts";
 import { ended } from "./format.ts";
@@ -47,12 +49,14 @@ export function App({
   plansFetcher,
   timelineFetcher,
   autoOpen = false,
+  approvalsFetcher,
 }: {
   start?: (store: BoardStore) => Promise<void>;
   plansFetcher?: () => Promise<Plans>;
   timelineFetcher?: FetchPage;
   /** Open the first running session's detail as soon as one exists (load benchmark). */
   autoOpen?: boolean;
+  approvalsFetcher?: Fetcher;
 }) {
   const [store] = useState(() => new Store());
   const [selected, setSelected] = useState<string | null>(null);
@@ -74,6 +78,7 @@ export function App({
         <StatusLine store={store} />
       </header>
       <ErrorLine store={store} />
+      <ApprovalsPanel store={store} fetcher={approvalsFetcher} />
       <div className="flex min-h-0 flex-1 gap-6 px-6 pb-6">
         <div className="min-w-0 flex-1">
           <Board store={store} onSelect={setSelected} />
