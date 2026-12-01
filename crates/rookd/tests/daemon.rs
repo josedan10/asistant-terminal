@@ -414,6 +414,89 @@ fn stop_force_and_restart_over_the_socket() {
     assert!(d.wait_exit().success());
 }
 
+// 4C R8 over the socket: create a worktree of a temp repo, run a session in it, list, remove.
+#[test]
+fn worktrees_over_the_socket() {
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    let h = home();
+    std::fs::write(
+        h.path().join("policy.json"),
+        r#"{"rules":[{"command":"sh","decision":"allow"}]}"#,
+    )
+    .unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let repo_path = repo.path().canonicalize().unwrap();
+    git(&repo_path, &["init", "-q"]);
+    std::fs::write(repo_path.join("a.txt"), "one").unwrap();
+    git(&repo_path, &["add", "."]);
+    git(&repo_path, &["commit", "-q", "-m", "first"]);
+
+    let mut d = Daemon::start(h.path());
+    let mut c = d.client();
+    let bad = c.call("worktrees.create", json!({ "repo": h.path() }));
+    assert!(
+        matches!(bad, Err(ClientError::Rpc { code: -32602, .. })),
+        "{bad:?}"
+    );
+
+    let made = c
+        .call("worktrees.create", json!({ "repo": repo_path }))
+        .unwrap();
+    let id = made["id"].as_str().unwrap().to_string();
+    let path = std::path::PathBuf::from(made["path"].as_str().unwrap());
+    assert!(path.join("a.txt").is_file());
+    assert!(path.starts_with(h.path().canonicalize().unwrap().join("worktrees")));
+
+    // A session runs inside it and sees the checked-out file.
+    let r = c
+        .call(
+            "sessions.start",
+            json!({ "agent": "generic", "command": ["sh", "-c", "test -f a.txt"], "cwd": path }),
+        )
+        .unwrap();
+    wait_session(&mut c, r["sessionId"].as_str().unwrap(), "done");
+
+    let listed = c.call("worktrees.list", json!({})).unwrap();
+    assert_eq!(listed["worktrees"][0]["id"], id.as_str());
+    assert_eq!(listed["worktrees"][0]["dirty"], false);
+
+    std::fs::write(path.join("scratch.txt"), "x").unwrap();
+    let dirty = c.call("worktrees.remove", json!({ "id": id }));
+    assert!(
+        matches!(dirty, Err(ClientError::Rpc { code: -32602, .. })),
+        "{dirty:?}"
+    );
+    c.call("worktrees.remove", json!({ "id": id, "force": true }))
+        .unwrap();
+    assert!(!path.exists());
+    let gone = c.call("worktrees.remove", json!({ "id": id }));
+    assert!(
+        matches!(gone, Err(ClientError::Rpc { code: -32015, .. })),
+        "{gone:?}"
+    );
+    assert!(d.cli("stop").status.success());
+    assert!(d.wait_exit().success());
+}
+
 // 3A R2/R4: a viewer subscribes over the real socket and sees a new session arrive as a delta,
 // while calls on the same connection still get their replies.
 #[test]
