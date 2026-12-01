@@ -454,3 +454,42 @@ async fn usage_plans_returns_the_newest_reading_per_window() {
     assert_eq!(rows[0]["window"], "5h");
     h.ctx.bus.store().close().await;
 }
+
+// 3A R3: events.page pages a session's events backwards.
+#[tokio::test]
+async fn events_page_pages_backwards_and_validates() {
+    let mut h = harness();
+    h.hello().await;
+    for i in 0..3 {
+        h.ctx
+            .bus
+            .publish(message("s1", i, &format!("m{i}")))
+            .await
+            .unwrap();
+    }
+    let p1 = h
+        .call("events.page", json!({ "sessionId": "s1", "limit": 2 }))
+        .await;
+    let events = p1["result"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["event"]["kind"]["text"], "m1");
+    let before = p1["result"]["nextBefore"].clone();
+    assert!(before.is_i64());
+    let p2 = h
+        .call(
+            "events.page",
+            json!({ "sessionId": "s1", "beforeSeq": before, "limit": 2 }),
+        )
+        .await;
+    assert_eq!(p2["result"]["events"][0]["event"]["kind"]["text"], "m0");
+    assert!(p2["result"]["nextBefore"].is_null());
+    for bad in [
+        json!({}),
+        json!({ "sessionId": "s1", "limit": 0 }),
+        json!({ "sessionId": "s1", "limit": 501 }),
+        json!({ "sessionId": "s1", "extra": 1 }),
+    ] {
+        assert_eq!(code(&h.call("events.page", bad).await), INVALID_PARAMS);
+    }
+    h.ctx.bus.store().close().await;
+}

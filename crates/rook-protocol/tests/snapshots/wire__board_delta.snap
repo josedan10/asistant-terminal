@@ -1,0 +1,10 @@
+---
+source: crates/rook-protocol/tests/wire.rs
+expression: "BoardDelta { cards: vec![], removed: vec![\"s0\".into()] }"
+---
+{
+  "cards": [],
+  "removed": [
+    "s0"
+  ]
+}

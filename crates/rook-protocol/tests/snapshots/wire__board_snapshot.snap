@@ -1,0 +1,61 @@
+---
+source: crates/rook-protocol/tests/wire.rs
+expression: "BoardSnapshot { cards: vec![root, child], seq: 42 }"
+---
+{
+  "cards": [
+    {
+      "id": "s1",
+      "rootId": "s1",
+      "agent": "claude",
+      "state": "running",
+      "task": "fix the build",
+      "cwd": "/work",
+      "model": "claude-sonnet-5-5",
+      "step": "Bash: cargo test",
+      "createdAt": 1795824000000,
+      "updatedAt": 1795824005000,
+      "tokens": {
+        "input": 1200,
+        "output": 300,
+        "cacheRead": 5000,
+        "cacheWrite": 100,
+        "reasoning": 0
+      },
+      "costUsd": 0.0125,
+      "costEstimatedUsd": 0.0,
+      "unpricedTurns": 0,
+      "pendingApprovals": 1,
+      "rssBytes": 52428800,
+      "cpuPct": 3.5,
+      "isolated": true,
+      "children": [
+        "s1:t1"
+      ]
+    },
+    {
+      "id": "s1:t1",
+      "parentId": "s1",
+      "rootId": "s1",
+      "agent": "claude",
+      "state": "done",
+      "cwd": "/work",
+      "createdAt": 1795824001000,
+      "updatedAt": 1795824001000,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "costUsd": 0.0,
+      "costEstimatedUsd": 0.0,
+      "unpricedTurns": 0,
+      "pendingApprovals": 0,
+      "lastError": "tool failed",
+      "children": []
+    }
+  ],
+  "seq": 42
+}

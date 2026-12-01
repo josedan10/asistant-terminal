@@ -3,10 +3,12 @@
 //! Rust is the single source of truth: TypeScript bindings in `packages/protocol`
 //! are generated from these types with `just gen` (ts-rs).
 
+mod board;
 mod event;
 mod usage;
 mod validate;
 
+pub use board::{BoardDelta, BoardSnapshot, CardTokens, SessionCard};
 pub use event::{AgentEvent, AgentKind, Decider, EventKind, Risk, Role, SessionState};
 pub use usage::{PlanUsageSnapshot, PlanWindow, Provider, UsageEvent, UsageSource, UsageUnit};
 pub use validate::{Validate, ValidationError};
@@ -25,5 +27,7 @@ mod export {
         let cfg = ts_rs::Config::from_env();
         AgentEvent::export_all(&cfg).expect("export AgentEvent");
         PlanUsageSnapshot::export_all(&cfg).expect("export PlanUsageSnapshot");
+        BoardSnapshot::export_all(&cfg).expect("export BoardSnapshot");
+        BoardDelta::export_all(&cfg).expect("export BoardDelta");
     }
 }
