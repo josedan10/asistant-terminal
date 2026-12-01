@@ -74,6 +74,31 @@ async fn approvals_resolve(
         .map_err(|e| e.to_string())?
 }
 
+/// Start an agent from the launcher, optionally in its own git worktree.
+#[tauri::command]
+async fn session_launch(launch: oneshot::Launch) -> Result<serde_json::Value, String> {
+    let socket = socket()?;
+    tauri::async_runtime::spawn_blocking(move || oneshot::launch(&socket, &launch))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Worktrees rookd made for agents.
+#[tauri::command]
+async fn worktrees_list() -> Result<serde_json::Value, String> {
+    oneshot("worktrees.list", serde_json::Value::Null).await
+}
+
+/// Remove a worktree (`force` for one with uncommitted changes).
+#[tauri::command]
+async fn worktree_remove(id: String, force: bool) -> Result<serde_json::Value, String> {
+    oneshot(
+        "worktrees.remove",
+        serde_json::json!({ "id": id, "force": force }),
+    )
+    .await
+}
+
 /// Stop a session; `force` kills it at once instead of asking it to finish.
 #[tauri::command]
 async fn session_stop(session_id: String, force: bool) -> Result<serde_json::Value, String> {
@@ -220,6 +245,9 @@ pub fn run() {
             approvals_resolve,
             session_stop,
             session_restart,
+            session_launch,
+            worktrees_list,
+            worktree_remove,
             terminal_attach,
             terminal_input,
             terminal_detach

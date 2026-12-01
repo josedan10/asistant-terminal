@@ -50,6 +50,79 @@ pub fn stop_params(session_id: &str, force: bool) -> Value {
     p
 }
 
+/// What the launcher asks for.
+#[derive(serde::Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Launch {
+    pub adapter: String,
+    pub prompt: String,
+    pub dir: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Give the agent its own git worktree of `dir` (created from `base`, default HEAD).
+    #[serde(default)]
+    pub worktree: bool,
+    #[serde(default)]
+    pub base: Option<String>,
+}
+
+/// `sessions.start` params for a launch running in `cwd`.
+pub fn start_params(l: &Launch, cwd: &str) -> Value {
+    let task: String = l
+        .prompt
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(80)
+        .collect();
+    let mut p = serde_json::json!({
+        "adapter": l.adapter, "prompt": l.prompt, "cwd": cwd, "task": task,
+    });
+    if let Some(m) = l.model.as_ref().filter(|m| !m.is_empty()) {
+        p["model"] = m.clone().into();
+    }
+    p
+}
+
+/// Start an agent, in a fresh worktree when asked. If the start fails after the worktree was
+/// made, the worktree is removed again so a failed launch leaves nothing behind. Returns
+/// `{sessionId, worktreeId?}`.
+pub fn launch(socket: &Path, l: &Launch) -> Result<Value, String> {
+    let mut c = Client::connect_hello(socket).map_err(|e| e.to_string())?;
+    let mut cwd = l.dir.clone();
+    let mut worktree_id: Option<String> = None;
+    if l.worktree {
+        let mut params = serde_json::json!({ "repo": l.dir });
+        if let Some(b) = l.base.as_ref().filter(|b| !b.is_empty()) {
+            params["base"] = b.clone().into();
+        }
+        let made = c
+            .call("worktrees.create", params)
+            .map_err(|e| e.to_string())?;
+        cwd = made["path"].as_str().ok_or("no worktree path")?.to_string();
+        worktree_id = made["id"].as_str().map(String::from);
+    }
+    match c.call("sessions.start", start_params(l, &cwd)) {
+        Ok(r) => {
+            let mut out = serde_json::json!({ "sessionId": r["sessionId"] });
+            if let Some(id) = worktree_id {
+                out["worktreeId"] = id.into();
+            }
+            Ok(out)
+        }
+        Err(e) => {
+            if let Some(id) = worktree_id {
+                let _ = c.call(
+                    "worktrees.remove",
+                    serde_json::json!({ "id": id, "force": true }),
+                );
+            }
+            Err(e.to_string())
+        }
+    }
+}
+
 /// `events.page` params: only the fields the caller set.
 pub fn page_params(session_id: &str, before_seq: Option<i64>, limit: Option<u32>) -> Value {
     let mut p = serde_json::json!({ "sessionId": session_id });
@@ -153,6 +226,113 @@ mod tests {
             !methods.contains(&"approvals.resolve".to_string()),
             "{methods:?}"
         );
+    }
+
+    /// A daemon that answers each request in order from `replies` (hello first) and reports
+    /// the methods and params it saw.
+    fn script(socket: &Path, replies: Vec<Value>) -> mpsc::Receiver<(String, Value)> {
+        let listener = UnixListener::bind(socket).unwrap();
+        let (seen, requests) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut w = stream;
+            let mut all =
+                vec![json!({ "result": { "daemonVersion": "0.0.1", "protocolVersion": 1 } })];
+            all.extend(replies);
+            for reply in all {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let req: Value = serde_json::from_str(&line).unwrap();
+                seen.send((
+                    req["method"].as_str().unwrap().into(),
+                    req["params"].clone(),
+                ))
+                .unwrap();
+                let mut msg = json!({ "jsonrpc": "2.0", "id": req["id"] });
+                msg.as_object_mut()
+                    .unwrap()
+                    .extend(reply.as_object().unwrap().clone());
+                writeln!(w, "{msg}").unwrap();
+            }
+        });
+        requests
+    }
+
+    fn launch_req(worktree: bool) -> Launch {
+        Launch {
+            adapter: "claude".into(),
+            prompt: "fix the bug\nmore detail".into(),
+            dir: "/repo".into(),
+            model: Some("claude-sonnet-5-5".into()),
+            worktree,
+            base: None,
+        }
+    }
+
+    #[test]
+    fn start_params_carry_a_short_task_and_only_a_set_model() {
+        let p = start_params(&launch_req(false), "/repo");
+        assert_eq!(p["task"], "fix the bug");
+        assert_eq!(p["cwd"], "/repo");
+        assert_eq!(p["model"], "claude-sonnet-5-5");
+        let mut l = launch_req(false);
+        l.model = Some(String::new());
+        assert!(start_params(&l, "/repo").get("model").is_none());
+    }
+
+    #[test]
+    fn launching_in_a_worktree_starts_the_session_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let seen = script(
+            &socket,
+            vec![
+                json!({ "result": { "id": "w1", "path": "/home/worktrees/w1" } }),
+                json!({ "result": { "sessionId": "s1" } }),
+            ],
+        );
+        let out = launch(&socket, &launch_req(true)).unwrap();
+        assert_eq!(out, json!({ "sessionId": "s1", "worktreeId": "w1" }));
+        let calls: Vec<_> = seen.try_iter().collect();
+        assert_eq!(calls[1].0, "worktrees.create");
+        assert_eq!(calls[1].1, json!({ "repo": "/repo" }));
+        assert_eq!(calls[2].0, "sessions.start");
+        assert_eq!(calls[2].1["cwd"], "/home/worktrees/w1");
+    }
+
+    #[test]
+    fn a_failed_start_removes_the_worktree_it_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let seen = script(
+            &socket,
+            vec![
+                json!({ "result": { "id": "w1", "path": "/home/worktrees/w1" } }),
+                json!({ "error": { "code": -32010, "message": "policy denied" } }),
+                json!({ "result": { "ok": true } }),
+            ],
+        );
+        let err = launch(&socket, &launch_req(true)).unwrap_err();
+        assert!(err.contains("policy denied"), "{err}");
+        let calls: Vec<_> = seen.try_iter().collect();
+        let last = calls.last().unwrap();
+        assert_eq!(last.0, "worktrees.remove");
+        assert_eq!(last.1, json!({ "id": "w1", "force": true }));
+    }
+
+    #[test]
+    fn launching_without_a_worktree_uses_the_directory_as_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let seen = script(&socket, vec![json!({ "result": { "sessionId": "s1" } })]);
+        let out = launch(&socket, &launch_req(false)).unwrap();
+        assert_eq!(out, json!({ "sessionId": "s1" }));
+        let calls: Vec<_> = seen.try_iter().collect();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].1["cwd"], "/repo");
     }
 
     #[test]
