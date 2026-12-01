@@ -95,6 +95,10 @@ Requests an agent can't be allowed to continue can only be denied.
 may carry env values, is never written to disk). Replying to a structured session (claude/codex/grok) is deferred:
 those agents run one turn per process, so a reply needs a multi-turn session model; PTY sessions already take input in
 the terminal tab.
+**4C done**: the launcher. "New session" starts Claude Code, Codex or Grok in a project directory, by default in its
+own git worktree (`<ROOK_HOME>/worktrees/<id>` on a `rook/<id>` branch, made by rookd with a scrubbed `git`, hooks off).
+A failed start removes the worktree it just made; removing one later refuses uncommitted changes without an explicit
+discard, and keeps the branch unless it is fully merged. The user's own checkout is never changed.
 
 - Approvals inbox enforced by the policy engine (not the model); command allowlists; reply/send input, stop/kill/restart
 - New-session launcher with a git worktree per agent
