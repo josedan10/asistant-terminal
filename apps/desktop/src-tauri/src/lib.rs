@@ -74,6 +74,22 @@ async fn approvals_resolve(
         .map_err(|e| e.to_string())?
 }
 
+/// Stop a session; `force` kills it at once instead of asking it to finish.
+#[tauri::command]
+async fn session_stop(session_id: String, force: bool) -> Result<serde_json::Value, String> {
+    oneshot("sessions.stop", oneshot::stop_params(&session_id, force)).await
+}
+
+/// Start an ended session again; the reply carries the new session's id.
+#[tauri::command]
+async fn session_restart(session_id: String) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sessions.restart",
+        serde_json::json!({ "sessionId": session_id }),
+    )
+    .await
+}
+
 /// One page of a session's timeline (`events.page`), older than `before_seq` when given.
 #[tauri::command]
 async fn events_page(
@@ -202,6 +218,8 @@ pub fn run() {
             events_page,
             approvals_list,
             approvals_resolve,
+            session_stop,
+            session_restart,
             terminal_attach,
             terminal_input,
             terminal_detach
