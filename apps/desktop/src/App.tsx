@@ -5,6 +5,8 @@ import { Board } from "./Board.tsx";
 import { type BoardStore, BoardStore as Store, useBoard, watchBoard } from "./board.ts";
 import type { Controls } from "./controls.ts";
 import { ended } from "./format.ts";
+import { Launcher } from "./Launcher.tsx";
+import type { LauncherApi } from "./launcher.ts";
 import { PlansPanel } from "./PlansPanel.tsx";
 import type { Plans } from "./plans.ts";
 import { SessionDetail } from "./SessionDetail.tsx";
@@ -52,6 +54,7 @@ export function App({
   autoOpen = false,
   approvalsFetcher,
   controls,
+  launcher,
 }: {
   start?: (store: BoardStore) => Promise<void>;
   plansFetcher?: () => Promise<Plans>;
@@ -60,9 +63,11 @@ export function App({
   autoOpen?: boolean;
   approvalsFetcher?: Fetcher;
   controls?: Controls;
+  launcher?: LauncherApi;
 }) {
   const [store] = useState(() => new Store());
   const [selected, setSelected] = useState<string | null>(null);
+  const [launching, setLaunching] = useState(false);
   const first = useBoard(store, (s) => {
     for (const c of s.cards.values()) if (!c.parentId && !ended(c.state)) return c.id;
     return null;
@@ -78,8 +83,27 @@ export function App({
     <main className="flex h-screen flex-col bg-neutral-950 text-neutral-100">
       <header className="flex items-baseline justify-between px-6 pt-5 pb-3">
         <h1 className="text-2xl font-semibold tracking-tight">Rook Mission Control</h1>
-        <StatusLine store={store} />
+        <div className="flex items-center gap-4">
+          <StatusLine store={store} />
+          <button
+            type="button"
+            onClick={() => setLaunching(true)}
+            className="rounded bg-emerald-600 px-3 py-1 text-sm text-white hover:bg-emerald-500"
+          >
+            New session
+          </button>
+        </div>
       </header>
+      {launching && (
+        <Launcher
+          api={launcher}
+          onClose={() => setLaunching(false)}
+          onLaunched={(id) => {
+            setLaunching(false);
+            setSelected(id);
+          }}
+        />
+      )}
       <ErrorLine store={store} />
       <ApprovalsPanel store={store} fetcher={approvalsFetcher} />
       <div className="flex min-h-0 flex-1 gap-6 px-6 pb-6">
