@@ -180,6 +180,28 @@ impl DeviceStore for Postgres {
             }))
         })
     }
+
+    fn gone<'a>(&'a self, device_ids: &'a [String]) -> BoxFut<'a, Result<Vec<String>, StoreError>> {
+        Box::pin(async move {
+            if device_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let c = self.client().await?;
+            let rows = tokio::time::timeout(
+                TIMEOUT,
+                c.query(
+                    "select x from unnest($1::text[]) as x \
+                      where not exists (select 1 from public.devices d \
+                                         where d.id::text = x and d.revoked_at is null)",
+                    &[&device_ids],
+                ),
+            )
+            .await
+            .map_err(|_| StoreError("the database timed out".into()))?
+            .map_err(|e| store_err("checking for revoked devices", &e))?;
+            Ok(rows.iter().map(|r| r.get(0)).collect())
+        })
+    }
 }
 
 impl PairingStore for Postgres {

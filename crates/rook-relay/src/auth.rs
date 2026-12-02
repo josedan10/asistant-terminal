@@ -55,6 +55,10 @@ pub trait DeviceStore: Send + Sync {
     /// The live (not revoked) device for a token hash. `Err` means the store could not answer,
     /// which is different from "no such device".
     fn find<'a>(&'a self, token_hash: &'a str) -> BoxFut<'a, Result<Option<Device>, StoreError>>;
+
+    /// Which of these device ids are no longer live (revoked or deleted). Used to disconnect
+    /// computers that were revoked while connected.
+    fn gone<'a>(&'a self, device_ids: &'a [String]) -> BoxFut<'a, Result<Vec<String>, StoreError>>;
 }
 
 /// A device store that could not be reached or answered badly. The text never holds a secret.
@@ -102,6 +106,23 @@ impl MemoryDevices {
 }
 
 impl DeviceStore for MemoryDevices {
+    fn gone<'a>(&'a self, device_ids: &'a [String]) -> BoxFut<'a, Result<Vec<String>, StoreError>> {
+        Box::pin(async move {
+            let live: std::collections::HashSet<String> = self
+                .by_hash
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .map(|d| d.id.clone())
+                .collect();
+            Ok(device_ids
+                .iter()
+                .filter(|id| !live.contains(*id))
+                .cloned()
+                .collect())
+        })
+    }
+
     fn find<'a>(&'a self, token_hash: &'a str) -> BoxFut<'a, Result<Option<Device>, StoreError>> {
         Box::pin(async move {
             Ok(self
@@ -147,6 +168,14 @@ impl Auth {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .set_jwks(json)
+    }
+
+    /// Which of these devices are no longer live (see [`DeviceStore::gone`]).
+    pub async fn gone(&self, ids: &[String]) -> Result<Vec<String>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.devices.gone(ids).await
     }
 
     pub async fn authenticate(&self, role: SyncRole, token: &str) -> Result<Identity, AuthError> {
@@ -288,6 +317,9 @@ mod tests {
     struct Down;
     impl DeviceStore for Down {
         fn find<'a>(&'a self, _: &'a str) -> BoxFut<'a, Result<Option<Device>, StoreError>> {
+            Box::pin(async { Err(StoreError("connection refused".into())) })
+        }
+        fn gone<'a>(&'a self, _: &'a [String]) -> BoxFut<'a, Result<Vec<String>, StoreError>> {
             Box::pin(async { Err(StoreError("connection refused".into())) })
         }
     }

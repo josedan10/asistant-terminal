@@ -291,6 +291,19 @@ impl Hub {
         out
     }
 
+    /// The computers (device ids) that have a daemon connected right now.
+    pub fn connected_devices(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .conns
+            .values()
+            .filter(|c| c.role == SyncRole::Daemon)
+            .filter_map(|c| c.computer.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// Disconnect every connection of a revoked device.
     pub fn kick_device(&mut self, device_id: &str) -> Vec<Out> {
         let conns: Vec<ConnId> = self

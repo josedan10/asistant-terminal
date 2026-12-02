@@ -181,6 +181,37 @@ impl Relay {
         axum::serve(listener, self.service()).await
     }
 
+    /// Disconnect every connected computer that is no longer a live device. Returns how many
+    /// were disconnected. A store that cannot answer disconnects nobody.
+    pub async fn sweep_revoked(&self) -> usize {
+        let ids = lock(&self.hub).connected_devices();
+        match self.auth.gone(&ids).await {
+            Ok(gone) => {
+                for id in &gone {
+                    self.kick_device(id);
+                }
+                gone.len()
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "could not check for revoked devices");
+                0
+            }
+        }
+    }
+
+    /// Run [`Relay::sweep_revoked`] forever, every `every`.
+    pub async fn sweep_revoked_forever(self: Arc<Self>, every: Duration) {
+        let mut tick = tokio::time::interval(every);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let n = self.sweep_revoked().await;
+            if n > 0 {
+                tracing::info!(devices = n, "disconnected revoked devices");
+            }
+        }
+    }
+
     /// Disconnect a revoked device now.
     pub fn kick_device(&self, device_id: &str) {
         let outs = lock(&self.hub).kick_device(device_id);

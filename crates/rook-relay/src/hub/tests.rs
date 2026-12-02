@@ -749,3 +749,16 @@ fn stop_all_is_recorded_without_a_target() {
     assert_eq!(audits(&out)[0].kind, "stop_all");
     assert_eq!(audits(&out)[0].target, None);
 }
+
+#[test]
+fn connected_devices_lists_each_daemon_once_and_no_viewers() {
+    let mut h = pair();
+    h.join(3, SyncRole::Daemon, daemon_id("b", "pc"), 10);
+    h.join(4, SyncRole::Viewer, viewer_id("b"), 10);
+    assert_eq!(
+        h.connected_devices(),
+        vec!["mac".to_string(), "pc".to_string()]
+    );
+    h.leave(1, 11);
+    assert_eq!(h.connected_devices(), vec!["pc".to_string()]);
+}
