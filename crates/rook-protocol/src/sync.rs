@@ -264,9 +264,11 @@ pub enum ServerMsg {
         computer_id: String,
         items: Vec<RemoteApproval>,
     },
-    /// Daemon: a command from a viewer of the same user.
+    /// Daemon: a command from a viewer of the same user. `by` is that user's id, stamped by the
+    /// relay (a viewer cannot choose it); the daemon records it in its audit log.
     Command {
         id: String,
+        by: String,
         command: RemoteCommand,
     },
     /// Viewer: what a computer did with a command.

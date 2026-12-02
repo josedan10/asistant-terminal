@@ -1,4 +1,4 @@
-use rook_protocol::{AgentKind, CardTokens, SessionState};
+use rook_protocol::{AgentKind, CardTokens, Risk, SessionState};
 
 use super::*;
 
@@ -257,6 +257,7 @@ fn commands_reach_the_daemon_and_the_answer_returns_to_the_asker_only() {
         sends(&out, 1)[0],
         &ServerMsg::Command {
             id: "c1".into(),
+            by: "a".into(),
             command: RemoteCommand::Stop {
                 session_id: "s1".into()
             }
@@ -511,4 +512,122 @@ fn a_daemon_without_a_device_is_refused() {
     let out = h.join(1, SyncRole::Daemon, viewer_id("a"), 1);
     assert_eq!(closes(&out), vec![(1, close::FORBIDDEN)]);
     assert!(h.computers_of("a").is_empty());
+}
+
+fn approval(id: &str) -> RemoteApproval {
+    RemoteApproval {
+        id: id.into(),
+        session_id: "s1".into(),
+        agent: AgentKind::Claude,
+        tool: "Bash".into(),
+        action: "rm -rf build".into(),
+        risk: Risk::High,
+        can_allow: true,
+        expires_at: 99,
+    }
+}
+
+fn approvals(ids: &[&str]) -> ClientMsg {
+    ClientMsg::Approvals {
+        items: ids.iter().map(|i| approval(i)).collect(),
+    }
+}
+
+#[test]
+fn approvals_reach_watchers_and_a_late_viewer_gets_them_after_the_board() {
+    let mut h = pair();
+    h.message(1, snap(1, &["s1"]), 11);
+    h.message(
+        2,
+        ClientMsg::Watch {
+            computer_id: "mac".into(),
+        },
+        12,
+    );
+    let out = h.message(1, approvals(&["s1.a0"]), 13);
+    match sends(&out, 2)[0] {
+        ServerMsg::Approvals { computer_id, items } => {
+            assert_eq!(computer_id, "mac");
+            assert_eq!(items[0].id, "s1.a0");
+        }
+        other => panic!("{other:?}"),
+    }
+    h.join(3, SyncRole::Viewer, viewer_id("a"), 14);
+    let out = h.message(
+        3,
+        ClientMsg::Watch {
+            computer_id: "mac".into(),
+        },
+        15,
+    );
+    let msgs = sends(&out, 3);
+    assert!(
+        matches!(msgs[0], ServerMsg::Snapshot { .. }),
+        "the board first"
+    );
+    assert!(matches!(msgs[1], ServerMsg::Approvals { items, .. } if items.len() == 1));
+    // Answering the last one sends an empty list so viewers clear it.
+    let out = h.message(1, approvals(&[]), 16);
+    assert!(matches!(sends(&out, 2)[0], ServerMsg::Approvals { items, .. } if items.is_empty()));
+}
+
+#[test]
+fn approvals_are_private_to_the_user_and_cleared_when_the_daemon_leaves() {
+    let mut h = pair();
+    h.join(5, SyncRole::Viewer, viewer_id("b"), 10);
+    h.message(1, approvals(&["s1.a0"]), 11);
+    let out = h.message(
+        5,
+        ClientMsg::Watch {
+            computer_id: "mac".into(),
+        },
+        12,
+    );
+    assert!(
+        sends(&out, 5)
+            .iter()
+            .all(|m| matches!(m, ServerMsg::Error { .. })),
+        "user b sees nothing"
+    );
+    h.leave(1, 20);
+    h.join(6, SyncRole::Daemon, daemon_id("a", "mac"), 30);
+    let out = h.message(
+        2,
+        ClientMsg::Watch {
+            computer_id: "mac".into(),
+        },
+        31,
+    );
+    assert!(
+        sends(&out, 2)
+            .iter()
+            .all(|m| !matches!(m, ServerMsg::Approvals { .. })),
+        "a stale approval would invite answering something that no longer exists"
+    );
+}
+
+#[test]
+fn only_a_daemon_may_report_approvals_and_they_are_clipped() {
+    let mut h = pair();
+    let out = h.message(2, approvals(&["x"]), 5);
+    assert_eq!(closes(&out), vec![(2, close::FORBIDDEN)]);
+    h.message(
+        2,
+        ClientMsg::Watch {
+            computer_id: "mac".into(),
+        },
+        6,
+    );
+    let mut long = approval("s1.a1");
+    long.action = "y".repeat(500);
+    let out = h.message(1, ClientMsg::Approvals { items: vec![long] }, 7);
+    match sends(&out, 2)[0] {
+        ServerMsg::Approvals { items, .. } => {
+            assert_eq!(
+                items[0].action.chars().count(),
+                rook_protocol::MAX_TEXT_CHARS
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }
