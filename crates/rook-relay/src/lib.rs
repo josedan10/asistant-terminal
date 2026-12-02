@@ -9,4 +9,5 @@ pub mod config;
 pub mod hub;
 pub mod jwt;
 pub mod pairing;
+pub mod pg;
 pub mod server;
