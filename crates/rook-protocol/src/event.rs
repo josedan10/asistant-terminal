@@ -58,6 +58,8 @@ pub enum Decider {
     Timeout,
     /// The session ended first: denied.
     SessionEnded,
+    /// A viewer of the same user, through the sync relay.
+    Remote,
 }
 
 /// A normalized event emitted by any agent adapter.

@@ -121,6 +121,11 @@ daemon client, remote commands, Supabase schema and the viewers follow in 5B to 
 **5B done**: the daemon's sync client. `sync.enable/disable/status`; the device token only in the OS keychain
 (refused when there is none); a minimized board sent over `wss://` with at most one update per session per second;
 reconnects with backoff and a fresh snapshot, so nothing is replayed; off by default and free when off.
+**5C done**: remote commands. A viewer can approve, deny, stop, kill or stop everything, through the same
+approvals and stop code as a person (a request with no one-time allow can only be denied), re-validated on the
+computer, rate limited to ten a minute per user (the kill switch exempt), and every attempt, refused ones
+included, written to the audit log (`sync.audit`). Viewers also see what is waiting for them (tool and
+action, clipped). Starting sessions and policy changes are not remote commands.
 
 - Sync backend (managed, e.g. Supabase): OAuth + MFA, device registry, QR device pairing
 - Daemon sync client: outbound WSS, throttled session snapshots, offline buffer and replay

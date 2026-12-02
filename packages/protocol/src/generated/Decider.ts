@@ -3,4 +3,4 @@
 /**
  * Who settled an approval request.
  */
-export type Decider = "user" | "policy" | "timeout" | "session_ended";
+export type Decider = "user" | "policy" | "timeout" | "session_ended" | "remote";

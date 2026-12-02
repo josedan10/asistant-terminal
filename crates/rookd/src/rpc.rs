@@ -233,6 +233,14 @@ fn worktree_error(e: WorktreeError) -> RpcError {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AuditParams {
+    /// Entries older than this row id.
+    before: Option<i64>,
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SyncEnableParams {
     relay_url: String,
     /// The device token, handed over once and kept only in the OS keychain.
@@ -610,6 +618,23 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .await
                 .map_err(sync_error)?;
             Ok(json!({ "ok": true }))
+        }
+        "sync.audit" => {
+            let AuditParams { before, limit } = params(p)?;
+            let limit = limit.unwrap_or(50);
+            if limit == 0 || limit > 200 {
+                return Err(RpcError::new(INVALID_PARAMS, "limit must be 1..=200"));
+            }
+            let entries = ctx
+                .bus
+                .store()
+                .audit_async(before, limit)
+                .await
+                .map_err(internal)?;
+            let next = (entries.len() as u32 == limit)
+                .then(|| entries.last().map(|e| e.id))
+                .flatten();
+            Ok(json!({ "entries": entries, "nextBefore": next }))
         }
         "sync.disable" => {
             let NoParams {} = params(p)?;

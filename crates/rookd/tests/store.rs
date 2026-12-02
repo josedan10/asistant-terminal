@@ -293,3 +293,86 @@ async fn event_pages_go_backwards_oldest_first() {
     );
     store.close().await;
 }
+
+fn audit(n: u64, kind: &str, ok: bool) -> rookd::store::AuditEntry {
+    rookd::store::AuditEntry {
+        id: 0,
+        ts: 1000 + n,
+        user_id: "user-a".into(),
+        command_id: format!("c{n}"),
+        kind: kind.into(),
+        target: Some(format!("s{n}")),
+        ok,
+        reason: (!ok).then(|| "refused".to_string()),
+    }
+}
+
+// 5C R10: the audit log keeps every remote command, newest first, and pages backwards.
+#[tokio::test]
+async fn the_audit_log_is_newest_first_pages_and_survives_a_reopen() {
+    let (_d, path) = db();
+    let store = Store::open(&path).unwrap();
+    for n in 1..=5 {
+        store
+            .append_audit(audit(
+                n,
+                if n % 2 == 0 { "stop" } else { "approve" },
+                n != 3,
+            ))
+            .await
+            .unwrap();
+    }
+    let page = store.audit_async(None, 2).await.unwrap();
+    assert_eq!(
+        page.iter()
+            .map(|e| e.command_id.as_str())
+            .collect::<Vec<_>>(),
+        ["c5", "c4"]
+    );
+    let older = store.audit_async(Some(page[1].id), 10).await.unwrap();
+    assert_eq!(
+        older
+            .iter()
+            .map(|e| e.command_id.as_str())
+            .collect::<Vec<_>>(),
+        ["c3", "c2", "c1"]
+    );
+    let refused = &older[0];
+    assert!(!refused.ok);
+    assert_eq!(refused.reason.as_deref(), Some("refused"));
+    assert_eq!(refused.user_id, "user-a");
+    store.close().await;
+    let again = Store::open(&path).unwrap();
+    assert_eq!(again.audit(None, 100).unwrap().len(), 5);
+    again.close().await;
+}
+
+// The log is bounded: old rows are dropped as new ones arrive.
+#[tokio::test]
+async fn the_audit_log_keeps_only_the_newest_rows() {
+    let (_d, path) = db();
+    let store = Store::open(&path).unwrap();
+    let keep = rookd::store::AUDIT_KEEP as u64;
+    // Fill past the limit with a direct connection (fast), then add one through the store.
+    {
+        let conn = Connection::open(&path).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        for n in 0..keep + 20 {
+            tx.execute(
+                "INSERT INTO remote_audit (ts, user_id, command_id, kind, ok) VALUES (?1, 'u', ?2, 'stop', 1)",
+                rusqlite::params![n as i64, format!("c{n}")],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    store.append_audit(audit(1, "kill", true)).await.unwrap();
+    let all = store.audit(None, u32::MAX).unwrap();
+    assert_eq!(all.len() as u64, keep);
+    assert_eq!(all[0].kind, "kill", "the newest is kept");
+    assert!(
+        all.iter().all(|e| e.command_id != "c0"),
+        "the oldest are gone"
+    );
+    store.close().await;
+}

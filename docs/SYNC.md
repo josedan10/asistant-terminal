@@ -92,8 +92,31 @@ keys come from a JWKS and are replaced atomically (a bad JWKS keeps the old keys
 
 State-based sync means there is nothing to replay: after every reconnect the daemon sends a **fresh
 snapshot**, so a long outage costs no memory and a restarted relay is whole again at once. Commands from
-viewers are refused until remote commands ship (next PR). The device token lives only in the OS
-keychain, under an entry keyed by the daemon's home directory.
+viewers are carried out as described below. The device token lives only in the OS keychain, under an
+entry keyed by the daemon's home directory.
+
+## Remote commands
+
+A viewer can do five things and no others: approve, deny, stop, kill, and stop everything.
+
+- **Two walls.** The wire cannot express anything else (unknown kinds and fields are refused by the
+  relay's decoder), and the computer re-validates ids and runs the command through the same code a person
+  at the keyboard uses. The agent's own rules still apply: a request the agent offered no one-time allow
+  for can only be denied, from anywhere. Approving answers one request, once; "always allow" (a policy
+  rule) is not a remote command.
+- **Who asked.** The relay stamps each command with the authenticated user's id (`by`); a viewer cannot
+  choose it. The computer's timeline shows the decision as made by `remote`.
+- **Rate limit.** Ten commands a minute per user, refilled steadily. Stop-everything is exempt, so the
+  kill switch always works.
+- **Audit.** Every command the computer receives, refused or not, is written to its own store before
+  the answer goes back: time, who, kind, target, result and reason (the newest 10,000 are kept). The
+  desktop reads it with `sync.audit`.
+- **What a viewer sees to decide.** The relay carries the computer's waiting approvals to the user's
+  viewers: the tool and the action (cut to 120 characters), the risk, whether it can be allowed, and when
+  it expires. That text is exactly what the person is asked to decide on; it is cached only while the
+  computer is connected and cleared when it leaves.
+- **Not here.** Starting sessions, running commands, reading files and policy changes are not remote
+  commands.
 
 ## Running the relay
 

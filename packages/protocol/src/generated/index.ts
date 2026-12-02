@@ -10,6 +10,7 @@ export type * from "./EventKind";
 export type * from "./PlanUsageSnapshot";
 export type * from "./PlanWindow";
 export type * from "./Provider";
+export type * from "./RemoteApproval";
 export type * from "./RemoteCard";
 export type * from "./RemoteCommand";
 export type * from "./Risk";

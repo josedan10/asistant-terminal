@@ -15,7 +15,7 @@ use rook_protocol::{
     UsageEvent, UsageSource,
 };
 use rusqlite::{Connection, OpenFlags, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::board::UsageTotals;
@@ -85,6 +85,19 @@ CREATE TABLE plan_snapshots (
   snapshot    TEXT NOT NULL,
   observed_at INTEGER NOT NULL,
   PRIMARY KEY (provider, account, window)
+);
+",
+    // Remote commands received through the sync relay, accepted or refused (phase 5C).
+    r"
+CREATE TABLE remote_audit (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts         INTEGER NOT NULL,
+  user_id    TEXT NOT NULL,
+  command_id TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  target     TEXT,
+  ok         INTEGER NOT NULL,
+  reason     TEXT
 );
 ",
 ];
@@ -196,11 +209,60 @@ fn open_rw(path: &Path) -> Result<Connection, StoreError> {
 
 enum Cmd {
     Append(Box<AgentEvent>, oneshot::Sender<Result<i64, StoreError>>),
+    Audit(Box<AuditEntry>, oneshot::Sender<Result<i64, StoreError>>),
     Plan(
         Box<PlanUsageSnapshot>,
         oneshot::Sender<Result<(), StoreError>>,
     ),
     Shutdown(oneshot::Sender<()>),
+}
+
+/// How many audit rows are kept; older ones are dropped as new ones arrive.
+pub const AUDIT_KEEP: i64 = 10_000;
+
+/// One remote command and what became of it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    /// Row id, set by the store (ignored when appending).
+    #[serde(default)]
+    pub id: i64,
+    /// Unix epoch milliseconds when the computer handled it.
+    pub ts: u64,
+    /// Who sent it: the user id the relay stamped on the command.
+    pub user_id: String,
+    pub command_id: String,
+    /// `approve`, `deny`, `stop`, `kill`, `stop_all`, or `unknown` for something refused as invalid.
+    pub kind: String,
+    /// The approval or session it was about, when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub ok: bool,
+    /// Why it was refused or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+fn append_audit(conn: &Connection, e: &AuditEntry) -> Result<i64, StoreError> {
+    conn.execute(
+        "INSERT INTO remote_audit (ts, user_id, command_id, kind, target, ok, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            e.ts as i64,
+            e.user_id,
+            e.command_id,
+            e.kind,
+            e.target,
+            e.ok,
+            e.reason
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    conn.execute(
+        "DELETE FROM remote_audit WHERE id <= ?1",
+        params![id - AUDIT_KEEP],
+    )?;
+    Ok(id)
 }
 
 #[derive(Clone)]
@@ -242,6 +304,48 @@ impl Store {
             .send(Cmd::Append(Box::new(event), reply))
             .map_err(|_| StoreError::Closed)?;
         rx.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// Record a remote command in the audit log; returns its row id.
+    pub async fn append_audit(&self, entry: AuditEntry) -> Result<i64, StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Cmd::Audit(Box::new(entry), reply))
+            .map_err(|_| StoreError::Closed)?;
+        rx.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// The newest audit rows first, older than row `before` when given.
+    pub fn audit(&self, before: Option<i64>, limit: u32) -> Result<Vec<AuditEntry>, StoreError> {
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, ts, user_id, command_id, kind, target, ok, reason FROM remote_audit
+             WHERE id < ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![before.unwrap_or(i64::MAX), limit], |r| {
+            Ok(AuditEntry {
+                id: r.get(0)?,
+                ts: r.get::<_, i64>(1)? as u64,
+                user_id: r.get(2)?,
+                command_id: r.get(3)?,
+                kind: r.get(4)?,
+                target: r.get(5)?,
+                ok: r.get(6)?,
+                reason: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub async fn audit_async(
+        &self,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<AuditEntry>, StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.audit(before, limit))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
     }
 
     /// Record a plan reading that did not come from a session's event stream (for example one read
@@ -715,6 +819,9 @@ fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, prices: PriceTable
         match cmd {
             Cmd::Append(event, reply) => {
                 let _ = reply.send(append_tx(&mut conn, &event, &prices));
+            }
+            Cmd::Audit(entry, reply) => {
+                let _ = reply.send(append_audit(&conn, &entry));
             }
             Cmd::Plan(plan, reply) => {
                 let result = conn.transaction().map_err(StoreError::from).and_then(|tx| {

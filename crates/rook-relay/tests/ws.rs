@@ -344,8 +344,9 @@ async fn a_command_goes_to_the_daemon_and_the_result_comes_back() {
     })
     .await;
     match d.msg().await {
-        ServerMsg::Command { id, command } => {
+        ServerMsg::Command { id, by, command } => {
             assert_eq!(id, "c1");
+            assert_eq!(by, "user-a", "the relay stamps who asked");
             assert_eq!(
                 command,
                 RemoteCommand::Stop {
@@ -370,6 +371,40 @@ async fn a_command_goes_to_the_daemon_and_the_result_comes_back() {
             reason: None
         }
     );
+}
+
+#[tokio::test]
+async fn approvals_travel_from_the_daemon_to_watchers_of_the_same_user_only() {
+    let s = start(Config::default()).await;
+    let mut d = daemon(&s, "rkd_mac").await;
+    let mut v = viewer(&s, "user-a").await;
+    let mut other = viewer(&s, "user-b").await;
+    v.send(&ClientMsg::Watch {
+        computer_id: "mac".into(),
+    })
+    .await;
+    d.send(&ClientMsg::Approvals {
+        items: vec![rook_protocol::RemoteApproval {
+            id: "s1.a0".into(),
+            session_id: "s1".into(),
+            agent: AgentKind::Claude,
+            tool: "Bash".into(),
+            action: "touch x".into(),
+            risk: rook_protocol::Risk::Low,
+            can_allow: true,
+            expires_at: 1,
+        }],
+    })
+    .await;
+    match v.msg().await {
+        ServerMsg::Approvals { computer_id, items } => {
+            assert_eq!((computer_id.as_str(), items.len()), ("mac", 1));
+        }
+        other => panic!("{other:?}"),
+    }
+    // User b never hears about it: its next message is the answer to its own ping.
+    other.send(&ClientMsg::Ping).await;
+    assert!(matches!(other.msg().await, ServerMsg::Pong));
 }
 
 #[tokio::test]

@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use rook_protocol::{ClientMsg, ComputerInfo, RemoteCard, RemoteCommand, ServerMsg, SyncRole};
+use rook_protocol::{
+    ClientMsg, ComputerInfo, RemoteApproval, RemoteCard, RemoteCommand, ServerMsg, SyncRole,
+};
 
 use crate::auth::{Device, Identity};
 
@@ -63,6 +65,8 @@ struct Computer {
     last_seen: u64,
     seq: u64,
     cards: Option<BTreeMap<String, RemoteCard>>,
+    /// Approvals the computer is waiting on (replaced whole each time it reports).
+    approvals: Vec<RemoteApproval>,
 }
 
 type Key = (String, String);
@@ -169,6 +173,7 @@ impl Hub {
                 c.name = name;
                 c.last_seen = now;
                 c.cards = None;
+                c.approvals.clear();
                 c.seq = 0;
                 self.conns.insert(
                     conn,
@@ -224,6 +229,7 @@ impl Hub {
                         comp.conn = None;
                         comp.last_seen = now;
                         comp.cards = None;
+                        comp.approvals.clear();
                         let orphaned: Vec<_> = self
                             .pending
                             .iter()
@@ -341,6 +347,20 @@ impl Hub {
                     None => Vec::new(),
                 }
             }
+            (SyncRole::Daemon, ClientMsg::Approvals { items }) => {
+                let items: Vec<RemoteApproval> =
+                    items.into_iter().map(RemoteApproval::clipped).collect();
+                self.daemon_board(
+                    conn,
+                    &user,
+                    now,
+                    |comp| comp.approvals = items.clone(),
+                    |computer_id| ServerMsg::Approvals {
+                        computer_id,
+                        items: items.clone(),
+                    },
+                )
+            }
             (SyncRole::Viewer, ClientMsg::Watch { computer_id }) => {
                 self.watch(conn, &user, computer_id)
             }
@@ -419,20 +439,31 @@ impl Hub {
             .cards
             .as_ref()
             .map(|m| (comp.seq, m.values().cloned().collect::<Vec<_>>()));
+        let approvals = comp.approvals.clone();
         if let Some(c) = self.conns.get_mut(&conn) {
             c.watching = Some(computer.clone());
         }
-        match cached {
-            Some((seq, cards)) => vec![Out::Send(
+        let mut out = Vec::new();
+        if let Some((seq, cards)) = cached {
+            out.push(Out::Send(
                 conn,
                 ServerMsg::Snapshot {
-                    computer_id: computer,
+                    computer_id: computer.clone(),
                     seq,
                     cards,
                 },
-            )],
-            None => Vec::new(),
+            ));
         }
+        if !approvals.is_empty() {
+            out.push(Out::Send(
+                conn,
+                ServerMsg::Approvals {
+                    computer_id: computer,
+                    items: approvals,
+                },
+            ));
+        }
+        out
     }
 
     fn command(
@@ -469,7 +500,14 @@ impl Hub {
             )];
         }
         self.pending.insert(pkey, conn);
-        vec![Out::Send(daemon, ServerMsg::Command { id, command })]
+        vec![Out::Send(
+            daemon,
+            ServerMsg::Command {
+                id,
+                by: user.to_string(),
+                command,
+            },
+        )]
     }
 
     /// Ids of computers the relay knows for `user` (tests, diagnostics).
