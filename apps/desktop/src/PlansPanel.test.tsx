@@ -60,6 +60,58 @@ describe("PlansPanel", () => {
     expect(panel.textContent).toContain("resets in 2h 04m");
   });
 
+  it("does not show a window that has reset as current, and says how old a reading is", async () => {
+    await show({
+      error: null,
+      plans: parsePlans([
+        {
+          provider: "anthropic",
+          account: "default",
+          window: "5h",
+          usedPct: 25,
+          resetsAt: NOW - 60_000,
+          source: "reported",
+          observedAt: NOW - 9 * 3600_000,
+        },
+        {
+          provider: "anthropic",
+          account: "default",
+          window: "weekly",
+          usedPct: 30,
+          resetsAt: NOW + 3 * 86_400_000,
+          source: "reported",
+          observedAt: NOW - 9 * 3600_000,
+        },
+      ]),
+    });
+    const [fiveHour, weekly] = screen.getAllByRole("progressbar");
+    expect(fiveHour?.getAttribute("aria-valuenow")).toBeNull();
+    expect(weekly?.getAttribute("aria-valuenow")).toBe("30");
+    const text = screen.getByRole("region", { name: "plans" }).textContent ?? "";
+    expect(text).toContain("This window has reset");
+    expect(text).not.toContain("25%");
+    expect(text).toContain("30%");
+    expect(text).toContain("reading 9h 00m ago");
+  });
+
+  it("says a fresh reading is just now", async () => {
+    await show({
+      error: null,
+      plans: parsePlans([
+        {
+          provider: "anthropic",
+          account: "default",
+          window: "5h",
+          usedPct: 10,
+          resetsAt: NOW + 3600_000,
+          source: "reported",
+          observedAt: NOW - 5_000,
+        },
+      ]),
+    });
+    expect(screen.getByRole("region", { name: "plans" }).textContent).toContain("reading just now");
+  });
+
   it("explains missing readings and failures, and refreshes periodically", async () => {
     const fetcher = await show({ plans: [], error: null });
     expect(screen.getByText("No plan readings yet.")).toBeTruthy();
