@@ -276,6 +276,34 @@ async fn a_remote_command_and_its_outcome_land_in_the_audit_log() {
 }
 
 #[tokio::test]
+async fn the_sweep_finds_revoked_and_deleted_devices_but_not_live_ones() {
+    let Some(db) = db().await else { return };
+    db.seed(&code(5), 5).await;
+    db.seed(&code(6), 5).await;
+    let addr = db.relay().await;
+    let (live, _) = pair(addr, &code(5)).await.unwrap();
+    let (revoked, _) = pair(addr, &code(6)).await.unwrap();
+    db.admin
+        .execute(
+            "update public.devices set revoked_at = now() where id = $1::text::uuid",
+            &[&revoked],
+        )
+        .await
+        .unwrap();
+    let missing = "00000000-0000-0000-0000-000000000000".to_string();
+    let gone = db
+        .store()
+        .gone(&[live.clone(), revoked.clone(), missing.clone()])
+        .await
+        .unwrap();
+    assert!(
+        gone.contains(&revoked) && gone.contains(&missing) && !gone.contains(&live),
+        "{gone:?}"
+    );
+    assert!(db.store().gone(&[]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn the_service_role_can_do_its_job_and_the_schema_check_passes() {
     let Some(db) = db().await else { return };
     let pg = db.store();

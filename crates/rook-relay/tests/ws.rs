@@ -615,6 +615,12 @@ impl rook_relay::auth::DeviceStore for DownStore {
     ) -> rook_relay::auth::BoxFut<'a, Result<Option<Device>, rook_relay::auth::StoreError>> {
         Box::pin(async { Err(rook_relay::auth::StoreError("connection refused".into())) })
     }
+    fn gone<'a>(
+        &'a self,
+        _: &'a [String],
+    ) -> rook_relay::auth::BoxFut<'a, Result<Vec<String>, rook_relay::auth::StoreError>> {
+        Box::pin(async { Err(rook_relay::auth::StoreError("connection refused".into())) })
+    }
 }
 
 #[tokio::test]
@@ -625,6 +631,28 @@ async fn a_database_outage_is_told_apart_from_bad_credentials_and_viewers_carry_
     assert_eq!(d.closed().await, Some(close::UNAVAILABLE));
     // Viewers authenticate by token signature, not through the store.
     let _ = viewer(&s, "user-a").await;
+}
+
+// ---- revocation ----
+
+#[tokio::test]
+async fn a_device_revoked_while_connected_is_disconnected_by_the_sweep() {
+    let s = start(Config::default()).await;
+    let mut d = daemon(&s, "rkd_mac").await;
+    let mut other = daemon(&s, "rkd_pc").await;
+    assert_eq!(s.relay.sweep_revoked().await, 0, "nobody is revoked yet");
+    s.devices.revoke("mac");
+    assert_eq!(s.relay.sweep_revoked().await, 1);
+    assert_eq!(d.closed().await, Some(close::UNAUTHORIZED));
+    // The other computer is untouched.
+    other.send(&ClientMsg::Ping).await;
+    assert!(matches!(other.msg().await, ServerMsg::Pong));
+}
+
+#[tokio::test]
+async fn a_store_outage_during_the_sweep_disconnects_nobody() {
+    let s = start_with(Config::default(), Some(Arc::new(DownStore))).await;
+    assert_eq!(s.relay.sweep_revoked().await, 0);
 }
 
 // ---- audit ----
