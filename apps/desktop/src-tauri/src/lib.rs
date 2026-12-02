@@ -83,6 +83,13 @@ async fn session_launch(launch: oneshot::Launch) -> Result<serde_json::Value, St
         .map_err(|e| e.to_string())?
 }
 
+/// Re-read an agent's plan usage now (`usage.refresh`): Claude makes one tiny request, Codex
+/// reads its own log.
+#[tauri::command]
+async fn usage_refresh(agent: String) -> Result<serde_json::Value, String> {
+    oneshot("usage.refresh", serde_json::json!({ "agent": agent })).await
+}
+
 /// Worktrees rookd made for agents.
 #[tauri::command]
 async fn worktrees_list() -> Result<serde_json::Value, String> {
@@ -248,6 +255,7 @@ pub fn run() {
             session_restart,
             session_launch,
             worktrees_list,
+            usage_refresh,
             worktree_remove,
             terminal_attach,
             terminal_input,
