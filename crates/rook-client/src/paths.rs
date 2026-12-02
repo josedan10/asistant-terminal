@@ -56,6 +56,10 @@ impl Paths {
     pub fn profiles(&self) -> PathBuf {
         self.home.join("profiles")
     }
+    /// Extra model ids for the launcher's dropdown (`models::Custom`), optional.
+    pub fn models(&self) -> PathBuf {
+        self.home.join("models.json")
+    }
     /// Sync settings (`sync::config::SyncConfig`): no secrets, the token lives in the OS keychain.
     pub fn sync(&self) -> PathBuf {
         self.home.join("sync.json")

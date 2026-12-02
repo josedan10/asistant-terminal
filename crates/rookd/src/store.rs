@@ -341,6 +341,28 @@ impl Store {
             .map_err(|e| StoreError::Join(e.to_string()))?
     }
 
+    /// `(agent, model)` of top-level sessions, most recently active first, one row per pair.
+    pub fn recent_models(&self, limit: u32) -> Result<Vec<(String, String)>, StoreError> {
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT agent, model FROM sessions
+             WHERE parent_id IS NULL AND model IS NOT NULL AND model <> ''
+             GROUP BY agent, model ORDER BY MAX(updated_at) DESC, agent ASC, model ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub async fn recent_models_async(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.recent_models(limit))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
+
     /// The price table version used for new estimates.
     pub fn price_version(&self) -> &str {
         &self.price_version

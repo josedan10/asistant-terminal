@@ -90,6 +90,12 @@ async fn usage_refresh(agent: String) -> Result<serde_json::Value, String> {
     oneshot("usage.refresh", serde_json::json!({ "agent": agent })).await
 }
 
+/// The models the launcher can offer (`models.list`).
+#[tauri::command]
+async fn models_list() -> Result<serde_json::Value, String> {
+    oneshot("models.list", serde_json::Value::Null).await
+}
+
 /// Worktrees rookd made for agents.
 #[tauri::command]
 async fn worktrees_list() -> Result<serde_json::Value, String> {
@@ -256,6 +262,7 @@ pub fn run() {
             session_launch,
             worktrees_list,
             usage_refresh,
+            models_list,
             worktree_remove,
             terminal_attach,
             terminal_input,

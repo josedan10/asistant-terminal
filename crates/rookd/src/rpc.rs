@@ -659,6 +659,27 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 )),
             }
         }
+        "models.list" => {
+            let NoParams {} = params(p)?;
+            let recent = ctx
+                .bus
+                .store()
+                .recent_models_async(50)
+                .await
+                .map_err(internal)?;
+            let (custom, warning) = ctx
+                .sessions
+                .models_file()
+                .map(crate::models::load_custom)
+                .unwrap_or_default();
+            let models =
+                crate::models::assemble(&crate::prices::PriceTable::builtin(), &recent, &custom);
+            let mut reply = serde_json::to_value(models).unwrap_or_default();
+            if let Some(w) = warning {
+                reply["warning"] = json!(format!("models.json ignored: {w}"));
+            }
+            Ok(reply)
+        }
         "policy.allow" => {
             let AllowParams { tool, force } = params(p)?;
             let changed = ctx

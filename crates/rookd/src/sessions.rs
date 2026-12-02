@@ -244,6 +244,7 @@ pub struct Manager {
     refresh_dir: Option<PathBuf>,
     codex_home: Option<PathBuf>,
     refresh_throttle: crate::usage_refresh::Throttle,
+    models_file: Option<PathBuf>,
 }
 
 impl Manager {
@@ -269,6 +270,7 @@ impl Manager {
             refresh_dir: None,
             codex_home: None,
             refresh_throttle: Default::default(),
+            models_file: None,
         }
     }
 
@@ -320,6 +322,16 @@ impl Manager {
             self.refresh_throttle.undo();
         }
         started
+    }
+
+    /// Where the user's extra model ids live (`models.json`).
+    pub fn with_models_file(mut self, path: PathBuf) -> Self {
+        self.models_file = Some(path);
+        self
+    }
+
+    pub fn models_file(&self) -> Option<&std::path::Path> {
+        self.models_file.as_deref()
     }
 
     pub fn worktrees(&self) -> Option<&Arc<Worktrees>> {
