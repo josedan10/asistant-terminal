@@ -72,7 +72,11 @@ struct Client(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
 impl Client {
     async fn connect(s: &Server) -> Client {
-        let (ws, _) = connect_async(format!("ws://{}/ws", s.addr)).await.unwrap();
+        // Plain (unencrypted) WebSocket is intended here: the test relay listens on loopback
+        // only, and production runs behind TLS.
+        // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
+        let url = format!("ws://{}/ws", s.addr);
+        let (ws, _) = connect_async(url).await.unwrap();
         Client(ws)
     }
 
