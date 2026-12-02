@@ -80,7 +80,7 @@ keys come from a JWKS and are replaced atomically (a bad JWKS keeps the old keys
 
 `rookd` syncs only after `sync.enable` (see `RPC.md`). Then it:
 
-1. connects out to the relay (`wss://`, the system trust store; plain `ws://` only for localhost),
+1. connects out to the relay (`wss://`, the system trust store; the unencrypted scheme only for localhost),
    says `hello` with its device token and waits for `ready`;
 2. sends the board as a snapshot (split into more frames when it is bigger than 64 KiB; at most the
    newest 500 cards), minimized as described above;
