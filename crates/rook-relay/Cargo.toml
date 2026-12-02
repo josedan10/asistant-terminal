@@ -12,7 +12,9 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+rook-protocol = { path = "../rook-protocol" }
 base64 = "=0.23.1"
+sha2 = "=0.11.1"
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
 
 [dev-dependencies]
