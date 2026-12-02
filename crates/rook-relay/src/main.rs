@@ -85,7 +85,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("binding {}", cli.bind))?;
     tracing::info!(bind = %cli.bind, keys, devices = n, "rook-relay listening");
-    axum::serve(listener, relay.router())
+    axum::serve(listener, relay.service())
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())

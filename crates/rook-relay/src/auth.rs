@@ -83,6 +83,15 @@ impl MemoryDevices {
             .insert(token_hash, device);
     }
 
+    /// A synchronous lookup (tests and tools that already hold the store).
+    pub fn find_sync(&self, token_hash: &str) -> Option<Device> {
+        self.by_hash
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(token_hash)
+            .cloned()
+    }
+
     /// Forget a device (revocation): its token stops working at the next connection.
     pub fn revoke(&self, device_id: &str) {
         self.by_hash

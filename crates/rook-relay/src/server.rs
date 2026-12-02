@@ -6,21 +6,24 @@
 //! the connection. Message bodies are never logged.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
-use rook_protocol::{ClientMsg, FrameError, MAX_FRAME_BYTES, SYNC_VERSION};
+use rook_protocol::{ClientMsg, FrameError, MAX_FRAME_BYTES, SYNC_VERSION, ServerMsg};
 use tokio::sync::{mpsc, watch};
 
-use crate::auth::{Auth, AuthError};
+use crate::auth::{Auth, AuthError, token_hash};
 use crate::hub::{ConnId, Hub, Limits, Out, close};
+use crate::pairing::{PairLimiter, PairingStore, new_token};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -32,6 +35,12 @@ pub struct Config {
     pub rate_burst: f64,
     /// Messages queued for one client before it is dropped as too slow.
     pub queue: usize,
+    /// Pairing attempts per client address: this many at once, then one more per `pair_refill`.
+    pub pair_burst: u32,
+    pub pair_refill: Duration,
+    /// Take the client address from this request header instead of the socket. Only set it
+    /// behind a proxy that overwrites the header (for example `fly-client-ip` on Fly.io).
+    pub client_ip_header: Option<String>,
 }
 
 impl Default for Config {
@@ -43,6 +52,9 @@ impl Default for Config {
             rate_per_sec: 20.0,
             rate_burst: 40.0,
             queue: 256,
+            pair_burst: 5,
+            pair_refill: Duration::from_secs(60),
+            client_ip_header: None,
         }
     }
 }
@@ -86,6 +98,8 @@ struct Handle {
 
 pub struct Relay {
     auth: Arc<Auth>,
+    pairing: Option<Arc<dyn PairingStore>>,
+    pair_limiter: Mutex<PairLimiter>,
     cfg: Config,
     hub: Mutex<Hub>,
     conns: Mutex<HashMap<ConnId, Handle>>,
@@ -104,9 +118,20 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Relay {
     pub fn new(auth: Arc<Auth>, cfg: Config) -> Arc<Self> {
+        Self::build(auth, None, cfg)
+    }
+
+    /// A relay that also pairs new computers through `pairing`.
+    pub fn with_pairing(auth: Arc<Auth>, pairing: Arc<dyn PairingStore>, cfg: Config) -> Arc<Self> {
+        Self::build(auth, Some(pairing), cfg)
+    }
+
+    fn build(auth: Arc<Auth>, pairing: Option<Arc<dyn PairingStore>>, cfg: Config) -> Arc<Self> {
         Arc::new(Self {
             hub: Mutex::new(Hub::new(cfg.limits)),
+            pair_limiter: Mutex::new(PairLimiter::new(cfg.pair_burst, cfg.pair_refill)),
             auth,
+            pairing,
             cfg,
             conns: Mutex::default(),
             next: AtomicU64::new(1),
@@ -121,12 +146,21 @@ impl Relay {
             .with_state(self.clone())
     }
 
+    /// The app as a service that knows each connection's peer address (pairing is limited per
+    /// address). Use this, not `router()`, to serve.
+    pub fn service(
+        self: &Arc<Self>,
+    ) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
+        self.router()
+            .into_make_service_with_connect_info::<SocketAddr>()
+    }
+
     /// Serve on an already bound listener until it fails (tests, and `main` through axum).
     pub async fn serve_on(
         self: &Arc<Self>,
         listener: tokio::net::TcpListener,
     ) -> std::io::Result<()> {
-        axum::serve(listener, self.router()).await
+        axum::serve(listener, self.service()).await
     }
 
     /// Disconnect a revoked device now.
@@ -156,8 +190,8 @@ impl Relay {
         }
     }
 
-    async fn serve(self: Arc<Self>, mut socket: WebSocket) {
-        let Some((role, identity)) = self.handshake(&mut socket).await else {
+    async fn serve(self: Arc<Self>, mut socket: WebSocket, ip: IpAddr) {
+        let Some((role, identity)) = self.handshake(&mut socket, ip).await else {
             return;
         };
         let id: ConnId = self.next.fetch_add(1, Ordering::Relaxed);
@@ -271,6 +305,7 @@ impl Relay {
     async fn handshake(
         &self,
         socket: &mut WebSocket,
+        ip: IpAddr,
     ) -> Option<(rook_protocol::SyncRole, crate::auth::Identity)> {
         let first = tokio::time::timeout(self.cfg.hello_timeout, socket.recv()).await;
         let Ok(Some(Ok(Message::Text(text)))) = first else {
@@ -297,10 +332,53 @@ impl Relay {
                     }
                 }
             }
+            Ok(ClientMsg::Pair { code }) => {
+                self.pair(socket, ip, &code).await;
+                None
+            }
             Ok(_)
             | Err(FrameError::Malformed(_) | FrameError::Invalid(_) | FrameError::TooLarge) => {
                 reject(socket, close::BAD_FRAME, "expected a hello").await;
                 None
+            }
+        }
+    }
+
+    /// Trade a pairing code for a device token, once, and close. Neither the code nor the token
+    /// is ever logged.
+    async fn pair(&self, socket: &mut WebSocket, ip: IpAddr, code: &str) {
+        let Some(store) = &self.pairing else {
+            reject(socket, close::FORBIDDEN, "pairing is not available here").await;
+            return;
+        };
+        if !lock(&self.pair_limiter).allow(ip, Instant::now()) {
+            tracing::info!(%ip, "pairing attempts limited");
+            reject(socket, close::LIMIT, "too many pairing attempts").await;
+            return;
+        }
+        let Ok(token) = new_token() else {
+            reject(socket, close::UNAVAILABLE, "temporarily unavailable").await;
+            return;
+        };
+        match store.redeem(&token_hash(code), &token_hash(&token)).await {
+            Ok(Some(device_id)) => {
+                tracing::info!(device = %device_id, "a computer was paired");
+                let reply = ServerMsg::Paired { device_id, token };
+                let _ = socket.send(Message::text(reply.encode())).await;
+                reject(socket, 1000, "paired").await;
+            }
+            // Unknown, used and expired are not told apart.
+            Ok(None) => {
+                reject(
+                    socket,
+                    close::UNAUTHORIZED,
+                    "invalid or expired pairing code",
+                )
+                .await
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "pairing store unavailable");
+                reject(socket, close::UNAVAILABLE, "temporarily unavailable").await;
             }
         }
     }
@@ -315,8 +393,25 @@ async fn reject(socket: &mut WebSocket, code: u16, reason: &'static str) {
         .await;
 }
 
-async fn upgrade(State(relay): State<Arc<Relay>>, ws: WebSocketUpgrade) -> Response {
+/// The caller's address: the configured proxy header when there is one and it parses, else the
+/// socket's peer.
+fn client_ip(headers: &HeaderMap, peer: SocketAddr, header: Option<&str>) -> IpAddr {
+    header
+        .and_then(|name| headers.get(name))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or_else(|| peer.ip())
+}
+
+async fn upgrade(
+    State(relay): State<Arc<Relay>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let ip = client_ip(&headers, peer, relay.cfg.client_ip_header.as_deref());
     ws.max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| relay.serve(socket))
+        .on_upgrade(move |socket| relay.serve(socket, ip))
 }
