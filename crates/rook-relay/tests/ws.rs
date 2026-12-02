@@ -627,6 +627,72 @@ async fn a_database_outage_is_told_apart_from_bad_credentials_and_viewers_carry_
     let _ = viewer(&s, "user-a").await;
 }
 
+// ---- audit ----
+
+#[tokio::test]
+async fn the_relay_writes_each_command_and_its_outcome_to_the_audit_sink() {
+    let devices = Arc::new(MemoryDevices::default());
+    devices.add(
+        "rkd_mac",
+        Device {
+            id: "mac".into(),
+            user_id: "user-a".into(),
+            name: "n".into(),
+        },
+    );
+    let audit = Arc::new(rook_relay::audit::MemoryAudit::default());
+    let auth = Arc::new(Auth::new(verifier(1, "k1"), devices.clone()));
+    let relay = Relay::with_parts(auth, None, Some(audit.clone()), Config::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = relay.clone();
+    tokio::spawn(async move { serving.serve_on(listener).await.unwrap() });
+    let s = Server {
+        addr,
+        devices,
+        relay,
+    };
+    let mut d = daemon(&s, "rkd_mac").await;
+    let mut v = viewer(&s, "user-a").await;
+    v.send(&ClientMsg::Command {
+        id: "c1".into(),
+        computer_id: "mac".into(),
+        command: RemoteCommand::Kill {
+            session_id: "s1".into(),
+        },
+    })
+    .await;
+    loop {
+        if matches!(d.msg().await, ServerMsg::Command { .. }) {
+            break;
+        }
+    }
+    d.send(&ClientMsg::CommandResult {
+        id: "c1".into(),
+        ok: true,
+        reason: None,
+    })
+    .await;
+    for _ in 0..100 {
+        if !audit.records().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let rec = audit.records();
+    assert_eq!(rec.len(), 1, "{rec:?}");
+    assert_eq!(
+        (
+            rec[0].user_id.as_str(),
+            rec[0].computer_id.as_str(),
+            rec[0].kind
+        ),
+        ("user-a", "mac", "kill")
+    );
+    assert_eq!(rec[0].target.as_deref(), Some("s1"));
+    assert!(rec[0].ok);
+}
+
 // ---- pairing ----
 
 fn code(n: u64) -> String {

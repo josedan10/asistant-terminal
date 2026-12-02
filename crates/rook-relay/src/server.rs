@@ -21,6 +21,7 @@ use futures_util::{SinkExt, StreamExt};
 use rook_protocol::{ClientMsg, FrameError, MAX_FRAME_BYTES, SYNC_VERSION, ServerMsg};
 use tokio::sync::{mpsc, watch};
 
+use crate::audit::{AuditSink, record_in_background};
 use crate::auth::{Auth, AuthError, token_hash};
 use crate::hub::{ConnId, Hub, Limits, Out, close};
 use crate::pairing::{PairLimiter, PairingStore, new_token};
@@ -99,6 +100,7 @@ struct Handle {
 pub struct Relay {
     auth: Arc<Auth>,
     pairing: Option<Arc<dyn PairingStore>>,
+    audit: Option<Arc<dyn AuditSink>>,
     pair_limiter: Mutex<PairLimiter>,
     cfg: Config,
     hub: Mutex<Hub>,
@@ -118,20 +120,36 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Relay {
     pub fn new(auth: Arc<Auth>, cfg: Config) -> Arc<Self> {
-        Self::build(auth, None, cfg)
+        Self::build(auth, None, None, cfg)
     }
 
     /// A relay that also pairs new computers through `pairing`.
     pub fn with_pairing(auth: Arc<Auth>, pairing: Arc<dyn PairingStore>, cfg: Config) -> Arc<Self> {
-        Self::build(auth, Some(pairing), cfg)
+        Self::build(auth, Some(pairing), None, cfg)
     }
 
-    fn build(auth: Arc<Auth>, pairing: Option<Arc<dyn PairingStore>>, cfg: Config) -> Arc<Self> {
+    /// A relay with everything optional switched on: pairing and the audit log.
+    pub fn with_parts(
+        auth: Arc<Auth>,
+        pairing: Option<Arc<dyn PairingStore>>,
+        audit: Option<Arc<dyn AuditSink>>,
+        cfg: Config,
+    ) -> Arc<Self> {
+        Self::build(auth, pairing, audit, cfg)
+    }
+
+    fn build(
+        auth: Arc<Auth>,
+        pairing: Option<Arc<dyn PairingStore>>,
+        audit: Option<Arc<dyn AuditSink>>,
+        cfg: Config,
+    ) -> Arc<Self> {
         Arc::new(Self {
             hub: Mutex::new(Hub::new(cfg.limits)),
             pair_limiter: Mutex::new(PairLimiter::new(cfg.pair_burst, cfg.pair_refill)),
             auth,
             pairing,
+            audit,
             cfg,
             conns: Mutex::default(),
             next: AtomicU64::new(1),
@@ -184,6 +202,11 @@ impl Relay {
                 Out::Close(id, code, why) => {
                     if let Some(h) = conns.get(&id) {
                         h.close.send_replace(Some((code, why)));
+                    }
+                }
+                Out::Audit(rec) => {
+                    if let Some(sink) = &self.audit {
+                        record_in_background(sink, rec);
                     }
                 }
             }

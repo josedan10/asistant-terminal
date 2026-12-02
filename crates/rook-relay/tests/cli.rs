@@ -81,12 +81,15 @@ fn serves_health_and_stops_on_sigterm() {
         .unwrap();
     let mut body = String::new();
     for _ in 0..100 {
-        if let Ok(mut c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-            c.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-                .unwrap();
-            c.read_to_string(&mut body).unwrap();
+        // A reset while the server is still starting is just "not ready yet".
+        if let Ok(mut c) = std::net::TcpStream::connect(("127.0.0.1", port))
+            && c.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                .is_ok()
+            && c.read_to_string(&mut body).is_ok()
+        {
             break;
         }
+        body.clear();
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(body.starts_with("HTTP/1.1 200"), "{body}");

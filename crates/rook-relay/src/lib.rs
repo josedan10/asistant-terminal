@@ -3,6 +3,7 @@
 //! Security first: every connection proves who it is before any message is routed, and nothing
 //! a client sends is trusted beyond its own user's data.
 
+pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod hub;
