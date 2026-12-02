@@ -196,6 +196,10 @@ fn open_rw(path: &Path) -> Result<Connection, StoreError> {
 
 enum Cmd {
     Append(Box<AgentEvent>, oneshot::Sender<Result<i64, StoreError>>),
+    Plan(
+        Box<PlanUsageSnapshot>,
+        oneshot::Sender<Result<(), StoreError>>,
+    ),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -236,6 +240,16 @@ impl Store {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Cmd::Append(Box::new(event), reply))
+            .map_err(|_| StoreError::Closed)?;
+        rx.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// Record a plan reading that did not come from a session's event stream (for example one read
+    /// from an agent's own log). Like event readings, an older one never replaces a newer one.
+    pub async fn record_plan(&self, plan: PlanUsageSnapshot) -> Result<(), StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Cmd::Plan(Box::new(plan), reply))
             .map_err(|_| StoreError::Closed)?;
         rx.await.map_err(|_| StoreError::Closed)?
     }
@@ -323,6 +337,28 @@ impl Store {
     pub async fn sessions_async(&self) -> Result<Vec<SessionRow>, StoreError> {
         let s = self.clone();
         tokio::task::spawn_blocking(move || s.sessions())
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
+    }
+
+    /// `(agent, model)` of top-level sessions, most recently active first, one row per pair.
+    pub fn recent_models(&self, limit: u32) -> Result<Vec<(String, String)>, StoreError> {
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT agent, model FROM sessions
+             WHERE parent_id IS NULL AND model IS NOT NULL AND model <> ''
+             GROUP BY agent, model ORDER BY MAX(updated_at) DESC, agent ASC, model ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub async fn recent_models_async(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.recent_models(limit))
             .await
             .map_err(|e| StoreError::Join(e.to_string()))?
     }
@@ -679,6 +715,13 @@ fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, prices: PriceTable
         match cmd {
             Cmd::Append(event, reply) => {
                 let _ = reply.send(append_tx(&mut conn, &event, &prices));
+            }
+            Cmd::Plan(plan, reply) => {
+                let result = conn.transaction().map_err(StoreError::from).and_then(|tx| {
+                    record_plan(&tx, &plan)?;
+                    tx.commit().map_err(StoreError::from)
+                });
+                let _ = reply.send(result);
             }
             Cmd::Shutdown(reply) => {
                 let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");

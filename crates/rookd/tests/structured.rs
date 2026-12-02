@@ -51,7 +51,9 @@ fn env() -> Env {
         common::mgr::grace(),
         Profiles::default(),
     )
-    .with_parent_env(parent);
+    .with_parent_env(parent)
+    .with_refresh_dir(root.join("refresh"))
+    .with_codex_home(Some(root.join("codex")));
     Env {
         _dir: dir,
         root,
@@ -258,4 +260,228 @@ async fn a_crashed_run_falls_back_to_message_usage_and_fails() {
         "estimated from the price table"
     );
     e.bus.store().close().await;
+}
+
+fn call(method: &str, params: serde_json::Value) -> String {
+    serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string()
+}
+
+async fn rpc(
+    ctx: &rookd::rpc::Ctx,
+    conn: &mut rookd::rpc::ConnState,
+    method: &str,
+    params: serde_json::Value,
+) -> serde_json::Value {
+    let reply = rookd::rpc::dispatch(ctx, conn, call(method, params).as_bytes())
+        .await
+        .expect("a reply");
+    serde_json::from_str(&reply).unwrap()
+}
+
+/// A dispatch context over the environment's manager. The returned `TempDir` owns the files and
+/// must stay alive for the whole test.
+fn rpc_ctx(e: Env) -> (rookd::rpc::Ctx, Bus, tempfile::TempDir) {
+    let (tx, _rx) = tokio::sync::watch::channel(false);
+    let bus = e.bus.clone();
+    let ctx = rookd::rpc::Ctx {
+        bus: e.bus,
+        started: Instant::now(),
+        shutdown: tx,
+        sessions: std::sync::Arc::new(e.m),
+        sync: None,
+    };
+    (ctx, bus, e._dir)
+}
+
+// Plans panel "Refresh": one tiny Claude run (cheapest model, one-word prompt, empty scratch dir,
+// no tools), at most one a minute, and the plan windows land in the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_refresh_runs_one_tiny_claude_request_and_the_plans_follow() {
+    use serde_json::json;
+    let e = env();
+    let log = e.root.join("run.log");
+    fake_claude(
+        &e.bin,
+        &format!(
+            "printf '%s\\n' \"$*\" > {log}; pwd >> {log}; cat {fixture}",
+            log = log.display(),
+            fixture = fixture("basic-tool-call")
+        ),
+    );
+    let (ctx, bus, _keep) = rpc_ctx(e);
+    let mut conn = rookd::rpc::ConnState::default();
+    rpc(
+        &ctx,
+        &mut conn,
+        "rook.hello",
+        json!({ "protocolVersion": 1 }),
+    )
+    .await;
+
+    let r = rpc(
+        &ctx,
+        &mut conn,
+        "usage.refresh",
+        json!({ "agent": "claude" }),
+    )
+    .await;
+    let id = r["result"]["sessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no session id in {r}"))
+        .to_string();
+    assert_eq!(final_state(&ctx.sessions, &id).await, SessionState::Done);
+
+    let ran = std::fs::read_to_string(&log).unwrap();
+    assert!(ran.contains("--model claude-haiku-5-5"), "{ran}");
+    assert!(
+        ran.contains("Reply with exactly the single word: ok"),
+        "{ran}"
+    );
+    assert!(!ran.contains("--allowedTools"), "no tools: {ran}");
+    let cwd = ran.lines().last().unwrap();
+    assert!(
+        cwd.ends_with("/refresh"),
+        "an empty scratch directory, not a project: {cwd}"
+    );
+    assert_eq!(
+        bus.store()
+            .plans()
+            .unwrap()
+            .iter()
+            .map(|p| p.window)
+            .collect::<Vec<_>>(),
+        [PlanWindow::FiveHour, PlanWindow::Weekly]
+    );
+
+    // A second press right away is refused, and costs nothing.
+    let again = rpc(
+        &ctx,
+        &mut conn,
+        "usage.refresh",
+        json!({ "agent": "claude" }),
+    )
+    .await;
+    assert_eq!(again["error"]["code"], -32602, "{again}");
+    assert!(
+        again["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("a moment ago")
+    );
+    for bad in [
+        json!({ "agent": "grok" }),
+        json!({}),
+        json!({ "agent": "claude", "x": 1 }),
+    ] {
+        let r = rpc(&ctx, &mut conn, "usage.refresh", bad).await;
+        assert_eq!(r["error"]["code"], -32602, "{r}");
+    }
+    bus.store().close().await;
+}
+
+// A refresh that cannot start (here: the policy does not allow `claude`) is reported and does
+// not use up the minute.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_that_cannot_start_is_reported_and_can_be_retried() {
+    use serde_json::json;
+    let e = env();
+    fake_claude(&e.bin, "cat /dev/null");
+    let policy = Policy {
+        rules: vec![],
+        ..Default::default()
+    };
+    let m = Manager::new(
+        e.bus.clone(),
+        policy,
+        common::mgr::noop_awake(),
+        common::mgr::grace(),
+        Profiles::default(),
+    )
+    .with_parent_env(vec![(
+        "PATH".to_string(),
+        format!("{}:/usr/bin:/bin", e.bin.display()),
+    )])
+    .with_refresh_dir(e.root.join("refresh"));
+    let (tx, _rx) = tokio::sync::watch::channel(false);
+    let ctx = rookd::rpc::Ctx {
+        bus: e.bus.clone(),
+        started: Instant::now(),
+        shutdown: tx,
+        sessions: std::sync::Arc::new(m),
+        sync: None,
+    };
+    let mut conn = rookd::rpc::ConnState::default();
+    rpc(
+        &ctx,
+        &mut conn,
+        "rook.hello",
+        json!({ "protocolVersion": 1 }),
+    )
+    .await;
+    for _ in 0..2 {
+        let r = rpc(
+            &ctx,
+            &mut conn,
+            "usage.refresh",
+            json!({ "agent": "claude" }),
+        )
+        .await;
+        let msg = r["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !msg.contains("a moment ago"),
+            "a failed start must not burn the turn: {r}"
+        );
+    }
+    e.bus.store().close().await;
+}
+
+// Codex's refresh is free: it reads Codex's own log at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_refresh_reads_the_log_now() {
+    use serde_json::json;
+    let e = env();
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let dir = e.root.join("codex/sessions/2026/12/02");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rollout-2026-12-02T09-00-00-abc.jsonl"),
+        format!(
+            r#"{{"type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"plan_type":"pro","primary":{{"used_percent":12.0,"window_minutes":300,"resets_at":{}}},"secondary":{{"used_percent":34.0,"window_minutes":10080,"resets_at":{}}}}}}}}}
+"#,
+            now_s + 3600,
+            now_s + 86_400
+        ),
+    )
+    .unwrap();
+    let (ctx, bus, _keep) = rpc_ctx(e);
+    let mut conn = rookd::rpc::ConnState::default();
+    rpc(
+        &ctx,
+        &mut conn,
+        "rook.hello",
+        json!({ "protocolVersion": 1 }),
+    )
+    .await;
+    let r = rpc(
+        &ctx,
+        &mut conn,
+        "usage.refresh",
+        json!({ "agent": "codex" }),
+    )
+    .await;
+    assert_eq!(r["result"]["readings"], 2, "{r}");
+    let plans = bus.store().plans().unwrap();
+    assert_eq!(plans.len(), 2);
+    assert!(
+        plans
+            .iter()
+            .all(|p| p.provider == rook_protocol::Provider::Openai)
+    );
+    bus.store().close().await;
 }

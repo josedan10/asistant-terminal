@@ -582,3 +582,73 @@ fn service_install_dry_run_prints_the_plan_only() {
     let entries = std::fs::read_dir(&user_home).unwrap().count();
     assert_eq!(entries, 0, "dry run must not write anything");
 }
+
+/// A Codex home with one session log whose newest reading is `pct` (windows reset in an hour).
+fn codex_home_with_log(dir: &Path, pct: f64) -> std::path::PathBuf {
+    let home = dir.join("codex");
+    let log = home.join("sessions/2026/12/02");
+    std::fs::create_dir_all(&log).unwrap();
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let line = format!(
+        r#"{{"type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"plan_type":"plus","primary":{{"used_percent":{pct},"window_minutes":300,"resets_at":{}}},"secondary":{{"used_percent":{pct},"window_minutes":10080,"resets_at":{}}}}}}}}}"#,
+        now_s + 3600,
+        now_s + 86_400
+    );
+    std::fs::write(
+        log.join("rollout-2026-12-02T10-00-00-abc.jsonl"),
+        format!("{line}\n"),
+    )
+    .unwrap();
+    home
+}
+
+// Plan usage from Codex sessions Rook did not start: read from Codex's own log, labelled as such.
+#[test]
+fn plan_usage_follows_codex_logs_outside_rook_and_can_be_switched_off() {
+    let h = home();
+    let codex = codex_home_with_log(h.path(), 41.0);
+    let mut d = Daemon::start_with(h.path(), &[("CODEX_HOME", codex.to_str().unwrap())]);
+    let mut c = d.client();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let plans = loop {
+        let p = c.call("usage.plans", json!({})).unwrap();
+        if p.as_array().is_some_and(|a| a.len() == 2) || Instant::now() > deadline {
+            break p;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let plans = plans.as_array().unwrap();
+    assert_eq!(plans.len(), 2, "{plans:?}");
+    assert!(
+        plans
+            .iter()
+            .all(|p| p["provider"] == "openai" && p["source"] == "parsed_log")
+    );
+    assert!(plans.iter().all(|p| p["usedPct"] == 41.0));
+    assert!(d.cli("stop").status.success());
+    assert!(d.wait_exit().success());
+
+    // With watching turned off in the policy, the same log is never read.
+    let off = home();
+    let codex = codex_home_with_log(off.path(), 41.0);
+    std::fs::write(
+        off.path().join("policy.json"),
+        r#"{"rules":[],"watchCodexLogs":false}"#,
+    )
+    .unwrap();
+    let mut d = Daemon::start_with(off.path(), &[("CODEX_HOME", codex.to_str().unwrap())]);
+    let mut c = d.client();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        c.call("usage.plans", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(d.cli("stop").status.success());
+    assert!(d.wait_exit().success());
+}
