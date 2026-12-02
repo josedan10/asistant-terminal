@@ -67,6 +67,10 @@ audit:
 db-test:
     supabase/tests/run.sh
 
+# The relay against a real Postgres (Docker): pairing, sign-in, revocation, audit
+relay-db-test:
+    supabase/tests/relay.sh
+
 # Memory benchmark (Phase 0, Track B)
 bench *args:
     cargo run -p rook-bench --release -- {{args}}
