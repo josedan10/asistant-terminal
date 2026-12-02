@@ -23,6 +23,11 @@ tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std", "json"] }
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
+tokio-postgres = { version = "=0.7.18", default-features = false }
+tokio-postgres-rustls = "=0.14.0"
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "=0.8.5"
+rustls-pki-types = { version = "=1.16.0", features = ["std"] }
 
 [dev-dependencies]
 rook-relay = { path = ".", features = ["test-util"] }
