@@ -121,6 +121,14 @@ impl Relay {
             .with_state(self.clone())
     }
 
+    /// Serve on an already bound listener until it fails (tests, and `main` through axum).
+    pub async fn serve_on(
+        self: &Arc<Self>,
+        listener: tokio::net::TcpListener,
+    ) -> std::io::Result<()> {
+        axum::serve(listener, self.router()).await
+    }
+
     /// Disconnect a revoked device now.
     pub fn kick_device(&self, device_id: &str) {
         let outs = lock(&self.hub).kick_device(device_id);
