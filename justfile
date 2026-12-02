@@ -63,6 +63,10 @@ audit:
     osv-scanner scan source -r . --config osv-scanner.toml
     gitleaks git --no-banner --redact
 
+# Row level security tests against a throwaway Postgres in Docker (no cloud)
+db-test:
+    supabase/tests/run.sh
+
 # Memory benchmark (Phase 0, Track B)
 bench *args:
     cargo run -p rook-bench --release -- {{args}}
