@@ -1,10 +1,24 @@
 //! The models a session can be started with (the launcher's dropdown).
 //!
 //! There is no command that lists what an agent CLI will accept, so the list is assembled from
-//! what Rook knows: the Claude models in its price table, the models sessions on this computer
-//! actually used, and anything the user adds in `$ROOK_HOME/models.json`. Codex has no built-in
-//! entries (Rook does not guess model names); Grok picks its own model. The dropdown also lets
-//! the user type any other id.
+//! what Rook knows: the Claude models in its price table, the Codex models OpenAI's Codex
+//! documentation names, the models sessions on this computer actually used, and anything the user
+//! adds in `$ROOK_HOME/models.json`. Grok picks its own model. The dropdown also lets the user
+//! type any other id.
+
+/// Codex model ids from OpenAI's Codex models guide (<https://developers.openai.com/codex/models>,
+/// which redirects to learn.chatgpt.com/docs/models), read 2026-12-02: each appears there in a
+/// `codex -m <id>` line. Flagship first. Which of them a person can use depends on their plan and
+/// client; the guide names no default, so "Default" in the dropdown leaves the choice to Codex.
+/// (`gpt-6-sol` is left out: the guide only mentions it as a replacement for an older model.)
+pub const CODEX_BUILTIN: [&str; 6] = [
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6-astra",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-luna",
+];
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -58,8 +72,24 @@ pub fn valid_id(m: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '[' | ']'))
 }
 
-/// `claude-opus-5-5` -> `Opus 5.5`; anything unrecognized is shown as its id.
+/// `claude-opus-5-5` -> `Opus 5.5`, `gpt-6.2-astra` -> `GPT-6.2 Astra`; anything unrecognized is
+/// shown as its id.
 pub fn label(id: &str) -> String {
+    if let Some(rest) = id.strip_prefix("gpt-")
+        && let Some((version, name)) = rest.split_once('-')
+        && !version.is_empty()
+        && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_lowercase())
+    {
+        let mut chars = name.chars();
+        let first: String = chars
+            .next()
+            .into_iter()
+            .flat_map(char::to_uppercase)
+            .collect();
+        return format!("GPT-{version} {first}{}", chars.as_str());
+    }
     let Some(rest) = id.strip_prefix("claude-") else {
         return id.into();
     };
@@ -140,6 +170,7 @@ pub fn assemble(prices: &PriceTable, recent: &[(String, String)], custom: &Custo
         .collect();
     let codex = custom_for(&custom.codex)
         .into_iter()
+        .chain(CODEX_BUILTIN.iter().map(|id| option(id, Source::Builtin)))
         .chain(recent_for("codex"))
         .collect();
     Models {
@@ -159,6 +190,13 @@ mod tests {
 
     #[test]
     fn labels_read_like_names_and_unknown_ids_stay_as_they_are() {
+        assert_eq!(label("gpt-6.2-astra"), "GPT-6.2 Astra");
+        assert_eq!(label("gpt-6-luna"), "GPT-6 Luna");
+        assert_eq!(
+            label("gpt-5.5"),
+            "gpt-5.5",
+            "no family name: left as the id"
+        );
         assert_eq!(label("claude-opus-5-5"), "Opus 5.5");
         assert_eq!(label("claude-fable-5-2"), "Fable 5.2");
         assert_eq!(label("claude-haiku-5-5"), "Haiku 5.5");
@@ -190,10 +228,17 @@ mod tests {
     }
 
     #[test]
-    fn codex_has_no_guessed_models_and_grok_none_at_all() {
+    fn codex_lists_the_documented_models_flagship_first_and_grok_none_at_all() {
         let m = assemble(&PriceTable::builtin(), &[], &Custom::default());
-        assert!(m.codex.is_empty());
+        assert_eq!(ids(&m.codex), CODEX_BUILTIN);
+        assert_eq!(m.codex[0].label, "GPT-6.2 Astra");
+        assert!(m.codex.iter().all(|o| o.source == Source::Builtin));
         assert!(m.grok.is_empty());
+    }
+
+    #[test]
+    fn every_documented_codex_id_is_a_valid_argument() {
+        assert!(CODEX_BUILTIN.iter().all(|id| valid_id(id)));
     }
 
     #[test]
@@ -226,7 +271,19 @@ mod tests {
             Source::Custom,
             "custom wins over builtin"
         );
-        assert_eq!(ids(&m.codex), ["my-codex", "gpt-5.5"]);
+        assert_eq!(
+            ids(&m.codex),
+            [
+                "my-codex",
+                "gpt-6.2-astra",
+                "gpt-6.2-sol",
+                "gpt-6-astra",
+                "gpt-6.1-sol",
+                "gpt-6.1-terra",
+                "gpt-6-luna",
+                "gpt-5.5"
+            ]
+        );
         assert!(m.grok.is_empty());
     }
 
@@ -247,7 +304,11 @@ mod tests {
         for list in [&m.claude, &m.codex] {
             assert!(list.iter().all(|o| valid_id(&o.id)), "{list:?}");
         }
-        assert!(m.codex.is_empty());
+        assert_eq!(
+            ids(&m.codex),
+            CODEX_BUILTIN,
+            "only the documented ones survive"
+        );
     }
 
     #[test]

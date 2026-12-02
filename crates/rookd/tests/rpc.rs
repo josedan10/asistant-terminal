@@ -670,12 +670,20 @@ async fn models_list_combines_builtin_recent_and_custom_models() {
     );
     assert_eq!(res["claude"][1]["label"], "Opus 5.5");
     assert_eq!(res["claude"][0]["source"], "builtin");
+    let codex = ids("codex");
     assert_eq!(
-        ids("codex"),
-        ["codex-mini", "gpt-5.5"],
-        "newest used first, once each"
+        &codex[..6],
+        rookd::models::CODEX_BUILTIN,
+        "the documented models come first"
     );
-    assert_eq!(res["codex"][0]["source"], "recent");
+    assert_eq!(
+        &codex[6..],
+        ["codex-mini", "gpt-5.5"],
+        "then those used, newest first, once each"
+    );
+    assert_eq!(res["codex"][0]["label"], "GPT-6.2 Astra");
+    assert_eq!(res["codex"][0]["source"], "builtin");
+    assert_eq!(res["codex"][6]["source"], "recent");
     assert!(res["grok"].as_array().unwrap().is_empty());
     assert!(res.get("warning").is_none());
     assert_eq!(
@@ -705,7 +713,11 @@ async fn models_list_reads_the_users_models_file_and_survives_a_broken_one() {
         .iter()
         .map(|o| o["id"].as_str().unwrap())
         .collect();
-    assert_eq!(codex, ["my-codex"], "an id that could be a flag is dropped");
+    assert_eq!(codex[0], "my-codex", "the user's own come first");
+    assert!(
+        !codex.contains(&"--bad"),
+        "an id that could be a flag is dropped"
+    );
 
     std::fs::write(&file, "not json").unwrap();
     let r = h.call("models.list", json!({})).await;
