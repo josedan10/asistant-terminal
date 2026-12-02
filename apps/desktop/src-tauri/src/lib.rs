@@ -83,6 +83,12 @@ async fn session_launch(launch: oneshot::Launch) -> Result<serde_json::Value, St
         .map_err(|e| e.to_string())?
 }
 
+/// The models the launcher can offer (`models.list`).
+#[tauri::command]
+async fn models_list() -> Result<serde_json::Value, String> {
+    oneshot("models.list", serde_json::Value::Null).await
+}
+
 /// Worktrees rookd made for agents.
 #[tauri::command]
 async fn worktrees_list() -> Result<serde_json::Value, String> {
@@ -248,6 +254,7 @@ pub fn run() {
             session_restart,
             session_launch,
             worktrees_list,
+            models_list,
             worktree_remove,
             terminal_attach,
             terminal_input,
