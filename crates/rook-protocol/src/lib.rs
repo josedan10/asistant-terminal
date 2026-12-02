@@ -5,11 +5,16 @@
 
 mod board;
 mod event;
+mod sync;
 mod usage;
 mod validate;
 
 pub use board::{BoardDelta, BoardSnapshot, CardTokens, SessionCard};
 pub use event::{AgentEvent, AgentKind, Decider, EventKind, Risk, Role, SessionState};
+pub use sync::{
+    ClientMsg, ComputerInfo, FrameError, MAX_CARDS, MAX_FRAME_BYTES, MAX_ID_LEN, MAX_TEXT_CHARS,
+    RemoteCard, RemoteCommand, SYNC_VERSION, ServerMsg, SyncRole,
+};
 pub use usage::{PlanUsageSnapshot, PlanWindow, Provider, UsageEvent, UsageSource, UsageUnit};
 pub use validate::{Validate, ValidationError};
 
@@ -29,5 +34,7 @@ mod export {
         PlanUsageSnapshot::export_all(&cfg).expect("export PlanUsageSnapshot");
         BoardSnapshot::export_all(&cfg).expect("export BoardSnapshot");
         BoardDelta::export_all(&cfg).expect("export BoardDelta");
+        ClientMsg::export_all(&cfg).expect("export ClientMsg");
+        ServerMsg::export_all(&cfg).expect("export ServerMsg");
     }
 }

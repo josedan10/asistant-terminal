@@ -114,6 +114,11 @@ moves focus to the inbox instead of approving blindly.
 
 ## Phase 5 – Accounts & sync service
 
+Progress: **5A done**: the sync wire protocol (v1, minimized cards, a fixed five-command allowlist, strict
+decoding) and a real `rook-relay`: ES256 token verification with MFA, device tokens stored as hashes, per-user
+isolation, cached snapshots and presence, rate and connection limits, and a binary. See `docs/SYNC.md`. The
+daemon client, remote commands, Supabase schema and the viewers follow in 5B to 5F.
+
 - Sync backend (managed, e.g. Supabase): OAuth + MFA, device registry, QR device pairing
 - Daemon sync client: outbound WSS, throttled session snapshots, offline buffer and replay
 - Commands channel (approve/deny/reply/stop) with an audit log

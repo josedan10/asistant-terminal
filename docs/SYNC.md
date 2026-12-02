@@ -1,0 +1,93 @@
+# Sync protocol and relay
+
+How a computer's daemon and its owner's viewers (phone, web page, CLI) meet through the relay.
+The computer only makes an outbound connection. See `REMOTE_AND_MOBILE.md` for the product goal and
+`SECURITY.md` for the threat model.
+
+## Roles
+
+- **daemon**: `rookd` on a computer. Authenticates with a **device token** (issued at pairing, only its
+  SHA-256 is stored by the relay). Sends board snapshots and deltas, receives commands.
+- **viewer**: a person's phone, web page or CLI. Authenticates with the user's **access token**
+  (ES256 JWT, Supabase-style) that passed MFA (`aal2`). Watches the user's computers, sends commands.
+
+The two credential kinds cannot be swapped: a viewer cannot present a device token and a daemon cannot
+present a user token.
+
+## Wire protocol (v1)
+
+One WebSocket (`/ws`), one JSON message per text frame, at most 64 KiB. Types are in
+`crates/rook-protocol/src/sync.rs` (TypeScript generated into `packages/protocol`).
+
+1. The first frame must be `{"type":"hello","v":1,"role":"daemon"|"viewer","token":"…"}` within 10 s.
+2. The relay answers `ready {userId, deviceId?}` or closes. Close codes:
+
+| Code | Meaning                                                        |
+| ---- | -------------------------------------------------------------- |
+| 4400 | Bad frame (not JSON, unknown field or type, too large, binary) |
+| 4401 | Unauthorized (bad, expired or revoked credentials, or no MFA)  |
+| 4403 | Message not allowed for this connection's role                 |
+| 4408 | Idle: nothing received for 60 s (send `ping`)                  |
+| 4409 | Replaced by a newer connection of the same device              |
+| 4426 | Unsupported protocol version                                   |
+| 4429 | Rate limit, connection cap, or a client too slow to keep up    |
+
+| Direction       | Messages                                                                                                |
+| --------------- | ------------------------------------------------------------------------------------------------------- |
+| daemon -> relay | `snapshot {seq, cards}`, `delta {seq, cards, removed}`, `command_result {id, ok, reason?}`, `ping`      |
+| viewer -> relay | `watch {computerId}`, `command {id, computerId, command}`, `ping`                                       |
+| relay -> viewer | `computers {computers}` (and again on presence changes), `snapshot`, `delta`, `command_result`, `error` |
+| relay -> daemon | `command {id, command}`, `error`                                                                        |
+
+A viewer that watches a computer gets the relay's cached latest snapshot first, then live deltas. A
+delta that is not newer than the last `seq` is dropped. When a daemon disconnects its cache is cleared
+(a stale board is worse than none), viewers are told it is offline, and commands still waiting for it
+fail with "the computer went offline".
+
+### Commands
+
+Only these, and nothing else can be expressed on the wire:
+`approve {approvalId}`, `deny {approvalId}`, `stop {sessionId}`, `kill {sessionId}`, `stop_all`.
+There is no way to start a session, run a command or read a file remotely. Ids are limited to
+`[A-Za-z0-9-_:.]`, 128 characters.
+
+## What leaves the computer
+
+A `RemoteCard` is a minimized session card: id, parent, root, agent, state, task and step (each cut to
+120 characters), timestamps, token counts, costs, number of pending approvals and a project id. It has
+**no working directory, no error text, no environment and no terminal output**, and unknown fields are
+rejected in both directions. Full output and diffs are never sent unless a viewer asks while the
+computer is online (a later phase).
+
+## Isolation and limits
+
+- The hub keys everything by `(user, computer)`. Asking about, watching or commanding another user's
+  computer returns exactly what a missing computer returns (`unknown_computer`).
+- Per connection: 20 messages/s (burst 40), 60 s idle timeout, 10 s to say hello.
+- Per user: 4 connections. Per computer: 8 watchers. Per viewer: 32 commands awaiting an answer.
+- A client that cannot keep up (its queue of 256 messages fills) is closed with 4429 and never blocks
+  the others.
+- Message contents are never logged; logs carry events, ids and counts.
+
+## Tokens
+
+Viewer tokens are verified by `jwt.rs`: only `ES256` is accepted and the algorithm is taken from the
+verifier, never from the token (so `none`, `HS256` and similar are refused before any key is read).
+`exp`, `nbf` (30 s skew), `aud` and, when configured, `iss` are checked; `aal2` is required. Signing
+keys come from a JWKS and are replaced atomically (a bad JWKS keeps the old keys).
+
+## Running the relay
+
+```sh
+rook-relay --bind 127.0.0.1:8080 --jwks-file jwks.json --devices-file devices.json \
+  --audience authenticated --issuer https://<project>.supabase.co/auth/v1
+```
+
+Flags can also come from `ROOK_RELAY_BIND`, `ROOK_RELAY_JWKS_FILE`, `ROOK_RELAY_AUDIENCE`,
+`ROOK_RELAY_ISSUER`, `ROOK_RELAY_DEVICES_FILE`. TLS is terminated in front of it (the hosting
+platform); the relay itself speaks plain WebSocket. `GET /healthz` returns `ok`.
+
+`devices.json` is the development store: `[{"tokenHash": "<sha256 hex of the token>", "id", "userId",
+"name"}]`. The relay refuses to start with an unusable signing key or a malformed devices file. The
+Postgres device store (pairing, revocation) and a JWKS fetched from a URL arrive with the Supabase
+schema PR.

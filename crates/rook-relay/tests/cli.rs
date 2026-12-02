@@ -19,3 +19,80 @@ fn rejects_unknown_flags() {
         .assert()
         .failure();
 }
+
+fn files(jwks: &str, devices: &str) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let (j, d) = (
+        dir.path().join("jwks.json"),
+        dir.path().join("devices.json"),
+    );
+    std::fs::write(&j, jwks).unwrap();
+    std::fs::write(&d, devices).unwrap();
+    (dir, j, d)
+}
+
+#[test]
+fn refuses_to_start_without_a_usable_signing_key() {
+    let (_dir, j, d) = files(r#"{"keys":[]}"#, "[]");
+    Command::cargo_bin("rook-relay")
+        .unwrap()
+        .args(["--bind", "127.0.0.1:0", "--jwks-file"])
+        .arg(&j)
+        .arg("--devices-file")
+        .arg(&d)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no usable signing key"));
+}
+
+#[test]
+fn refuses_to_start_with_a_bad_devices_file() {
+    let key = r#"{"keys":[{"kty":"EC","crv":"P-256","kid":"k","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]}"#;
+    let (_dir, j, d) = files(key, "not json");
+    Command::cargo_bin("rook-relay")
+        .unwrap()
+        .args(["--bind", "127.0.0.1:0", "--jwks-file"])
+        .arg(&j)
+        .arg("--devices-file")
+        .arg(&d)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("devices file"));
+}
+
+#[test]
+fn serves_health_and_stops_on_sigterm() {
+    use std::io::{Read, Write};
+    let key = r#"{"keys":[{"kty":"EC","crv":"P-256","kid":"k","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]}"#;
+    let (_dir, j, d) = files(key, "[]");
+    // Find a free port, then hand it to the relay.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("rook-relay"))
+        .args(["--bind", &format!("127.0.0.1:{port}"), "--jwks-file"])
+        .arg(&j)
+        .arg("--devices-file")
+        .arg(&d)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut body = String::new();
+    for _ in 0..100 {
+        if let Ok(mut c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            c.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            c.read_to_string(&mut body).unwrap();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(body.starts_with("HTTP/1.1 200"), "{body}");
+    let _ = std::process::Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status:?}");
+}
