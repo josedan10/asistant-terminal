@@ -76,6 +76,25 @@ verifier, never from the token (so `none`, `HS256` and similar are refused befor
 `exp`, `nbf` (30 s skew), `aud` and, when configured, `iss` are checked; `aal2` is required. Signing
 keys come from a JWKS and are replaced atomically (a bad JWKS keeps the old keys).
 
+## The daemon side
+
+`rookd` syncs only after `sync.enable` (see `RPC.md`). Then it:
+
+1. connects out to the relay (`wss://`, the system trust store; plain `ws://` only for localhost),
+   says `hello` with its device token and waits for `ready`;
+2. sends the board as a snapshot (split into more frames when it is bigger than 64 KiB; at most the
+   newest 500 cards), minimized as described above;
+3. forwards changes as deltas, **at most one update per session per second** (removals go at once,
+   the newest version of a card wins);
+4. pings every 20 s so the relay's idle timeout never fires;
+5. on any failure waits (1 s doubling to 60 s, plus jitter; a connection that lasted 30 s resets it)
+   and starts again.
+
+State-based sync means there is nothing to replay: after every reconnect the daemon sends a **fresh
+snapshot**, so a long outage costs no memory and a restarted relay is whole again at once. Commands from
+viewers are refused until remote commands ship (next PR). The device token lives only in the OS
+keychain, under an entry keyed by the daemon's home directory.
+
 ## Running the relay
 
 ```sh
