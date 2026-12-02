@@ -734,3 +734,49 @@ async fn models_list_reads_the_users_models_file_and_survives_a_broken_one() {
     );
     h.ctx.bus.store().close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_audit_pages_the_remote_command_log_newest_first() {
+    let mut h = harness();
+    h.hello().await;
+    for n in 1..=3u64 {
+        h.ctx
+            .bus
+            .store()
+            .append_audit(rookd::store::AuditEntry {
+                id: 0,
+                ts: n,
+                user_id: "user-a".into(),
+                command_id: format!("c{n}"),
+                kind: "stop".into(),
+                target: Some("s1".into()),
+                ok: n != 2,
+                reason: (n == 2).then(|| "unknown session".to_string()),
+            })
+            .await
+            .unwrap();
+    }
+    let page = h.call("sync.audit", json!({ "limit": 2 })).await;
+    let entries = page["result"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["commandId"], "c3");
+    assert_eq!(entries[0]["userId"], "user-a");
+    let before = page["result"]["nextBefore"].clone();
+    assert!(before.is_i64());
+    let rest = h
+        .call("sync.audit", json!({ "before": before, "limit": 2 }))
+        .await;
+    let entries = rest["result"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["commandId"], "c1");
+    assert_eq!(entries[0]["ok"], true);
+    assert!(rest["result"]["nextBefore"].is_null(), "the end");
+    for bad in [
+        json!({ "limit": 0 }),
+        json!({ "limit": 201 }),
+        json!({ "x": 1 }),
+    ] {
+        assert_eq!(code(&h.call("sync.audit", bad).await), INVALID_PARAMS);
+    }
+    h.ctx.bus.store().close().await;
+}
