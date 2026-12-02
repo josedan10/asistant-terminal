@@ -17,6 +17,8 @@ use crate::rpc::Ctx;
 use crate::server;
 use crate::sessions::{self, Manager};
 use crate::store::Store;
+use crate::sync::service::SyncService;
+use crate::sync::token::Keychain;
 use crate::worktrees::Worktrees;
 
 #[derive(thiserror::Error, Debug)]
@@ -71,11 +73,19 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         .with_policy_file(paths.policy())
         .with_worktrees(Worktrees::open(paths.worktrees())?),
     );
+    let sync = SyncService::new(
+        paths.sync(),
+        Arc::new(Keychain::for_home(&paths.home)),
+        bus.clone(),
+        manager.clone(),
+    );
+    sync.resume().await;
     let ctx = Arc::new(Ctx {
         bus,
         started: Instant::now(),
         shutdown: shutdown_tx,
         sessions: manager.clone(),
+        sync: Some(sync.clone()),
     });
     let (listener, owner) = server::bind(&paths.socket())?;
     tracing::info!(
@@ -97,6 +107,7 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         shutdown_rx.clone(),
     ));
     server::serve(listener, owner, ctx, shutdown_rx).await;
+    sync.shutdown().await;
     manager.stop_all().await;
     store.close().await;
     let _ = std::fs::remove_file(paths.socket());

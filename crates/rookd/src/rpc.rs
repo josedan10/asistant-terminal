@@ -24,6 +24,7 @@ use crate::board_feed;
 use crate::bus::Bus;
 use crate::sessions::{Adapter, Attach, Manager, SessionError, StartRequest};
 use crate::store::Scope;
+use crate::sync::service::{SyncError, SyncService};
 use crate::worktrees::WorktreeError;
 
 pub const PARSE_ERROR: i64 = -32700;
@@ -47,6 +48,8 @@ pub struct Ctx {
     pub started: Instant,
     pub shutdown: watch::Sender<bool>,
     pub sessions: Arc<Manager>,
+    /// Syncing to the relay (`sync.*`); `None` where the daemon does not offer it (tests).
+    pub sync: Option<Arc<SyncService>>,
 }
 
 /// Per-connection state. `outbox` carries responses and notifications (attached output) to the
@@ -226,6 +229,31 @@ fn worktree_error(e: WorktreeError) -> RpcError {
         WorktreeError::Git(_) | WorktreeError::Io(_) => INTERNAL_ERROR,
     };
     RpcError::new(code, e.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SyncEnableParams {
+    relay_url: String,
+    /// The device token, handed over once and kept only in the OS keychain.
+    token: String,
+}
+
+fn sync_error(e: SyncError) -> RpcError {
+    use crate::sync::token::TokenError;
+    let code = match &e {
+        SyncError::Config(crate::sync::config::ConfigError::File(_)) => INTERNAL_ERROR,
+        SyncError::Config(_) | SyncError::Token(TokenError::Invalid) => INVALID_PARAMS,
+        SyncError::Token(TokenError::Unavailable(_)) => INTERNAL_ERROR,
+    };
+    // The messages describe the problem, never the token.
+    RpcError::new(code, e.to_string())
+}
+
+fn sync_service(ctx: &Ctx) -> Result<Arc<SyncService>, RpcError> {
+    ctx.sync
+        .clone()
+        .ok_or_else(|| RpcError::new(INTERNAL_ERROR, "sync is not available"))
 }
 
 #[derive(Deserialize)]
@@ -558,6 +586,23 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                     RpcError::new(code, e.to_string())
                 })?;
             Ok(json!({ "ok": true }))
+        }
+        "sync.enable" => {
+            let SyncEnableParams { relay_url, token } = params(p)?;
+            sync_service(ctx)?
+                .enable(&relay_url, &token)
+                .await
+                .map_err(sync_error)?;
+            Ok(json!({ "ok": true }))
+        }
+        "sync.disable" => {
+            let NoParams {} = params(p)?;
+            sync_service(ctx)?.disable().await.map_err(sync_error)?;
+            Ok(json!({ "ok": true }))
+        }
+        "sync.status" => {
+            let NoParams {} = params(p)?;
+            Ok(serde_json::to_value(sync_service(ctx)?.status()).unwrap_or_default())
         }
         "policy.allow" => {
             let AllowParams { tool, force } = params(p)?;

@@ -39,6 +39,7 @@ fn harness() -> Harness {
         started: Instant::now(),
         shutdown: tx,
         sessions: Arc::new(sessions),
+        sync: None,
     };
     Harness {
         _dir: dir,
@@ -490,6 +491,105 @@ async fn events_page_pages_backwards_and_validates() {
         json!({ "sessionId": "s1", "extra": 1 }),
     ] {
         assert_eq!(code(&h.call("events.page", bad).await), INVALID_PARAMS);
+    }
+    h.ctx.bus.store().close().await;
+}
+
+/// A harness whose `sync.*` calls use an in-memory token store (no OS keychain in tests).
+fn sync_harness() -> (Harness, Arc<rookd::sync::token::MemoryTokens>) {
+    let mut h = harness();
+    let tokens = Arc::new(rookd::sync::token::MemoryTokens::default());
+    let service = rookd::sync::service::SyncService::new(
+        h._dir.path().join("sync.json"),
+        tokens.clone(),
+        h.ctx.bus.clone(),
+        h.ctx.sessions.clone(),
+    );
+    h.ctx.sync = Some(service);
+    (h, tokens)
+}
+
+// 5B R5: sync is off by default; enabling takes the token once and nothing ever echoes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_is_off_until_enabled_and_never_echoes_the_token() {
+    use rookd::sync::token::TokenStore;
+    let (mut h, tokens) = sync_harness();
+    h.hello().await;
+    let off = h.call("sync.status", json!({})).await;
+    assert_eq!(off["result"]["enabled"], false);
+    assert_eq!(off["result"]["state"], "off");
+
+    let on = h
+        .call(
+            "sync.enable",
+            json!({ "relayUrl": "wss://relay.invalid.example", "token": "rkd_top_secret_value" }),
+        )
+        .await;
+    assert_eq!(on["result"]["ok"], true);
+    assert_eq!(tokens.get(), Ok(Some("rkd_top_secret_value".into())));
+
+    let status = h.call("sync.status", json!({})).await;
+    assert_eq!(status["result"]["enabled"], true);
+    assert_eq!(
+        status["result"]["relayUrl"],
+        "wss://relay.invalid.example/ws"
+    );
+    for reply in [&on, &status] {
+        let text = reply.to_string();
+        assert!(!text.contains("rkd_top_secret_value"), "{text}");
+    }
+
+    let off = h.call("sync.disable", json!({})).await;
+    assert_eq!(off["result"]["ok"], true);
+    assert_eq!(tokens.get(), Ok(None));
+    assert_eq!(
+        h.call("sync.status", json!({})).await["result"]["state"],
+        "off"
+    );
+    h.ctx.bus.store().close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_enable_refuses_bad_input_without_echoing_it() {
+    let (mut h, tokens) = sync_harness();
+    h.hello().await;
+    use rookd::sync::token::TokenStore;
+    for params in [
+        json!({ "relayUrl": "http://relay.example.com", "token": "rkd_ok" }),
+        json!({ "relayUrl": "wss://relay.example.com", "token": "has a space rkd_leak" }),
+        json!({ "relayUrl": "wss://user:pw@relay.example.com", "token": "rkd_ok" }),
+        json!({ "relayUrl": "wss://relay.example.com" }),
+        json!({ "relayUrl": "wss://relay.example.com", "token": "rkd_ok", "extra": true }),
+    ] {
+        let reply = h.call("sync.enable", params).await;
+        assert_eq!(code(&reply), INVALID_PARAMS, "{reply}");
+        assert!(!reply.to_string().contains("rkd_leak"), "{reply}");
+    }
+    assert_eq!(tokens.get(), Ok(None), "a refused request stores nothing");
+    assert_eq!(
+        h.call("sync.status", json!({})).await["result"]["enabled"],
+        false
+    );
+    h.ctx.bus.store().close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_calls_say_so_when_the_daemon_has_no_sync() {
+    let mut h = harness();
+    h.hello().await;
+    for (method, params) in [
+        ("sync.status", json!({})),
+        ("sync.disable", json!({})),
+        (
+            "sync.enable",
+            json!({ "relayUrl": "wss://r.example.com", "token": "rkd_x" }),
+        ),
+    ] {
+        assert_eq!(
+            code(&h.call(method, params).await),
+            INTERNAL_ERROR,
+            "{method}"
+        );
     }
     h.ctx.bus.store().close().await;
 }

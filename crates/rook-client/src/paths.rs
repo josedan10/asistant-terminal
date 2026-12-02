@@ -56,6 +56,10 @@ impl Paths {
     pub fn profiles(&self) -> PathBuf {
         self.home.join("profiles")
     }
+    /// Sync settings (`sync::config::SyncConfig`): no secrets, the token lives in the OS keychain.
+    pub fn sync(&self) -> PathBuf {
+        self.home.join("sync.json")
+    }
     /// Git worktrees rookd creates for agents (`worktrees::Worktrees`).
     pub fn worktrees(&self) -> PathBuf {
         self.home.join("worktrees")
