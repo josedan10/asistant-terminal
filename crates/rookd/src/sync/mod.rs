@@ -3,4 +3,5 @@
 pub mod client;
 pub mod config;
 pub mod minimize;
+pub mod service;
 pub mod token;

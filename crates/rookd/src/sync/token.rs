@@ -42,9 +42,11 @@ pub struct Keychain {
 }
 
 impl Keychain {
-    pub fn new() -> Self {
+    /// The entry for the daemon whose data lives in `home`. Keying it by home keeps a test or
+    /// second daemon from touching the token of the real one.
+    pub fn for_home(home: &std::path::Path) -> Self {
         Self {
-            service: "dev.rook.rookd".into(),
+            service: format!("dev.rook.rookd:{}", home.display()),
             user: "device-token".into(),
         }
     }
@@ -60,12 +62,6 @@ impl Keychain {
     fn entry(&self) -> Result<keyring::Entry, TokenError> {
         keyring::Entry::new(&self.service, &self.user)
             .map_err(|e| TokenError::Unavailable(e.to_string()))
-    }
-}
-
-impl Default for Keychain {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
