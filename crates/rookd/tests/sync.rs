@@ -410,3 +410,53 @@ async fn stopping_the_client_ends_the_connection_promptly() {
         .await;
     assert!(offline.is_some(), "the relay saw the computer leave");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn enabling_through_the_service_syncs_and_disabling_stops_it() {
+    use rookd::sync::service::SyncService;
+    use rookd::sync::token::{MemoryTokens, TokenStore};
+
+    let relay = TestRelay::start("127.0.0.1:0").await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (m, bus) = common::mgr::manager(tmp.path(), common::mgr::noop_awake());
+    let sessions = Arc::new(m);
+    let tokens = Arc::new(MemoryTokens::default());
+    let service = SyncService::new(
+        tmp.path().join("sync.json"),
+        tokens.clone(),
+        bus.clone(),
+        sessions.clone(),
+    );
+    let started = StartRequest {
+        agent: AgentKind::Generic,
+        argv: vec!["sh".into(), "-c".into(), "read x".into()],
+        cwd: tmp.path().canonicalize().unwrap(),
+        worktree: None,
+        env: BTreeMap::new(),
+        task: Some("through the service".into()),
+        rows: 24,
+        cols: 80,
+        isolate: true,
+        adapter: None,
+        prompt: None,
+    };
+    let id = sessions.start(started).await.unwrap().id.clone();
+
+    service.enable(&relay.url(), "rkd_mac").await.unwrap();
+    let mut v = Viewer::connect(&relay).await;
+    v.watch_online().await;
+    assert!(v.until(10, |m| has(m, &id)).await.is_some());
+    assert_eq!(service.status().state, "online");
+
+    service.disable().await.unwrap();
+    assert_eq!(tokens.get(), Ok(None));
+    let offline = v
+        .until(10, |m| match m {
+            ServerMsg::Computers { computers } => computers.iter().all(|c| !c.online).then_some(()),
+            _ => None,
+        })
+        .await;
+    assert!(offline.is_some(), "disabling closes the connection");
+    sessions.stop_all().await;
+    bus.store().close().await;
+}
