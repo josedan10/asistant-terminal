@@ -12,6 +12,7 @@ pub mod board_feed;
 pub mod bus;
 pub mod daemon;
 pub mod env;
+pub mod models;
 pub mod policy;
 pub mod prices;
 pub mod proctree;
