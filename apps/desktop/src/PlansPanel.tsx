@@ -23,8 +23,18 @@ function Countdown({ to }: { to: number }) {
   return <>{left > 0 ? `resets in ${duration(left)}` : "reset due"}</>;
 }
 
+/** How old a reading is, for the line under the gauge. */
+function Age({ at }: { at: number }) {
+  const age = useNow() - at;
+  return <>{age < 60_000 ? "reading just now" : `reading ${duration(age)} ago`}</>;
+}
+
 function Gauge({ plan }: { plan: PlanUsageSnapshot }) {
-  const pct = plan.usedPct;
+  const now = useNow();
+  // A window that has reset starts from zero: the old percentage no longer describes anything,
+  // so say so instead of showing it as current.
+  const expired = plan.resetsAt !== undefined && plan.resetsAt <= now;
+  const pct = expired ? undefined : plan.usedPct;
   const label = `${plan.provider} ${WINDOW_LABEL[plan.window] ?? plan.window}`;
   const tone =
     pct === undefined
@@ -42,7 +52,7 @@ function Gauge({ plan }: { plan: PlanUsageSnapshot }) {
           {SOURCE_LABEL[plan.source] ?? plan.source}
         </span>
         <span className="ml-auto text-neutral-300">
-          {pct === undefined ? "unknown" : `${Math.round(pct)}%`}
+          {expired ? "reset" : pct === undefined ? "unknown" : `${Math.round(pct)}%`}
         </span>
       </div>
       <div
@@ -58,11 +68,20 @@ function Gauge({ plan }: { plan: PlanUsageSnapshot }) {
           style={{ width: `${Math.min(100, Math.max(0, pct ?? 0))}%` }}
         />
       </div>
-      {plan.resetsAt !== undefined && (
-        <p className="mt-0.5 text-neutral-500">
-          <Countdown to={plan.resetsAt} />
+      {expired ? (
+        <p className="mt-0.5 text-amber-300">
+          This window has reset. Rook updates it when an agent it runs reports usage again.
         </p>
+      ) : (
+        plan.resetsAt !== undefined && (
+          <p className="mt-0.5 text-neutral-500">
+            <Countdown to={plan.resetsAt} />
+          </p>
+        )
       )}
+      <p className="text-neutral-600">
+        <Age at={plan.observedAt} />
+      </p>
     </li>
   );
 }
