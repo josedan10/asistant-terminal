@@ -278,6 +278,75 @@ async fn a_rule_added_while_running_settles_the_next_session_without_asking() {
     e.bus.store().close().await;
 }
 
+// 4D R12: a day of work without leaving the app, end to end in the daemon: launch in a fresh
+// worktree, an approval waits, "always allow" it, finish, restart (no waiting this time), clean up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_day_of_work_from_launch_to_cleanup() {
+    use rookd::worktrees::Worktrees;
+    let e = env(vec![], None);
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    let repo = e.root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), "one").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    let worktrees = Worktrees::open(e.root.join("wts")).unwrap();
+    let wt = worktrees.create(&repo, None).unwrap();
+
+    // Launch in the worktree; the agent asks permission and waits for the user.
+    let mut request = req(&e, &[]);
+    request.cwd = wt.path.clone();
+    let first = e.m.start(request.clone()).await.unwrap();
+    let waiting = until("an approval", 10, || e.m.approvals().list().pop()).await;
+    assert!(
+        wt.path.join("a.txt").is_file(),
+        "the agent works in the checked-out worktree"
+    );
+    // "Always allow" writes the rule, then the person allows this one.
+    assert!(e.m.policy().allow_tool(&waiting.tool, false).unwrap());
+    e.m.approvals()
+        .resolve(&waiting.id, true, Decider::User)
+        .await
+        .unwrap();
+    assert_eq!(final_state(&e.m, &first.id).await, SessionState::Done);
+
+    // Restart: same request, and this time the rule settles it without waiting.
+    std::fs::remove_file(e.root.join("answer")).unwrap();
+    let second = e.m.restart(&first.id).await.unwrap();
+    assert_eq!(final_state(&e.m, &second.id).await, SessionState::Done);
+    assert!(answer(&e).contains("allow-once"));
+    assert!(e.m.approvals().list().is_empty(), "no second wait");
+
+    // Clean up: the worktree has no changes, so it is removed without force.
+    worktrees.remove(&wt.id, false).unwrap();
+    assert!(!wt.path.exists());
+    assert!(
+        repo.join("a.txt").is_file(),
+        "the user's checkout is untouched"
+    );
+    e.bus.store().close().await;
+}
+
 // R9: nobody answers → denied after the policy's timeout.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unanswered_request_is_denied_after_the_timeout() {

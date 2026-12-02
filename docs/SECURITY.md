@@ -31,6 +31,12 @@ a phone. Security is a **core feature with an owner in every phase**, not a fina
 | T11 | **External MCP callers**                       | An injected ChatGPT/Claude conversation queues a malicious task or pulls code                               | Opt-in projects; scoped OAuth clients; human confirmation before `ready`; redaction; no approve/shell tools; audit log (see `MCP_GATEWAY.md`)                     |
 | T10 | **Sync service**                               | IDOR or broken access control across users/devices                                                          | Row-level security; ASVS L2 controls; per-device tokens; rate limiting; data minimization (summaries only)                                                        |
 
+**Desktop capabilities (T9).** The main window may use `core:default` and three notification permissions
+(`allow-is-permission-granted`, `allow-request-permission`, `allow-notify`) so Mission Control can tell the user an
+approval is waiting or a session ended. Notification text comes from the board (agent name, task title), never from raw
+agent output, and the permission is requested only when the user turns notifications on. Anything wider (scheduling,
+channels, listing) needs a new review. The allowlist is enforced by `just audit` (`tauri-hardening`).
+
 **Core rule:** the model never enforces security. Every security decision (approve, deny, sandbox,
 egress) is made by deterministic code in `rookd`. The model can only _request_ actions.
 

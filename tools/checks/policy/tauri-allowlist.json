@@ -1,4 +1,9 @@
 {
-  "$comment": "Tauri permissions the desktop app may request. Widening this list requires security review (docs/SECURITY.md, T9).",
-  "permissions": ["core:default"]
+  "$comment": "Tauri permissions the desktop app may request. Widening this list requires security review (docs/SECURITY.md, T9). Notification permissions (2026-12-01, Phase 4D): the app may ask for permission and show OS notifications; nothing else from the plugin (no scheduling, channels or listing).",
+  "permissions": [
+    "core:default",
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
+    "notification:allow-notify"
+  ]
 }

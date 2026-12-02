@@ -1,12 +1,22 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ApprovalsPanel } from "./ApprovalsPanel.tsx";
 import type { Fetcher } from "./approvals.ts";
 import { Board } from "./Board.tsx";
 import { type BoardStore, BoardStore as Store, useBoard, watchBoard } from "./board.ts";
-import type { Controls } from "./controls.ts";
+import { CommandBar } from "./CommandBar.tsx";
+import { buildCommands } from "./commands.ts";
+import { type Controls, tauriControls } from "./controls.ts";
 import { ended } from "./format.ts";
 import { Launcher } from "./Launcher.tsx";
 import type { LauncherApi } from "./launcher.ts";
+import { NotificationSettings } from "./NotificationSettings.tsx";
+import {
+  loadPrefs,
+  type Notifier,
+  type Prefs,
+  savePrefs,
+  useNotifications,
+} from "./notifications.ts";
 import { PlansPanel } from "./PlansPanel.tsx";
 import type { Plans } from "./plans.ts";
 import { SessionDetail } from "./SessionDetail.tsx";
@@ -55,6 +65,7 @@ export function App({
   approvalsFetcher,
   controls,
   launcher,
+  notifier,
 }: {
   start?: (store: BoardStore) => Promise<void>;
   plansFetcher?: () => Promise<Plans>;
@@ -64,10 +75,15 @@ export function App({
   approvalsFetcher?: Fetcher;
   controls?: Controls;
   launcher?: LauncherApi;
+  notifier?: Notifier;
 }) {
   const [store] = useState(() => new Store());
   const [selected, setSelected] = useState<string | null>(null);
   const [launching, setLaunching] = useState(false);
+  const [barOpen, setBarOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
+  useNotifications(store, prefs, notifier);
   const first = useBoard(store, (s) => {
     for (const c of s.cards.values()) if (!c.parentId && !ended(c.state)) return c.id;
     return null;
@@ -75,6 +91,31 @@ export function App({
   useEffect(() => {
     if (autoOpen && first) setSelected((cur) => cur ?? first);
   }, [autoOpen, first]);
+  const cards = useBoard(store, (s) => s.cards);
+  const commands = useMemo(
+    () =>
+      buildCommands(cards, {
+        openSession: setSelected,
+        stopSession: (id) => {
+          setActionError(null);
+          (controls ?? tauriControls).stop(id, false).catch((e) => setActionError(String(e)));
+        },
+        newSession: () => setLaunching(true),
+        reviewApprovals: () => document.getElementById("approvals")?.focus(),
+        showBoard: () => setSelected(null),
+      }),
+    [cards, controls],
+  );
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setBarOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   useEffect(() => {
     void start(store);
     return () => store.dispose();
@@ -85,6 +126,14 @@ export function App({
         <h1 className="text-2xl font-semibold tracking-tight">Rook Mission Control</h1>
         <div className="flex items-center gap-4">
           <StatusLine store={store} />
+          <NotificationSettings
+            prefs={prefs}
+            notifier={notifier}
+            onChange={(next) => {
+              setPrefs(next);
+              savePrefs(next);
+            }}
+          />
           <button
             type="button"
             onClick={() => setLaunching(true)}
@@ -105,6 +154,12 @@ export function App({
         />
       )}
       <ErrorLine store={store} />
+      {actionError && (
+        <p role="alert" className="px-6 text-sm text-red-400">
+          {actionError}
+        </p>
+      )}
+      {barOpen && <CommandBar commands={commands} onClose={() => setBarOpen(false)} />}
       <ApprovalsPanel store={store} fetcher={approvalsFetcher} />
       <div className="flex min-h-0 flex-1 gap-6 px-6 pb-6">
         <div className="min-w-0 flex-1">
