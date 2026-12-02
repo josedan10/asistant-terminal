@@ -229,6 +229,7 @@ pub struct Manager {
     parent_env: Vec<(String, String)>,
     approvals: Arc<Approvals>,
     worktrees: Option<Arc<Worktrees>>,
+    models_file: Option<PathBuf>,
 }
 
 impl Manager {
@@ -251,6 +252,7 @@ impl Manager {
             counter: AtomicU64::new(0),
             parent_env: std::env::vars().collect(),
             worktrees: None,
+            models_file: None,
         }
     }
 
@@ -264,6 +266,16 @@ impl Manager {
     pub fn with_worktrees(mut self, worktrees: Worktrees) -> Self {
         self.worktrees = Some(Arc::new(worktrees));
         self
+    }
+
+    /// Where the user's extra model ids live (`models.json`).
+    pub fn with_models_file(mut self, path: PathBuf) -> Self {
+        self.models_file = Some(path);
+        self
+    }
+
+    pub fn models_file(&self) -> Option<&std::path::Path> {
+        self.models_file.as_deref()
     }
 
     pub fn worktrees(&self) -> Option<&Arc<Worktrees>> {

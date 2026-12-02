@@ -71,7 +71,8 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
             context_profiles(),
         )
         .with_policy_file(paths.policy())
-        .with_worktrees(Worktrees::open(paths.worktrees())?),
+        .with_worktrees(Worktrees::open(paths.worktrees())?)
+        .with_models_file(paths.models()),
     );
     let sync = SyncService::new(
         paths.sync(),

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{message, started};
+use rook_protocol::{AgentEvent, AgentKind, EventKind};
 use rookd::bus::Bus;
 use rookd::rpc::{
     ConnState, Ctx, HELLO_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
@@ -23,6 +24,14 @@ struct Harness {
 }
 
 fn harness() -> Harness {
+    harness_with(None)
+}
+
+fn harness_with_models_file(path: std::path::PathBuf) -> Harness {
+    harness_with(Some(path))
+}
+
+fn harness_with(models_file: Option<std::path::PathBuf>) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("rook.db")).unwrap();
     let bus = Bus::new(store, 16);
@@ -34,6 +43,10 @@ fn harness() -> Harness {
         common::mgr::grace(),
         rookd::profiles::Profiles::default(),
     );
+    let sessions = match models_file {
+        Some(path) => sessions.with_models_file(path),
+        None => sessions,
+    };
     let ctx = Ctx {
         bus,
         started: Instant::now(),
@@ -591,5 +604,121 @@ async fn sync_calls_say_so_when_the_daemon_has_no_sync() {
             "{method}"
         );
     }
+    h.ctx.bus.store().close().await;
+}
+
+fn started_with(
+    session: &str,
+    parent: Option<&str>,
+    agent: AgentKind,
+    model: &str,
+    ts: u64,
+) -> AgentEvent {
+    AgentEvent {
+        session_id: session.into(),
+        parent_id: parent.map(String::from),
+        agent,
+        ts,
+        kind: EventKind::Started {
+            cwd: "/work".into(),
+            model: Some(model.into()),
+            task: None,
+        },
+    }
+}
+
+// The launcher's dropdown: built-in Claude models, models sessions really used, and the user's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn models_list_combines_builtin_recent_and_custom_models() {
+    let mut h = harness();
+    h.hello().await;
+    let bus = h.ctx.bus.clone();
+    for ev in [
+        started_with("s1", None, AgentKind::Codex, "gpt-5.5", 10),
+        started_with("s2", None, AgentKind::Claude, "claude-opus-5-5", 20),
+        // A subagent's model is not a choice the user made.
+        started_with(
+            "s2:a",
+            Some("s2"),
+            AgentKind::Claude,
+            "claude-haiku-5-5-sub",
+            30,
+        ),
+        started_with("s3", None, AgentKind::Codex, "gpt-5.5", 40),
+        started_with("s4", None, AgentKind::Codex, "codex-mini", 50),
+    ] {
+        bus.publish(ev).await.unwrap();
+    }
+    let r = h.call("models.list", json!({})).await;
+    let res = &r["result"];
+    let ids = |k: &str| -> Vec<String> {
+        res[k]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        ids("claude"),
+        [
+            "claude-fable-5-2",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5"
+        ]
+    );
+    assert_eq!(res["claude"][1]["label"], "Opus 5.5");
+    assert_eq!(res["claude"][0]["source"], "builtin");
+    assert_eq!(
+        ids("codex"),
+        ["codex-mini", "gpt-5.5"],
+        "newest used first, once each"
+    );
+    assert_eq!(res["codex"][0]["source"], "recent");
+    assert!(res["grok"].as_array().unwrap().is_empty());
+    assert!(res.get("warning").is_none());
+    assert_eq!(
+        code(&h.call("models.list", json!({ "x": 1 })).await),
+        INVALID_PARAMS
+    );
+    h.ctx.bus.store().close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn models_list_reads_the_users_models_file_and_survives_a_broken_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("models.json");
+    let mut h = harness_with_models_file(file.clone());
+    h.hello().await;
+    std::fs::write(
+        &file,
+        r#"{"claude":["claude-mine"],"codex":["my-codex","--bad"]}"#,
+    )
+    .unwrap();
+    let r = h.call("models.list", json!({})).await;
+    assert_eq!(r["result"]["claude"][0]["id"], "claude-mine");
+    assert_eq!(r["result"]["claude"][0]["source"], "custom");
+    let codex: Vec<&str> = r["result"]["codex"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(codex, ["my-codex"], "an id that could be a flag is dropped");
+
+    std::fs::write(&file, "not json").unwrap();
+    let r = h.call("models.list", json!({})).await;
+    assert!(
+        r["result"]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("models.json ignored")
+    );
+    assert_eq!(
+        r["result"]["claude"].as_array().unwrap().len(),
+        4,
+        "the built-in list stays"
+    );
     h.ctx.bus.store().close().await;
 }
