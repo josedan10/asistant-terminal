@@ -118,6 +118,22 @@ A viewer can do five things and no others: approve, deny, stop, kill, and stop e
 - **Not here.** Starting sessions, running commands, reading files and policy changes are not remote
   commands.
 
+## Accounts, pairing and revocation (schema)
+
+The cloud schema lives in `supabase/` (see its README) and is tested against a real Postgres in
+Docker by `just db-test` and a CI job. In short:
+
+- A signed-in user starts a pairing (`create_pairing`): a one-time code, shown once (as a QR code on a
+  device that is already signed in), valid five minutes and for one use, at most five waiting. Only the
+  sha256 of the code is stored.
+- The computer redeems it through the relay (`redeem_pairing`), which creates the device and stores the
+  sha256 of the new device token. Clients can never read either hash.
+- The owner revokes a computer (`revoke_device`): its token hash is deleted at once, it cannot be
+  revived, and the relay (`find_device`) refuses it; the relay also closes its live connection.
+- Row level security isolates users on every table, and a test fails if a table is added without it.
+
+The relay's Postgres device store and the pairing endpoint come in the next change.
+
 ## Running the relay
 
 ```sh
