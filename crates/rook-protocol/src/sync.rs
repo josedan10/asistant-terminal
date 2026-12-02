@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::board::{CardTokens, SessionCard};
-use crate::event::{AgentKind, SessionState};
+use crate::event::{AgentKind, Risk, SessionState};
 
 /// Protocol version carried in `hello`.
 pub const SYNC_VERSION: u32 = 1;
@@ -25,6 +25,8 @@ pub const MAX_TEXT_CHARS: usize = 120;
 pub const MAX_ID_LEN: usize = 128;
 /// Most cards in one snapshot or delta.
 pub const MAX_CARDS: usize = 500;
+/// Most pending approvals sent at once.
+pub const MAX_APPROVALS: usize = 100;
 
 /// Who is connecting.
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +97,34 @@ impl RemoteCard {
     }
 }
 
+/// A permission request waiting for an answer, as a remote viewer sees it. The tool and the action
+/// are shown (cut to [`MAX_TEXT_CHARS`]) because that is exactly what the person is asked to
+/// decide on; nothing else about the session comes with it.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteApproval {
+    pub id: String,
+    pub session_id: String,
+    pub agent: AgentKind,
+    pub tool: String,
+    pub action: String,
+    pub risk: Risk,
+    /// `false` when the agent offered no one-time allow: the request can only be denied.
+    pub can_allow: bool,
+    /// Unix epoch milliseconds when it is denied by itself.
+    #[ts(type = "number")]
+    pub expires_at: u64,
+}
+
+impl RemoteApproval {
+    /// Cut the free text to the shared limit.
+    pub fn clipped(mut self) -> Self {
+        self.tool = truncate(&self.tool);
+        self.action = truncate(&self.action);
+        self
+    }
+}
+
 /// What a viewer may ask a computer to do. There is deliberately no way to start a session,
 /// run a command or touch files from here.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
@@ -160,6 +190,10 @@ pub enum ClientMsg {
         cards: Vec<RemoteCard>,
         removed: Vec<String>,
     },
+    /// Daemon: every approval waiting right now (replaces the previous list).
+    Approvals {
+        items: Vec<RemoteApproval>,
+    },
     /// Daemon: the outcome of a command it was sent.
     CommandResult {
         id: String,
@@ -222,6 +256,13 @@ pub enum ServerMsg {
         seq: u64,
         cards: Vec<RemoteCard>,
         removed: Vec<String>,
+    },
+    /// Viewer: a watched computer's waiting approvals (the cached list first, then on change).
+    Approvals {
+        #[serde(rename = "computerId")]
+        #[ts(rename = "computerId")]
+        computer_id: String,
+        items: Vec<RemoteApproval>,
     },
     /// Daemon: a command from a viewer of the same user.
     Command {
@@ -319,6 +360,12 @@ impl ClientMsg {
                 if cards.len() > MAX_CARDS =>
             {
                 Err(FrameError::Invalid("too many cards"))
+            }
+            ClientMsg::Approvals { items } if items.len() > MAX_APPROVALS => {
+                Err(FrameError::Invalid("too many approvals"))
+            }
+            ClientMsg::Approvals { items } if items.iter().any(|a| !valid_id(&a.id)) => {
+                Err(FrameError::Invalid("invalid id"))
             }
             ClientMsg::Delta { removed, .. } if removed.len() > MAX_CARDS => {
                 Err(FrameError::Invalid("too many removed ids"))
@@ -485,6 +532,53 @@ mod tests {
         );
         assert!(matches!(
             ClientMsg::decode(&extra),
+            Err(FrameError::Malformed(_))
+        ));
+    }
+
+    fn approval(id: &str) -> RemoteApproval {
+        RemoteApproval {
+            id: id.into(),
+            session_id: "s1".into(),
+            agent: AgentKind::Claude,
+            tool: "Bash".into(),
+            action: "x".repeat(500),
+            risk: Risk::High,
+            can_allow: true,
+            expires_at: 9,
+        }
+    }
+
+    #[test]
+    fn approvals_round_trip_are_clipped_and_bounded() {
+        let a = approval("s1.a0").clipped();
+        assert_eq!(a.action.chars().count(), MAX_TEXT_CHARS);
+        let json = serde_json::to_string(&ClientMsg::Approvals {
+            items: vec![a.clone()],
+        })
+        .unwrap();
+        assert_eq!(
+            ClientMsg::decode(&json).unwrap(),
+            ClientMsg::Approvals { items: vec![a] }
+        );
+        let too_many = ClientMsg::Approvals {
+            items: (0..=MAX_APPROVALS)
+                .map(|i| approval(&format!("a{i}")))
+                .collect(),
+        };
+        let json = serde_json::to_string(&too_many).unwrap();
+        assert!(ClientMsg::decode(&json).is_err());
+        let bad_id = ClientMsg::Approvals {
+            items: vec![approval("has space")],
+        };
+        let json = serde_json::to_string(&bad_id).unwrap();
+        assert!(matches!(
+            ClientMsg::decode(&json),
+            Err(FrameError::Invalid(_))
+        ));
+        let extra = r#"{"type":"approvals","items":[{"id":"a","sessionId":"s","agent":"claude","tool":"t","action":"a","risk":"low","canAllow":true,"expiresAt":1,"cwd":"/x"}]}"#;
+        assert!(matches!(
+            ClientMsg::decode(extra),
             Err(FrameError::Malformed(_))
         ));
     }
