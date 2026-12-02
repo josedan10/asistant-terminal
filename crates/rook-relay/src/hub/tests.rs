@@ -631,3 +631,121 @@ fn only_a_daemon_may_report_approvals_and_they_are_clipped() {
         other => panic!("{other:?}"),
     }
 }
+
+// ---- audit ----
+
+fn audits(out: &[Out]) -> Vec<&AuditRecord> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Audit(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+fn send_stop(h: &mut Hub, viewer: ConnId, id: &str, now: u64) -> Vec<Out> {
+    h.message(
+        viewer,
+        ClientMsg::Command {
+            id: id.into(),
+            computer_id: "mac".into(),
+            command: RemoteCommand::Stop {
+                session_id: "s1".into(),
+            },
+        },
+        now,
+    )
+}
+
+fn answer(h: &mut Hub, id: &str, ok: bool, reason: Option<&str>, now: u64) -> Vec<Out> {
+    h.message(
+        1,
+        ClientMsg::CommandResult {
+            id: id.into(),
+            ok,
+            reason: reason.map(Into::into),
+        },
+        now,
+    )
+}
+
+#[test]
+fn an_answered_command_is_recorded_with_who_what_target_and_outcome() {
+    let mut h = pair();
+    let sent = send_stop(&mut h, 2, "c1", 11);
+    assert!(
+        audits(&sent).is_empty(),
+        "nothing to record until it has an outcome"
+    );
+    let out = answer(&mut h, "c1", false, Some("no such session"), 12);
+    assert_eq!(
+        audits(&out),
+        vec![&AuditRecord {
+            user_id: "a".into(),
+            computer_id: "mac".into(),
+            command_id: "c1".into(),
+            kind: "stop",
+            target: Some("s1".into()),
+            ok: false,
+            reason: Some("no such session".into()),
+        }]
+    );
+    // Recorded once: a repeated answer does nothing.
+    assert!(answer(&mut h, "c1", true, None, 13).is_empty());
+}
+
+#[test]
+fn a_command_whose_viewer_left_is_still_recorded_when_the_computer_answers() {
+    let mut h = pair();
+    send_stop(&mut h, 2, "c1", 11);
+    h.leave(2, 12);
+    let out = answer(&mut h, "c1", true, None, 13);
+    assert!(sends(&out, 2).is_empty(), "nobody is left to tell");
+    let rec = audits(&out);
+    assert_eq!(rec.len(), 1);
+    assert!(rec[0].ok && rec[0].command_id == "c1" && rec[0].user_id == "a");
+}
+
+#[test]
+fn a_computer_going_offline_records_what_was_in_flight() {
+    let mut h = pair();
+    send_stop(&mut h, 2, "c1", 11);
+    let out = h.leave(1, 12);
+    let rec = audits(&out);
+    assert_eq!(rec.len(), 1);
+    assert!(!rec[0].ok);
+    assert_eq!(rec[0].reason.as_deref(), Some("the computer went offline"));
+}
+
+#[test]
+fn a_command_nobody_answers_expires_into_the_audit_on_the_next_command() {
+    let mut h = pair();
+    send_stop(&mut h, 2, "c1", 11);
+    let out = send_stop(&mut h, 2, "c2", 11 + ANSWER_WITHIN_MS + 1);
+    let rec = audits(&out);
+    assert_eq!(rec.len(), 1);
+    assert_eq!(rec[0].command_id, "c1");
+    assert_eq!(
+        rec[0].reason.as_deref(),
+        Some("no answer from the computer")
+    );
+    // The expired id can be used again, and c2 is still waiting.
+    assert!(sends(&out, 1).len() == 1);
+}
+
+#[test]
+fn stop_all_is_recorded_without_a_target() {
+    let mut h = pair();
+    h.message(
+        2,
+        ClientMsg::Command {
+            id: "c9".into(),
+            computer_id: "mac".into(),
+            command: RemoteCommand::StopAll,
+        },
+        11,
+    );
+    let out = answer(&mut h, "c9", true, None, 12);
+    assert_eq!(audits(&out)[0].kind, "stop_all");
+    assert_eq!(audits(&out)[0].target, None);
+}

@@ -28,11 +28,38 @@ pub mod close {
     pub const LIMIT: u16 = 4429;
 }
 
+/// What the relay records about one remote command once it has an outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditRecord {
+    pub user_id: String,
+    /// The computer (device id) the command was for.
+    pub computer_id: String,
+    pub command_id: String,
+    pub kind: &'static str,
+    pub target: Option<String>,
+    pub ok: bool,
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
     Send(ConnId, ServerMsg),
     Close(ConnId, u16, &'static str),
+    /// Write this to the audit log.
+    Audit(AuditRecord),
 }
+
+/// A command forwarded to a computer and not yet answered.
+struct Pending {
+    /// The viewer waiting for the answer; `None` once it has left (the audit still records it).
+    viewer: Option<ConnId>,
+    kind: &'static str,
+    target: Option<String>,
+    at: u64,
+}
+
+/// A command nobody answers for this long is recorded as unanswered.
+const ANSWER_WITHIN_MS: u64 = 120_000;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -78,7 +105,7 @@ pub struct Hub {
     conns: HashMap<ConnId, Conn>,
     computers: HashMap<Key, Computer>,
     /// (user, computer, command id) -> the viewer waiting for the answer.
-    pending: HashMap<(String, String, String), ConnId>,
+    pending: HashMap<(String, String, String), Pending>,
 }
 
 fn err(conn: ConnId, code: &str, message: &str) -> Out {
@@ -234,28 +261,32 @@ impl Hub {
                         comp.approvals.clear();
                         let orphaned: Vec<_> = self
                             .pending
-                            .iter()
-                            .filter(|((u, k, _), _)| *u == c.user && *k == cid)
-                            .map(|(key, v)| (key.clone(), *v))
+                            .keys()
+                            .filter(|(u, k, _)| *u == c.user && *k == cid)
+                            .cloned()
                             .collect();
-                        for ((_, _, cmd), viewer) in orphaned {
-                            self.pending
-                                .remove(&(c.user.clone(), cid.clone(), cmd.clone()));
-                            out.push(Out::Send(
-                                viewer,
-                                ServerMsg::CommandResult {
-                                    id: cmd,
-                                    computer_id: cid.clone(),
-                                    ok: false,
-                                    reason: Some("the computer went offline".into()),
-                                },
-                            ));
+                        for key in orphaned {
+                            if let Some(p) = self.pending.remove(&key) {
+                                out.extend(Self::settle(
+                                    &key,
+                                    p,
+                                    false,
+                                    Some("the computer went offline".into()),
+                                ));
+                            }
                         }
                         out.extend(self.presence(&c.user));
                     }
                 }
             }
-            SyncRole::Viewer => self.pending.retain(|_, v| *v != conn),
+            // The commands it sent may still run on the computer: keep them for the audit.
+            SyncRole::Viewer => {
+                for p in self.pending.values_mut() {
+                    if p.viewer == Some(conn) {
+                        p.viewer = None;
+                    }
+                }
+            }
         }
         out
     }
@@ -336,16 +367,9 @@ impl Hub {
                 let Some(cid) = self.conns.get(&conn).and_then(|c| c.computer.clone()) else {
                     return Vec::new();
                 };
-                match self.pending.remove(&(user, cid.clone(), id.clone())) {
-                    Some(viewer) => vec![Out::Send(
-                        viewer,
-                        ServerMsg::CommandResult {
-                            id,
-                            computer_id: cid,
-                            ok,
-                            reason,
-                        },
-                    )],
+                let key = (user, cid, id);
+                match self.pending.remove(&key) {
+                    Some(p) => Self::settle(&key, p, ok, reason),
                     None => Vec::new(),
                 }
             }
@@ -373,7 +397,7 @@ impl Hub {
                     computer_id,
                     command,
                 },
-            ) => self.command(conn, &user, id, computer_id, command),
+            ) => self.command(conn, &user, id, computer_id, command, now),
             // Wrong role for this message, or a second hello.
             _ => vec![Out::Close(
                 conn,
@@ -475,6 +499,7 @@ impl Hub {
         id: String,
         computer: String,
         command: RemoteCommand,
+        now: u64,
     ) -> Vec<Out> {
         let key = (user.to_string(), computer.clone());
         let Some(daemon) = self.computers.get(&key).and_then(|c| c.conn) else {
@@ -485,31 +510,101 @@ impl Hub {
                 err(conn, "unknown_computer", "no such computer")
             }];
         };
-        let mine = self.pending.values().filter(|v| **v == conn).count();
+        let mut out = self.expire(now);
+        let mine = self
+            .pending
+            .values()
+            .filter(|p| p.viewer == Some(conn))
+            .count();
         if mine >= self.limits.pending_per_viewer {
-            return vec![err(
+            out.push(err(
                 conn,
                 "too_many_pending",
                 "too many commands waiting for an answer",
-            )];
+            ));
+            return out;
         }
         let pkey = (user.to_string(), computer, id.clone());
         if self.pending.contains_key(&pkey) {
-            return vec![err(
+            out.push(err(
                 conn,
                 "duplicate_command",
                 "that command id is already in flight",
-            )];
+            ));
+            return out;
         }
-        self.pending.insert(pkey, conn);
-        vec![Out::Send(
+        self.pending.insert(
+            pkey,
+            Pending {
+                viewer: Some(conn),
+                kind: command.kind(),
+                target: command.target().map(str::to_string),
+                at: now,
+            },
+        );
+        out.push(Out::Send(
             daemon,
             ServerMsg::Command {
                 id,
                 by: user.to_string(),
                 command,
             },
-        )]
+        ));
+        out
+    }
+
+    /// The outcome of a pending command: tell the viewer (if still there) and record it.
+    fn settle(
+        key: &(String, String, String),
+        p: Pending,
+        ok: bool,
+        reason: Option<String>,
+    ) -> Vec<Out> {
+        let (user, computer, id) = key;
+        let mut out = Vec::new();
+        if let Some(viewer) = p.viewer {
+            out.push(Out::Send(
+                viewer,
+                ServerMsg::CommandResult {
+                    id: id.clone(),
+                    computer_id: computer.clone(),
+                    ok,
+                    reason: reason.clone(),
+                },
+            ));
+        }
+        out.push(Out::Audit(AuditRecord {
+            user_id: user.clone(),
+            computer_id: computer.clone(),
+            command_id: id.clone(),
+            kind: p.kind,
+            target: p.target,
+            ok,
+            reason,
+        }));
+        out
+    }
+
+    /// Give up on commands the computer never answered.
+    fn expire(&mut self, now: u64) -> Vec<Out> {
+        let stale: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| now.saturating_sub(p.at) > ANSWER_WITHIN_MS)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut out = Vec::new();
+        for key in stale {
+            if let Some(p) = self.pending.remove(&key) {
+                out.extend(Self::settle(
+                    &key,
+                    p,
+                    false,
+                    Some("no answer from the computer".into()),
+                ));
+            }
+        }
+        out
     }
 
     /// Ids of computers the relay knows for `user` (tests, diagnostics).
