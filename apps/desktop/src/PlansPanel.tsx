@@ -1,7 +1,14 @@
 import type { PlanUsageSnapshot, UsageSource } from "@rook/protocol";
+import { useEffect, useState } from "react";
 import { useNow } from "./clock.ts";
 import { duration } from "./format.ts";
-import { type Plans, usePlans } from "./plans.ts";
+import {
+  type Plans,
+  type RefreshAgent,
+  type Refresher,
+  tauriRefresher,
+  usePlans,
+} from "./plans.ts";
 
 const WINDOW_LABEL: Record<string, string> = {
   "5h": "5-hour",
@@ -86,9 +93,107 @@ function Gauge({ plan }: { plan: PlanUsageSnapshot }) {
   );
 }
 
+/** After a refresh the answer arrives a little later: look again at these delays (ms). */
+export const RELOAD_AFTER = [3000, 8000, 15000];
+
+type Step =
+  | { kind: "idle" }
+  | { kind: "confirm" }
+  | { kind: "running"; agent: RefreshAgent }
+  | { kind: "done"; text: string }
+  | { kind: "failed"; text: string };
+
+/** Refresh buttons: Codex is free (its log is read now); Claude spends a few tokens, so it asks. */
+function Refresh({ refresher, reload }: { refresher: Refresher; reload: () => void }) {
+  const [step, setStep] = useState<Step>({ kind: "idle" });
+  const [pending, setPending] = useState(0);
+  // Look again shortly after a refresh, and stop if the panel goes away.
+  useEffect(() => {
+    if (pending === 0) return;
+    const timers = RELOAD_AFTER.map((ms) => setTimeout(reload, ms));
+    return () => {
+      for (const t of timers) clearTimeout(t);
+    };
+  }, [pending, reload]);
+
+  const run = async (agent: RefreshAgent) => {
+    setStep({ kind: "running", agent });
+    try {
+      await refresher.run(agent);
+      reload();
+      setPending((n) => n + 1);
+      setStep({
+        kind: "done",
+        text:
+          agent === "claude"
+            ? "Asked Claude. The new reading appears when it answers, usually within seconds."
+            : "Checked Codex's log.",
+      });
+    } catch (e) {
+      setStep({ kind: "failed", text: String(e) });
+    }
+  };
+  const busy = step.kind === "running";
+  const button =
+    "rounded bg-neutral-800 px-2 py-0.5 text-neutral-200 hover:bg-neutral-700 disabled:opacity-50";
+  return (
+    <div className="flex flex-col gap-1 text-xs">
+      <div className="flex gap-2">
+        <button type="button" disabled={busy} className={button} onClick={() => void run("codex")}>
+          Refresh Codex
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          className={button}
+          onClick={() => setStep({ kind: "confirm" })}
+        >
+          Refresh Claude…
+        </button>
+      </div>
+      {step.kind === "confirm" && (
+        <section
+          aria-label="confirm claude refresh"
+          className="rounded border border-neutral-700 p-2"
+        >
+          <p className="text-neutral-300">
+            This runs one small Claude request (a few tokens of your plan) to read your current
+            limits.
+          </p>
+          <div className="mt-1 flex gap-2">
+            <button type="button" className={button} onClick={() => void run("claude")}>
+              Run it
+            </button>
+            <button
+              type="button"
+              className="px-2 py-0.5 text-neutral-400 hover:text-neutral-200"
+              onClick={() => setStep({ kind: "idle" })}
+            >
+              Cancel
+            </button>
+          </div>
+        </section>
+      )}
+      {step.kind === "running" && <p className="text-neutral-400">Refreshing {step.agent}…</p>}
+      {step.kind === "done" && <p className="text-neutral-400">{step.text}</p>}
+      {step.kind === "failed" && (
+        <p role="alert" className="text-red-400">
+          {step.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** Subscription plan windows: how much is used, when it resets, and where the number came from. */
-export function PlansPanel({ fetcher }: { fetcher?: () => Promise<Plans> }) {
-  const { plans, error } = usePlans(fetcher);
+export function PlansPanel({
+  fetcher,
+  refresher = tauriRefresher,
+}: {
+  fetcher?: () => Promise<Plans>;
+  refresher?: Refresher;
+}) {
+  const { plans, error, reload } = usePlans(fetcher);
   return (
     <section aria-label="plans" className="flex flex-col gap-3">
       <h2 className="text-sm font-semibold text-neutral-300">Plans</h2>
@@ -101,6 +206,7 @@ export function PlansPanel({ fetcher }: { fetcher?: () => Promise<Plans> }) {
           <Gauge key={`${p.provider}/${p.account}/${p.window}`} plan={p} />
         ))}
       </ul>
+      <Refresh refresher={refresher} reload={reload} />
     </section>
   );
 }

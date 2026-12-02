@@ -1,6 +1,6 @@
 import type { PlanUsageSnapshot } from "@rook/protocol";
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 /** Plan readings change slowly (the agents report them per turn): refresh every 30 s. */
 export const PLANS_EVERY_MS = 30_000;
@@ -37,6 +37,9 @@ export async function fetchPlans(call: typeof invoke = invoke): Promise<Plans> {
 /** Poll the plan readings; one request at a time, stopped on unmount. */
 export function usePlans(fetcher: () => Promise<Plans> = fetchPlans, every = PLANS_EVERY_MS) {
   const [plans, setPlans] = useState<Plans>({ plans: [], error: null });
+  const [nonce, setNonce] = useState(0);
+  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `nonce` restarts the loop on demand
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -51,6 +54,20 @@ export function usePlans(fetcher: () => Promise<Plans> = fetchPlans, every = PLA
       alive = false;
       if (timer) clearTimeout(timer);
     };
-  }, [fetcher, every]);
-  return plans;
+  }, [fetcher, every, nonce]);
+  return { ...plans, reload };
 }
+
+/** Which agent's usage to refresh. */
+export type RefreshAgent = "claude" | "codex";
+
+export interface Refresher {
+  run(agent: RefreshAgent): Promise<void>;
+}
+
+/** Ask the daemon (`usage.refresh`). Claude makes one tiny request; Codex reads its log. */
+export const tauriRefresher: Refresher = {
+  async run(agent) {
+    await invoke("usage_refresh", { agent });
+  },
+};
