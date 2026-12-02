@@ -126,6 +126,10 @@ approvals and stop code as a person (a request with no one-time allow can only b
 computer, rate limited to ten a minute per user (the kill switch exempt), and every attempt, refused ones
 included, written to the audit log (`sync.audit`). Viewers also see what is waiting for them (tool and
 action, clipped). Starting sessions and policy changes are not remote commands.
+**5D (schema) done**: the Supabase schema with row level security on every table, secrets in tables no client
+can read, pairing (one-time code, five minutes, one use, hash only), revocation, and 114 assertions run against a
+real Postgres in Docker (`just db-test`, a CI job), mutation-checked. The relay's Postgres store and pairing
+endpoint follow.
 
 - Sync backend (managed, e.g. Supabase): OAuth + MFA, device registry, QR device pairing
 - Daemon sync client: outbound WSS, throttled session snapshots, offline buffer and replay
