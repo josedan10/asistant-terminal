@@ -212,6 +212,10 @@ fn daemon(relay_url: String, token: &str) -> Daemon {
         token: token.into(),
         bus: bus.clone(),
         sessions: sessions.clone(),
+        executor: Arc::new(rookd::sync::commands::Executor::new(
+            sessions.clone(),
+            bus.store().clone(),
+        )),
         status: status.clone(),
         backoff: backoff(),
     };
@@ -365,30 +369,203 @@ async fn a_rejected_token_is_explained_and_never_goes_online() {
     d.shutdown().await;
 }
 
+/// A root session that just accepts state changes.
+struct Root;
+impl rookd::approvals::Waiting for Root {
+    fn set_waiting(&self, waiting: bool) -> Option<rook_protocol::SessionState> {
+        Some(if waiting {
+            rook_protocol::SessionState::NeedsApproval
+        } else {
+            rook_protocol::SessionState::Running
+        })
+    }
+}
+
+async fn open_approval(d: &Daemon, can_allow: bool) -> (String, Arc<std::sync::atomic::AtomicU8>) {
+    let told = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let seen = told.clone();
+    let a = d
+        .sessions
+        .approvals()
+        .open(
+            rookd::approvals::Request {
+                session_id: "s1".into(),
+                parent_id: None,
+                root_id: "s1".into(),
+                agent: AgentKind::Claude,
+                tool: "Bash".into(),
+                action: "touch /secret/path/x".into(),
+                risk: rook_protocol::Risk::Low,
+                can_allow,
+            },
+            Box::new(move |allow| {
+                seen.store(
+                    if allow { 1 } else { 2 },
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+            }),
+            Arc::new(Root),
+            Duration::from_secs(600),
+        )
+        .await;
+    (a.id, told)
+}
+
+async fn command_result(v: &mut Viewer, id: &str) -> (bool, String) {
+    v.until(10, |m| match m {
+        ServerMsg::CommandResult {
+            id: got,
+            ok,
+            reason,
+            ..
+        } if got == id => Some((*ok, reason.clone().unwrap_or_default())),
+        _ => None,
+    })
+    .await
+    .expect("an answer to the command")
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn commands_are_refused_until_remote_commands_are_enabled() {
+async fn a_viewer_sees_what_is_waiting_and_approves_it_from_afar() {
+    use std::sync::atomic::Ordering;
     let relay = TestRelay::start("127.0.0.1:0").await;
     let d = daemon(relay.url(), "rkd_mac");
     assert!(d.wait_state(State::Online, 10).await);
     let mut v = Viewer::connect(&relay).await;
     v.watch_online().await;
+    let (approval, told) = open_approval(&d, true).await;
+
+    let items = v
+        .until(10, |m| match m {
+            ServerMsg::Approvals { items, .. } if !items.is_empty() => Some(items.clone()),
+            _ => None,
+        })
+        .await
+        .expect("the waiting approval reaches the viewer");
+    assert_eq!(items[0].id, approval);
+    assert_eq!(items[0].tool, "Bash");
+    assert!(items[0].can_allow);
+
     v.send(&ClientMsg::Command {
         id: "c1".into(),
+        computer_id: "mac".into(),
+        command: RemoteCommand::Approve {
+            approval_id: approval.clone(),
+        },
+    })
+    .await;
+    let (ok, _) = command_result(&mut v, "c1").await;
+    assert!(ok);
+    assert_eq!(
+        told.load(Ordering::SeqCst),
+        1,
+        "the agent was told: allow once"
+    );
+    // The list empties on the viewer once the answer is in.
+    let cleared = v
+        .until(10, |m| match m {
+            ServerMsg::Approvals { items, .. } if items.is_empty() => Some(()),
+            _ => None,
+        })
+        .await;
+    assert!(cleared.is_some());
+    // The computer's own audit log says who asked.
+    let rows = d.bus.store().audit(None, 10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].kind.as_str(), rows[0].user_id.as_str(), rows[0].ok),
+        ("approve", "user-a", true)
+    );
+    d.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deny_only_request_cannot_be_approved_remotely_but_can_be_denied() {
+    use std::sync::atomic::Ordering;
+    let relay = TestRelay::start("127.0.0.1:0").await;
+    let d = daemon(relay.url(), "rkd_mac");
+    assert!(d.wait_state(State::Online, 10).await);
+    let mut v = Viewer::connect(&relay).await;
+    v.watch_online().await;
+    let (approval, told) = open_approval(&d, false).await;
+    v.send(&ClientMsg::Command {
+        id: "c1".into(),
+        computer_id: "mac".into(),
+        command: RemoteCommand::Approve {
+            approval_id: approval.clone(),
+        },
+    })
+    .await;
+    let (ok, reason) = command_result(&mut v, "c1").await;
+    assert!(!ok);
+    assert!(reason.contains("can only be denied"), "{reason}");
+    assert_eq!(told.load(Ordering::SeqCst), 0);
+    v.send(&ClientMsg::Command {
+        id: "c2".into(),
+        computer_id: "mac".into(),
+        command: RemoteCommand::Deny {
+            approval_id: approval,
+        },
+    })
+    .await;
+    assert!(command_result(&mut v, "c2").await.0);
+    assert_eq!(told.load(Ordering::SeqCst), 2);
+    d.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_can_stop_a_session_and_unknown_targets_are_refused_with_a_reason() {
+    let relay = TestRelay::start("127.0.0.1:0").await;
+    let d = daemon(relay.url(), "rkd_mac");
+    assert!(d.wait_state(State::Online, 10).await);
+    let id = d.start("sleep 60", "long job").await;
+    let mut v = Viewer::connect(&relay).await;
+    v.watch_online().await;
+
+    v.send(&ClientMsg::Command {
+        id: "c1".into(),
+        computer_id: "mac".into(),
+        command: RemoteCommand::Stop {
+            session_id: "nope".into(),
+        },
+    })
+    .await;
+    let (ok, reason) = command_result(&mut v, "c1").await;
+    assert!(!ok);
+    assert_eq!(reason, "unknown session");
+
+    v.send(&ClientMsg::Command {
+        id: "c2".into(),
+        computer_id: "mac".into(),
+        command: RemoteCommand::Stop {
+            session_id: id.clone(),
+        },
+    })
+    .await;
+    assert!(command_result(&mut v, "c2").await.0);
+    assert_eq!(
+        d.sessions.get(&id).unwrap().state(),
+        rook_protocol::SessionState::Stopped
+    );
+
+    // The kill switch ends everything still running.
+    let other = d.start("sleep 60", "another").await;
+    v.send(&ClientMsg::Command {
+        id: "c3".into(),
         computer_id: "mac".into(),
         command: RemoteCommand::StopAll,
     })
     .await;
-    let reply = v
-        .until(10, |m| match m {
-            ServerMsg::CommandResult { id, ok, reason, .. } if id == "c1" => {
-                Some((*ok, reason.clone()))
-            }
-            _ => None,
-        })
-        .await
-        .expect("an answer");
-    assert!(!reply.0);
-    assert!(reply.1.unwrap_or_default().contains("not enabled"));
+    assert!(command_result(&mut v, "c3").await.0);
+    assert_eq!(
+        d.sessions.get(&other).unwrap().state(),
+        rook_protocol::SessionState::Stopped
+    );
+    assert_eq!(
+        d.bus.store().audit(None, 10).unwrap().len(),
+        3,
+        "every command is in the log"
+    );
     d.shutdown().await;
 }
 

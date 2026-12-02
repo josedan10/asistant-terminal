@@ -8,13 +8,14 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
-use rook_protocol::{ClientMsg, SYNC_VERSION, ServerMsg, SyncRole};
+use rook_protocol::{ClientMsg, MAX_APPROVALS, RemoteApproval, SYNC_VERSION, ServerMsg, SyncRole};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::board_feed::{DEFAULT_ROOTS, Feed, FeedEvent};
 use crate::bus::Bus;
 use crate::sessions::Manager;
+use crate::sync::commands::Executor;
 use crate::sync::minimize::{Coalescer, delta_frames, minimize, snapshot_frames};
 
 /// A connection that stayed up this long resets the retry pause.
@@ -99,6 +100,8 @@ pub struct Params {
     pub token: String,
     pub bus: Bus,
     pub sessions: Arc<Manager>,
+    /// Carries out the commands viewers send.
+    pub executor: Arc<Executor>,
     pub status: Arc<Mutex<Status>>,
     pub backoff: Backoff,
 }
@@ -229,19 +232,46 @@ async fn session(p: &Params) -> Result<(), String> {
         let tx = events_tx.clone();
         async move { tx.send(ev).await.is_ok() }
     }));
-    let result = pump(&mut ws, &mut events, &mut seq).await;
+    let result = pump(&mut ws, &mut events, &mut seq, p).await;
     feed_task.abort();
     let _ = ws.close(None).await;
     result
+}
+
+/// The approvals waiting right now, as a viewer may see them.
+fn approvals_view(sessions: &Manager) -> Vec<RemoteApproval> {
+    sessions
+        .approvals()
+        .list()
+        .into_iter()
+        .take(MAX_APPROVALS)
+        .map(|a| {
+            RemoteApproval {
+                id: a.id,
+                session_id: a.session_id,
+                agent: a.agent,
+                tool: a.tool,
+                action: a.action,
+                risk: a.risk,
+                can_allow: a.can_allow,
+                expires_at: a.expires_at,
+            }
+            .clipped()
+        })
+        .collect()
 }
 
 async fn pump(
     ws: &mut Socket,
     events: &mut mpsc::Receiver<FeedEvent>,
     seq: &mut u64,
+    p: &Params,
 ) -> Result<(), String> {
     let epoch = Instant::now();
     let mut coalescer = Coalescer::default();
+    // Commands run off this loop (a stop can take seconds) and answer through here.
+    let (results_tx, mut results) = mpsc::channel::<ClientMsg>(16);
+    let mut last_approvals: Option<Vec<RemoteApproval>> = None;
     let mut tick = tokio::time::interval(TICK);
     let mut ping = tokio::time::interval(PING_EVERY);
     loop {
@@ -262,20 +292,34 @@ async fn pump(
                 if let Some((cards, removed)) = coalescer.take_due(now) {
                     send_all(ws, delta_frames(seq, cards, removed)).await?;
                 }
+                // Tell the relay what is waiting for an answer, when that changes.
+                let items = approvals_view(&p.sessions);
+                let changed = match &last_approvals {
+                    Some(prev) => *prev != items,
+                    None => !items.is_empty(),
+                };
+                if changed {
+                    send(ws, &ClientMsg::Approvals { items: items.clone() }).await?;
+                    last_approvals = Some(items);
+                }
             }
+            Some(answer) = results.recv() => send(ws, &answer).await?,
             _ = ping.tick() => send(ws, &ClientMsg::Ping).await?,
             msg = ws.next() => match msg {
                 None | Some(Ok(Message::Close(_))) => return Ok(()),
                 Some(Err(e)) => return Err(e.to_string()),
                 Some(Ok(Message::Text(t))) => {
-                    if let Ok(ServerMsg::Command { id, .. }) = serde_json::from_str::<ServerMsg>(t.as_str()) {
-                        // Remote commands arrive in the next step; until then they are refused.
-                        let reply = ClientMsg::CommandResult {
-                            id,
-                            ok: false,
-                            reason: Some("remote commands are not enabled on this computer".into()),
-                        };
-                        send(ws, &reply).await?;
+                    if let Ok(ServerMsg::Command { id, by, command }) =
+                        serde_json::from_str::<ServerMsg>(t.as_str())
+                    {
+                        let executor = p.executor.clone();
+                        let tx = results_tx.clone();
+                        tokio::spawn(async move {
+                            let out = executor.run(&id, &by, command).await;
+                            let _ = tx
+                                .send(ClientMsg::CommandResult { id, ok: out.ok, reason: out.reason })
+                                .await;
+                        });
                     }
                 }
                 Some(Ok(_)) => {}

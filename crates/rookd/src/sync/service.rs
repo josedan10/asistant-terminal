@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use crate::bus::Bus;
 use crate::sessions::Manager;
 use crate::sync::client::{self, Backoff, Params, Status};
+use crate::sync::commands::Executor;
 use crate::sync::config::{ConfigError, SyncConfig, normalize_relay_url};
 use crate::sync::token::{TokenError, TokenStore, validate};
 
@@ -95,6 +96,10 @@ impl SyncService {
             token,
             bus: self.bus.clone(),
             sessions: self.sessions.clone(),
+            executor: Arc::new(Executor::new(
+                self.sessions.clone(),
+                self.bus.store().clone(),
+            )),
             status: self.status.clone(),
             backoff: self.backoff.clone(),
         };
