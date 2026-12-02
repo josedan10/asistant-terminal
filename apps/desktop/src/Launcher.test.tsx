@@ -1,10 +1,28 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Launcher } from "./Launcher.tsx";
-import { type LauncherApi, loadDir, parseWorktrees, problem, saveDir } from "./launcher.ts";
+import {
+  type LauncherApi,
+  loadDir,
+  type Models,
+  parseModels,
+  parseWorktrees,
+  problem,
+  saveDir,
+} from "./launcher.ts";
+
+const MODELS: Models = {
+  claude: [
+    { id: "claude-opus-5-5", label: "Opus 5.5", source: "builtin" },
+    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", source: "builtin" },
+  ],
+  codex: [{ id: "gpt-5.5", label: "gpt-5.5", source: "recent" }],
+  grok: [],
+};
 
 function api(over: Partial<LauncherApi> = {}): LauncherApi {
   return {
+    models: vi.fn(async () => MODELS),
     launch: vi.fn(async () => ({ sessionId: "s1", worktreeId: "w1" })),
     worktrees: vi.fn(async () => []),
     remove: vi.fn(async () => undefined),
@@ -56,6 +74,27 @@ describe("remembered directory", () => {
   });
 });
 
+describe("parseModels", () => {
+  it("keeps well-formed choices, labels by id when missing, and drops the rest", () => {
+    const got = parseModels({
+      claude: [
+        { id: "claude-opus-5-5", label: "Opus 5.5", source: "builtin" },
+        { id: "no-label", source: "custom" },
+        { id: "--flag", label: "x", source: "custom" },
+        { id: "x", label: "x", source: "mystery" },
+        null,
+      ],
+      codex: "nope",
+    });
+    expect(got.claude.map((m) => [m.id, m.label])).toEqual([
+      ["claude-opus-5-5", "Opus 5.5"],
+      ["no-label", "no-label"],
+    ]);
+    expect(got.codex).toEqual([]);
+    expect(parseModels(null)).toEqual({ claude: [], codex: [], grok: [] });
+  });
+});
+
 describe("parseWorktrees", () => {
   it("keeps valid entries only", () => {
     const got = parseWorktrees({
@@ -97,15 +136,83 @@ describe("Launcher", () => {
   it("hides the model for grok and drops it from the launch", async () => {
     const a = api();
     render(<Launcher api={a} onLaunched={vi.fn()} onClose={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText("Model (optional)"), {
-      target: { value: "claude-sonnet-5-5" },
-    });
+    await act(async () => {});
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-opus-5-5" } });
     fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "grok" } });
-    expect(screen.queryByLabelText("Model (optional)")).toBeNull();
+    expect(screen.queryByLabelText("Model")).toBeNull();
     fill("/repo", "go");
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     await act(async () => {});
     expect(a.launch).toHaveBeenCalledWith(expect.objectContaining({ adapter: "grok", model: "" }));
+  });
+
+  it("offers the agent's models in a dropdown and launches with the one picked", async () => {
+    const a = api();
+    render(<Launcher api={a} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    await act(async () => {});
+    const names = within(screen.getByLabelText("Model"))
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(names).toEqual([
+      "Default (the agent's choice)",
+      "Opus 5.5 (claude-opus-5-5)",
+      "Sonnet 5.5 (claude-sonnet-5-5)",
+      "Other…",
+    ]);
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-sonnet-5-5" } });
+    fill("/repo", "go");
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await act(async () => {});
+    expect(a.launch).toHaveBeenCalledWith(
+      expect.objectContaining({ adapter: "claude", model: "claude-sonnet-5-5" }),
+    );
+  });
+
+  it("starts on the agent's default and switching agents resets and relists", async () => {
+    const a = api();
+    render(<Launcher api={a} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    await act(async () => {});
+    expect((screen.getByLabelText("Model") as HTMLSelectElement).value).toBe("");
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-opus-5-5" } });
+    fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "codex" } });
+    const select = screen.getByLabelText("Model") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    const names = within(select)
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(names).toEqual(["Default (the agent's choice)", "gpt-5.5 · used before", "Other…"]);
+  });
+
+  it("lets the user type any other model id, and refuses one the daemon would refuse", async () => {
+    const a = api();
+    render(<Launcher api={a} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    await act(async () => {});
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "\u0000other" } });
+    fill("/repo", "go");
+    fireEvent.change(screen.getByLabelText("Model id"), { target: { value: "--bad" } });
+    const start = screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Model id"), {
+      target: { value: "claude-brand-new-9" },
+    });
+    expect(start.disabled).toBe(false);
+    fireEvent.click(start);
+    await act(async () => {});
+    expect(a.launch).toHaveBeenCalledWith(expect.objectContaining({ model: "claude-brand-new-9" }));
+  });
+
+  it("still works, with Default and Other, when the model list cannot be loaded", async () => {
+    const a = api({
+      models: vi.fn(async () => {
+        throw new Error("daemon offline");
+      }),
+    });
+    render(<Launcher api={a} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    await act(async () => {});
+    const names = within(screen.getByLabelText("Model"))
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(names).toEqual(["Default (the agent's choice)", "Other…"]);
   });
 
   it("can run without a worktree", async () => {
