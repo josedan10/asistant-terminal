@@ -57,6 +57,22 @@ pub struct Policy {
     /// Projects (absolute directories) whose sessions get the Context7 docs MCP server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context7_projects: Vec<PathBuf>,
+    /// Read plan usage from Codex's own session logs (default on). Only the rate-limit lines
+    /// are used; set to `false` to stop Rook looking at those files.
+    #[serde(
+        default = "default_true",
+        skip_serializing_if = "is_true",
+        rename = "watchCodexLogs"
+    )]
+    pub watch_codex_logs: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -81,6 +97,7 @@ impl Default for Policy {
             tools: Vec::new(),
             approval_timeout_secs: None,
             context7_projects: Vec::new(),
+            watch_codex_logs: true,
         }
     }
 }
@@ -329,6 +346,27 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn watching_codex_logs_is_on_by_default_and_a_file_can_turn_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        assert!(Policy::default().watch_codex_logs);
+        std::fs::write(&path, r#"{"rules":[]}"#).unwrap();
+        assert!(Policy::load(&path).unwrap().watch_codex_logs);
+        std::fs::write(&path, r#"{"rules":[],"watchCodexLogs":false}"#).unwrap();
+        let off = Policy::load(&path).unwrap();
+        assert!(!off.watch_codex_logs);
+        // It survives a save, and the default is not written out.
+        off.save(&path).unwrap();
+        assert!(!Policy::load(&path).unwrap().watch_codex_logs);
+        Policy::default().save(&path).unwrap();
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("watchCodexLogs")
+        );
     }
 
     #[test]
