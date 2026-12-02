@@ -309,7 +309,8 @@ fn only_known_keys(input: &serde_json::Value, typed: &serde_json::Value) -> bool
     }
 }
 
-fn valid_id(s: &str) -> bool {
+/// Ids (sessions, approvals, commands, computers) are short and made of safe characters only.
+pub fn valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_ID_LEN
         && s.chars()
