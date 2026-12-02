@@ -22,8 +22,10 @@ use crate::store::Store;
 pub const EVERY: Duration = Duration::from_secs(60);
 /// How many of the newest logs are looked at.
 const LOGS: usize = 3;
-/// How much of the end of a log is read: the newest rate-limit line is always near it.
-const TAIL_BYTES: u64 = 512 * 1024;
+/// How much of the end of a log is read: a small tail first (the newest rate-limit line is almost
+/// always in it), widened only when it holds none. Keeps the daemon's memory flat even when it
+/// looks at a very large log.
+const TAILS: [u64; 3] = [64 * 1024, 256 * 1024, 512 * 1024];
 
 /// A window as a map key (the protocol type has no `Hash`).
 fn key(w: PlanWindow) -> String {
@@ -35,34 +37,47 @@ fn ms(t: SystemTime) -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The last `TAIL_BYTES` of a file as text, starting at a line boundary.
-fn read_tail(path: &Path) -> Option<String> {
+/// The last `want` bytes of a file as text, starting at a line boundary; and whether that is the
+/// whole file.
+fn read_tail(path: &Path, want: u64) -> Option<(String, bool)> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
-    let start = len.saturating_sub(TAIL_BYTES);
+    let start = len.saturating_sub(want);
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
-    f.take(TAIL_BYTES).read_to_end(&mut bytes).ok()?;
+    f.take(want).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
     // A cut in the middle of a line is not a line: drop up to the first newline.
-    Some(if start > 0 {
+    let text = if start > 0 {
         text.split_once('\n')
             .map_or(String::new(), |(_, rest)| rest.to_string())
     } else {
         text
-    })
+    };
+    Some((text, start == 0))
 }
 
 /// The newest reading of every plan window found in the newest Codex logs under `home`.
 pub fn codex_plans(home: &Path, now: u64) -> Vec<PlanUsageSnapshot> {
     let mut found: HashMap<String, PlanUsageSnapshot> = HashMap::new();
     for (path, modified) in recent_rollouts(home, LOGS) {
-        let Some(text) = read_tail(&path) else {
-            continue;
-        };
-        for plan in plans_in_log(&text, now, ms(modified).min(now)) {
-            // Logs come newest first, so the first reading of a window is the newest.
-            found.entry(key(plan.window)).or_insert(plan);
+        // Logs come newest first, so the first reading of a window is the newest; once both
+        // windows are known no older log can improve on them.
+        if found.len() >= 2 {
+            break;
+        }
+        for want in TAILS {
+            let Some((text, whole)) = read_tail(&path, want) else {
+                break;
+            };
+            let plans = plans_in_log(&text, now, ms(modified).min(now));
+            let any = !plans.is_empty();
+            for plan in plans {
+                found.entry(key(plan.window)).or_insert(plan);
+            }
+            if any || whole {
+                break;
+            }
         }
     }
     let mut plans: Vec<_> = found.into_values().collect();
@@ -172,6 +187,28 @@ mod tests {
         );
         let plans = codex_plans(home.path(), NOW);
         assert_eq!(plans.first().and_then(|p| p.used_pct), Some(77.0));
+    }
+
+    #[test]
+    fn the_newest_log_alone_settles_both_windows_so_older_ones_are_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let reset = NOW / 1000 + 3600;
+        write_log(
+            home.path(),
+            "2026/12/02/rollout-new-1.jsonl",
+            &line(50.0, reset),
+            NOW - 1_000,
+        );
+        // An older log that cannot be opened proves it is never read.
+        let old = home.path().join("sessions/2026/12/01/rollout-old-2.jsonl");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, line(5.0, reset)).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let plans = codex_plans(home.path(), NOW);
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(plans.len(), 2);
+        assert!(plans.iter().all(|p| p.used_pct == Some(50.0)), "{plans:?}");
     }
 
     #[test]
