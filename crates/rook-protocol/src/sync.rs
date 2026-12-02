@@ -154,6 +154,32 @@ pub enum RemoteCommand {
     StopAll,
 }
 
+impl RemoteCommand {
+    /// The command's name as the audit log records it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            RemoteCommand::Approve { .. } => "approve",
+            RemoteCommand::Deny { .. } => "deny",
+            RemoteCommand::Stop { .. } => "stop",
+            RemoteCommand::Kill { .. } => "kill",
+            RemoteCommand::StopAll => "stop_all",
+        }
+    }
+
+    /// The approval or session it names, if any.
+    pub fn target(&self) -> Option<&str> {
+        match self {
+            RemoteCommand::Approve { approval_id } | RemoteCommand::Deny { approval_id } => {
+                Some(approval_id)
+            }
+            RemoteCommand::Stop { session_id } | RemoteCommand::Kill { session_id } => {
+                Some(session_id)
+            }
+            RemoteCommand::StopAll => None,
+        }
+    }
+}
+
 /// A computer a viewer can watch.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
