@@ -100,6 +100,18 @@ impl Adapter {
 }
 
 #[derive(thiserror::Error, Debug)]
+pub enum RefreshError {
+    #[error("usage refresh is not available here")]
+    Unavailable,
+    #[error("refreshed a moment ago; try again in {0} s")]
+    Wait(u64),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Session(SessionError),
+}
+
+#[derive(thiserror::Error, Debug)]
 pub enum SessionError {
     #[error("policy denied: {0}")]
     Denied(String),
@@ -229,6 +241,9 @@ pub struct Manager {
     parent_env: Vec<(String, String)>,
     approvals: Arc<Approvals>,
     worktrees: Option<Arc<Worktrees>>,
+    refresh_dir: Option<PathBuf>,
+    codex_home: Option<PathBuf>,
+    refresh_throttle: crate::usage_refresh::Throttle,
 }
 
 impl Manager {
@@ -251,6 +266,9 @@ impl Manager {
             counter: AtomicU64::new(0),
             parent_env: std::env::vars().collect(),
             worktrees: None,
+            refresh_dir: None,
+            codex_home: None,
+            refresh_throttle: Default::default(),
         }
     }
 
@@ -264,6 +282,44 @@ impl Manager {
     pub fn with_worktrees(mut self, worktrees: Worktrees) -> Self {
         self.worktrees = Some(Arc::new(worktrees));
         self
+    }
+
+    /// Where the plan-usage refresh run works (an empty directory under the Rook home).
+    pub fn with_refresh_dir(mut self, dir: PathBuf) -> Self {
+        self.refresh_dir = Some(dir);
+        self
+    }
+
+    /// Where Codex keeps its logs, so a refresh can read them at once.
+    pub fn with_codex_home(mut self, home: Option<PathBuf>) -> Self {
+        self.codex_home = home;
+        self
+    }
+
+    pub fn codex_home(&self) -> Option<&std::path::Path> {
+        self.codex_home.as_deref()
+    }
+
+    /// Start the smallest possible Claude run so its plan windows reach the board. At most one a
+    /// minute; the turn is given back if the run cannot start.
+    pub async fn refresh_claude_usage(&self) -> Result<Arc<Live>, RefreshError> {
+        let dir = self.refresh_dir.clone().ok_or(RefreshError::Unavailable)?;
+        let model = crate::usage_refresh::cheapest_claude(&crate::prices::PriceTable::builtin())
+            .ok_or(RefreshError::Unavailable)?;
+        self.refresh_throttle
+            .take(std::time::Instant::now())
+            .map_err(RefreshError::Wait)?;
+        let started = async {
+            std::fs::create_dir_all(&dir)?;
+            self.start(crate::usage_refresh::claude_request(&dir, &model))
+                .await
+                .map_err(RefreshError::Session)
+        }
+        .await;
+        if started.is_err() {
+            self.refresh_throttle.undo();
+        }
+        started
     }
 
     pub fn worktrees(&self) -> Option<&Arc<Worktrees>> {

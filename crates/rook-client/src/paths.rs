@@ -60,6 +60,10 @@ impl Paths {
     pub fn sync(&self) -> PathBuf {
         self.home.join("sync.json")
     }
+    /// Scratch working directory for the plan-usage refresh run (kept empty).
+    pub fn refresh(&self) -> PathBuf {
+        self.home.join("refresh")
+    }
     /// Git worktrees rookd creates for agents (`worktrees::Worktrees`).
     pub fn worktrees(&self) -> PathBuf {
         self.home.join("worktrees")
