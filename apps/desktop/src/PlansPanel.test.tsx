@@ -1,7 +1,7 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlansPanel } from "./PlansPanel.tsx";
-import { fetchPlans, type Plans, parsePlans } from "./plans.ts";
+import { fetchPlans, type Plans, parsePlans, type Refresher } from "./plans.ts";
 
 const NOW = 1_795_824_000_000;
 
@@ -133,5 +133,101 @@ describe("PlansPanel", () => {
       { provider: "a", window: "5h", source: "estimated" },
     ]) as never);
     expect(ok.plans).toHaveLength(1);
+  });
+});
+
+describe("PlansPanel refresh", () => {
+  beforeEach(() => vi.useFakeTimers({ now: NOW }));
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  async function show(refresher: Refresher) {
+    const fetcher = vi.fn(async () => ({ plans: [], error: null }));
+    render(<PlansPanel fetcher={fetcher} refresher={refresher} />);
+    await act(async () => {});
+    return fetcher;
+  }
+
+  it("refreshes Codex at once (it is free) and reloads the readings", async () => {
+    const refresher = { run: vi.fn(async () => undefined) };
+    const fetcher = await show(refresher);
+    const before = fetcher.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Codex" }));
+    await act(async () => {});
+    expect(refresher.run).toHaveBeenCalledWith("codex");
+    expect(fetcher.mock.calls.length).toBeGreaterThan(before);
+    expect(screen.getByText("Checked Codex's log.")).toBeTruthy();
+  });
+
+  it("asks before spending Claude tokens, and Cancel runs nothing", async () => {
+    const refresher = { run: vi.fn(async () => undefined) };
+    await show(refresher);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Claude…" }));
+    expect(refresher.run).not.toHaveBeenCalled();
+    expect(screen.getByText(/one small Claude request \(a few tokens of your plan\)/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("region", { name: "confirm claude refresh" })).toBeNull();
+    expect(refresher.run).not.toHaveBeenCalled();
+  });
+
+  it("runs the Claude refresh only after confirmation and looks again as the answer arrives", async () => {
+    const refresher = { run: vi.fn(async () => undefined) };
+    const fetcher = await show(refresher);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Claude…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run it" }));
+    await act(async () => {});
+    expect(refresher.run).toHaveBeenCalledWith("claude");
+    expect(screen.getByText(/Asked Claude/)).toBeTruthy();
+    const after = fetcher.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(fetcher.mock.calls.length).toBeGreaterThan(after);
+    const second = fetcher.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(fetcher.mock.calls.length).toBeGreaterThan(second);
+  });
+
+  it("shows the daemon's reason when a refresh fails", async () => {
+    const refresher = {
+      run: vi.fn(async () => {
+        throw new Error("refreshed a moment ago; try again in 42 s");
+      }),
+    };
+    await show(refresher);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Codex" }));
+    await act(async () => {});
+    expect(screen.getByRole("alert").textContent).toContain("try again in 42 s");
+  });
+
+  it("disables both buttons while a refresh runs", async () => {
+    let finish: () => void = () => undefined;
+    const refresher = {
+      run: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      ),
+    };
+    await show(refresher);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Codex" }));
+    await act(async () => {});
+    expect(
+      (screen.getByRole("button", { name: "Refresh Codex" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "Refresh Claude…" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    await act(async () => {
+      finish();
+    });
+    expect(
+      (screen.getByRole("button", { name: "Refresh Codex" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
   });
 });

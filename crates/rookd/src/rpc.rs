@@ -22,7 +22,7 @@ use crate::approvals::ApprovalError;
 use crate::b64;
 use crate::board_feed;
 use crate::bus::Bus;
-use crate::sessions::{Adapter, Attach, Manager, SessionError, StartRequest};
+use crate::sessions::{Adapter, Attach, Manager, RefreshError, SessionError, StartRequest};
 use crate::store::Scope;
 use crate::sync::service::{SyncError, SyncService};
 use crate::worktrees::WorktreeError;
@@ -254,6 +254,22 @@ fn sync_service(ctx: &Ctx) -> Result<Arc<SyncService>, RpcError> {
     ctx.sync
         .clone()
         .ok_or_else(|| RpcError::new(INTERNAL_ERROR, "sync is not available"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RefreshParams {
+    agent: String,
+}
+
+fn refresh_error(e: RefreshError) -> RpcError {
+    match e {
+        RefreshError::Wait(_) => RpcError::new(INVALID_PARAMS, e.to_string()),
+        RefreshError::Unavailable | RefreshError::Io(_) => {
+            RpcError::new(INTERNAL_ERROR, e.to_string())
+        }
+        RefreshError::Session(s) => session_error(s),
+    }
 }
 
 #[derive(Deserialize)]
@@ -603,6 +619,45 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
         "sync.status" => {
             let NoParams {} = params(p)?;
             Ok(serde_json::to_value(sync_service(ctx)?.status()).unwrap_or_default())
+        }
+        "usage.refresh" => {
+            let RefreshParams { agent } = params(p)?;
+            match agent.as_str() {
+                // One tiny Claude run (a few tokens of the user's plan): only ever on request.
+                "claude" => {
+                    let live = ctx
+                        .sessions
+                        .refresh_claude_usage()
+                        .await
+                        .map_err(refresh_error)?;
+                    Ok(json!({ "agent": "claude", "sessionId": live.id }))
+                }
+                // Free: read Codex's own log right now instead of waiting for the next check.
+                "codex" => {
+                    let home = ctx
+                        .sessions
+                        .codex_home()
+                        .map(std::path::Path::to_path_buf)
+                        .ok_or_else(|| RpcError::new(INTERNAL_ERROR, "no Codex home is known"))?;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis() as u64);
+                    let plans = tokio::task::spawn_blocking(move || {
+                        crate::plan_sources::codex_plans(&home, now)
+                    })
+                    .await
+                    .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
+                    let readings = plans.len();
+                    for plan in plans {
+                        ctx.bus.store().record_plan(plan).await.map_err(internal)?;
+                    }
+                    Ok(json!({ "agent": "codex", "readings": readings }))
+                }
+                _ => Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "agent must be \"claude\" or \"codex\"",
+                )),
+            }
         }
         "models.list" => {
             let NoParams {} = params(p)?;

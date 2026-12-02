@@ -196,6 +196,10 @@ fn open_rw(path: &Path) -> Result<Connection, StoreError> {
 
 enum Cmd {
     Append(Box<AgentEvent>, oneshot::Sender<Result<i64, StoreError>>),
+    Plan(
+        Box<PlanUsageSnapshot>,
+        oneshot::Sender<Result<(), StoreError>>,
+    ),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -236,6 +240,16 @@ impl Store {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Cmd::Append(Box::new(event), reply))
+            .map_err(|_| StoreError::Closed)?;
+        rx.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// Record a plan reading that did not come from a session's event stream (for example one read
+    /// from an agent's own log). Like event readings, an older one never replaces a newer one.
+    pub async fn record_plan(&self, plan: PlanUsageSnapshot) -> Result<(), StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Cmd::Plan(Box::new(plan), reply))
             .map_err(|_| StoreError::Closed)?;
         rx.await.map_err(|_| StoreError::Closed)?
     }
@@ -701,6 +715,13 @@ fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, prices: PriceTable
         match cmd {
             Cmd::Append(event, reply) => {
                 let _ = reply.send(append_tx(&mut conn, &event, &prices));
+            }
+            Cmd::Plan(plan, reply) => {
+                let result = conn.transaction().map_err(StoreError::from).and_then(|tx| {
+                    record_plan(&tx, &plan)?;
+                    tx.commit().map_err(StoreError::from)
+                });
+                let _ = reply.send(result);
             }
             Cmd::Shutdown(reply) => {
                 let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");

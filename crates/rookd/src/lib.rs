@@ -13,6 +13,7 @@ pub mod bus;
 pub mod daemon;
 pub mod env;
 pub mod models;
+pub mod plan_sources;
 pub mod policy;
 pub mod prices;
 pub mod proctree;
@@ -26,6 +27,7 @@ pub mod sessions;
 pub mod state;
 pub mod store;
 pub mod sync;
+pub mod usage_refresh;
 pub mod worktrees;
 
 pub use rook_client::{PROTOCOL_VERSION, client, paths};

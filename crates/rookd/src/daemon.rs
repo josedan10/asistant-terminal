@@ -20,6 +20,7 @@ use crate::store::Store;
 use crate::sync::service::SyncService;
 use crate::sync::token::Keychain;
 use crate::worktrees::Worktrees;
+use crate::{agent_logs, plan_sources};
 
 #[derive(thiserror::Error, Debug)]
 pub enum RunError {
@@ -58,6 +59,7 @@ pub fn run(paths: &Paths) -> Result<(), RunError> {
 
 async fn serve(paths: &Paths) -> anyhow::Result<()> {
     let policy = Policy::load(&paths.policy())?;
+    let watch_codex = policy.watch_codex_logs;
     let prices = PriceTable::load(&paths.prices())?;
     let store = Store::open_with(paths.db(), prices)?;
     let bus = Bus::new(store.clone(), 1024);
@@ -72,6 +74,8 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         )
         .with_policy_file(paths.policy())
         .with_worktrees(Worktrees::open(paths.worktrees())?)
+        .with_refresh_dir(paths.refresh())
+        .with_codex_home(codex_home())
         .with_models_file(paths.models()),
     );
     let sync = SyncService::new(
@@ -81,6 +85,14 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         manager.clone(),
     );
     sync.resume().await;
+    if watch_codex && let Some(home) = codex_home() {
+        tokio::spawn(plan_sources::watch_codex(
+            store.clone(),
+            home,
+            plan_sources::EVERY,
+            shutdown_rx.clone(),
+        ));
+    }
     let ctx = Arc::new(Ctx {
         bus,
         started: Instant::now(),
@@ -114,6 +126,15 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(paths.socket());
     tracing::info!("rookd stopped");
     Ok(())
+}
+
+/// Where Codex keeps its data: `$CODEX_HOME`, else `~/.codex`.
+fn codex_home() -> Option<std::path::PathBuf> {
+    let env: std::collections::BTreeMap<String, String> = ["CODEX_HOME", "HOME"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok().map(|v| ((*k).to_string(), v)))
+        .collect();
+    agent_logs::codex_home(&env)
 }
 
 async fn wait_for_signal() {
