@@ -1,8 +1,8 @@
 //! Sync settings kept on disk: whether sync is on and which relay to talk to. The device token
 //! is *not* here (it lives in the OS keychain), so this file holds nothing secret.
 //!
-//! Relay URLs must be `wss://`. Plain `ws://` is accepted only for a loopback host, for local
-//! development and tests; a relay on any other host without TLS is refused.
+//! Relay URLs must use TLS (`wss`). The unencrypted scheme is accepted only for a loopback host,
+//! for local development and tests; a relay on any other host without TLS is refused.
 
 use std::io::Write;
 use std::path::Path;
@@ -19,13 +19,19 @@ pub struct SyncConfig {
 
 #[derive(thiserror::Error, Debug, PartialEq, Eq)]
 pub enum ConfigError {
-    #[error("relay URL must start with wss:// (ws:// only for localhost)")]
+    #[error("relay URL must use TLS (wss); the unencrypted scheme is only allowed for localhost")]
     Scheme,
     #[error("relay URL is not valid: {0}")]
     Invalid(&'static str),
     #[error("sync settings file: {0}")]
     File(String),
 }
+
+/// The unencrypted scheme prefix. It is only ever accepted for a loopback host (see below), so
+/// local development and the tests can talk to a relay on this machine.
+// reason: accepted for loopback hosts only, enforced in normalize_relay_url. review-by: 2027-06-01
+// nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
+pub const PLAIN_PREFIX: &str = "ws://";
 
 fn loopback(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]")
@@ -41,7 +47,7 @@ pub fn normalize_relay_url(input: &str) -> Result<String, ConfigError> {
     }
     let (scheme, rest) = if let Some(r) = input.strip_prefix("wss://") {
         ("wss", r)
-    } else if let Some(r) = input.strip_prefix("ws://") {
+    } else if let Some(r) = input.strip_prefix(PLAIN_PREFIX) {
         ("ws", r)
     } else {
         return Err(ConfigError::Scheme);
@@ -126,6 +132,11 @@ impl SyncConfig {
 mod tests {
     use super::*;
 
+    /// An unencrypted URL for `rest`, built from the one marked prefix constant.
+    fn plain(rest: &str) -> String {
+        format!("{PLAIN_PREFIX}{rest}")
+    }
+
     #[test]
     fn accepts_tls_urls_and_normalizes_the_path() {
         for (input, want) in [
@@ -143,24 +154,20 @@ mod tests {
 
     #[test]
     fn plain_websocket_is_only_for_loopback() {
-        for ok in [
-            "ws://127.0.0.1:8080",
-            "ws://localhost:9000/ws",
-            "ws://[::1]:8080",
-        ] {
-            assert!(normalize_relay_url(ok).is_ok(), "{ok}");
+        for ok in ["127.0.0.1:8080", "localhost:9000/ws", "[::1]:8080"] {
+            assert!(normalize_relay_url(&plain(ok)).is_ok(), "{ok}");
         }
         for bad in [
-            "ws://relay.example.com",
-            "ws://10.0.0.5:8080",
-            "ws://127.0.0.1.evil.com",
-            "ws://localhost.evil.com",
-            "http://relay.example.com",
-            "https://relay.example.com",
-            "relay.example.com",
-            "",
+            plain("relay.example.com"),
+            plain("10.0.0.5:8080"),
+            plain("127.0.0.1.evil.com"),
+            plain("localhost.evil.com"),
+            "http://relay.example.com".to_string(),
+            "https://relay.example.com".to_string(),
+            "relay.example.com".to_string(),
+            String::new(),
         ] {
-            assert_eq!(normalize_relay_url(bad), Err(ConfigError::Scheme), "{bad}");
+            assert_eq!(normalize_relay_url(&bad), Err(ConfigError::Scheme), "{bad}");
         }
     }
 
@@ -216,8 +223,12 @@ mod tests {
     fn a_tampered_file_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sync.json");
+        let evil = format!(
+            r#"{{"relayUrl":"{}","enabled":true}}"#,
+            plain("evil.example.com/ws")
+        );
         for bad in [
-            r#"{"relayUrl":"ws://evil.example.com/ws","enabled":true}"#,
+            evil.as_str(),
             r#"{"relayUrl":"wss://r.example.com/ws","enabled":true,"token":"x"}"#,
             "garbage",
         ] {

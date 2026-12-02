@@ -1,5 +1,6 @@
 //! Syncing this computer's board to the relay (Phase 5). Off unless the user turns it on.
 
+pub mod client;
 pub mod config;
 pub mod minimize;
 pub mod token;
