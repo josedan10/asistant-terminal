@@ -46,6 +46,7 @@ fn harness(bus_capacity: usize, outbox: usize) -> Harness {
             started: Instant::now(),
             shutdown,
             sessions: Arc::new(sessions),
+            sync: None,
         },
         conn: ConnState::with_outbox(tx),
         rx,

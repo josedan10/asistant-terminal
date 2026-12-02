@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rook_protocol::{BoardSnapshot, EventKind};
+use rook_protocol::{BoardDelta, BoardSnapshot, EventKind};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
@@ -35,6 +35,15 @@ pub enum FeedError {
     Bus(#[from] BusError),
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+/// What a running feed reports.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FeedEvent {
+    /// Cards that changed and cards that left, at most once per [`FLUSH_EVERY`].
+    Delta(BoardDelta),
+    /// The feed fell behind and rebuilt itself: the whole board again.
+    Reset(BoardSnapshot),
 }
 
 /// A built board and the live subscription that continues it.
@@ -97,10 +106,31 @@ impl Feed {
     }
 
     /// Stream deltas to `outbox` once `go` fires (after the subscribe reply is queued).
-    pub async fn run(mut self, outbox: mpsc::Sender<String>, go: oneshot::Receiver<()>) {
+    pub async fn run(self, outbox: mpsc::Sender<String>, go: oneshot::Receiver<()>) {
         if go.await.is_err() {
             return;
         }
+        self.run_events(|event| {
+            let outbox = outbox.clone();
+            async move {
+                let message = match event {
+                    FeedEvent::Delta(delta) => notification("board.delta", json!(delta)),
+                    FeedEvent::Reset(snapshot) => notification("board.reset", json!(snapshot)),
+                };
+                outbox.send(message).await.is_ok()
+            }
+        })
+        .await;
+    }
+
+    /// Keep the board current and hand each [`FeedEvent`] to `emit` until it returns `false` or
+    /// the bus closes. `emit` is awaited before the next event is read, so a slow consumer slows
+    /// the feed down and, past the bus's capacity, gets a [`FeedEvent::Reset`] instead of a gap.
+    pub async fn run_events<F, Fut>(mut self, mut emit: F)
+    where
+        F: FnMut(FeedEvent) -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
         let mut flush = tokio::time::interval(FLUSH_EVERY);
         flush.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut samples = tokio::time::interval(RESOURCES_EVERY);
@@ -122,8 +152,7 @@ impl Feed {
                         };
                         self = fresh;
                         usage.clear();
-                        let reset = notification("board.reset", json!(self.snapshot()));
-                        if outbox.send(reset).await.is_err() {
+                        if !emit(FeedEvent::Reset(self.snapshot())).await {
                             return;
                         }
                     }
@@ -139,7 +168,7 @@ impl Feed {
                         }
                     }
                     if let Some(delta) = self.board.take_delta()
-                        && outbox.send(notification("board.delta", json!(delta))).await.is_err()
+                        && !emit(FeedEvent::Delta(delta)).await
                     {
                         return;
                     }
