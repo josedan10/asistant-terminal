@@ -26,7 +26,19 @@ export interface Worktree {
   dirty: boolean;
 }
 
+export interface ModelOption {
+  id: string;
+  label: string;
+  source: "builtin" | "recent" | "custom";
+}
+
+/** The dropdown's choices per agent. Grok picks its own model, so it never has any. */
+export type Models = Record<AdapterId, ModelOption[]>;
+
+export const NO_MODELS: Models = { claude: [], codex: [], grok: [] };
+
 export interface LauncherApi {
+  models(): Promise<Models>;
   launch(input: LaunchInput): Promise<{ sessionId: string; worktreeId?: string }>;
   worktrees(): Promise<Worktree[]>;
   remove(id: string, force: boolean): Promise<void>;
@@ -56,7 +68,38 @@ export function parseWorktrees(raw: unknown): Worktree[] {
   );
 }
 
+const SOURCES = new Set(["builtin", "recent", "custom"]);
+
+/** `models.list` reply -> choices; malformed entries are dropped, never trusted. */
+export function parseModels(raw: unknown): Models {
+  const out: Models = { claude: [], codex: [], grok: [] };
+  if (!isObj(raw)) return out;
+  for (const agent of ["claude", "codex", "grok"] as const) {
+    const list = raw[agent];
+    if (!Array.isArray(list)) continue;
+    for (const m of list) {
+      if (
+        isObj(m) &&
+        typeof m.id === "string" &&
+        MODEL_ID.test(m.id) &&
+        typeof m.source === "string" &&
+        SOURCES.has(m.source)
+      ) {
+        out[agent].push({
+          id: m.id,
+          label: typeof m.label === "string" && m.label ? m.label : m.id,
+          source: m.source as ModelOption["source"],
+        });
+      }
+    }
+  }
+  return out;
+}
+
 export const tauriLauncher: LauncherApi = {
+  async models() {
+    return parseModels(await invoke("models_list"));
+  },
   async launch(input) {
     const r = await invoke<{ sessionId?: unknown; worktreeId?: unknown }>("session_launch", {
       launch: {
@@ -82,12 +125,17 @@ export const tauriLauncher: LauncherApi = {
   },
 };
 
+/** A model id the daemon accepts: letters, digits and `._-[]`, not starting with `-`. */
+export const MODEL_ID = /^[A-Za-z0-9._[\]][A-Za-z0-9._\-[\]]{0,99}$/;
+
 /** Why `input` can't be launched yet, or null. Mirrors what the daemon would refuse. */
 export function problem(input: LaunchInput): string | null {
   if (!input.dir.trim().startsWith("/") && !/^[A-Za-z]:[\\/]/.test(input.dir.trim()))
     return "Project directory must be an absolute path.";
   if (!input.prompt.trim()) return "Write a prompt.";
   if (input.prompt.trim().startsWith("-")) return "The prompt must not start with '-'.";
+  if (input.model.trim() && !MODEL_ID.test(input.model.trim()))
+    return "A model id has only letters, digits and . _ - [ ] and does not start with '-'.";
   return null;
 }
 

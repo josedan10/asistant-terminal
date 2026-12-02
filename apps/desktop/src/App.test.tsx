@@ -178,6 +178,7 @@ describe("App", () => {
   it("launches a new session from the header and opens it", async () => {
     let store: BoardStore | undefined;
     const launcher = {
+      models: vi.fn(async () => ({ claude: [], codex: [], grok: [] })),
       launch: vi.fn(async () => ({ sessionId: "s9" })),
       worktrees: vi.fn(async () => []),
       remove: vi.fn(async () => undefined),
