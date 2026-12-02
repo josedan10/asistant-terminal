@@ -19,7 +19,7 @@ use futures_util::{SinkExt, StreamExt};
 use rook_protocol::{ClientMsg, FrameError, MAX_FRAME_BYTES, SYNC_VERSION};
 use tokio::sync::{mpsc, watch};
 
-use crate::auth::Auth;
+use crate::auth::{Auth, AuthError};
 use crate::hub::{ConnId, Hub, Limits, Out, close};
 
 #[derive(Debug, Clone)]
@@ -283,8 +283,13 @@ impl Relay {
                     reject(socket, close::BAD_VERSION, "unsupported protocol version").await;
                     return None;
                 }
-                match self.auth.authenticate(role, &token) {
+                match self.auth.authenticate(role, &token).await {
                     Ok(identity) => Some((role, identity)),
+                    Err(AuthError::Unavailable) => {
+                        tracing::warn!(?role, "the device store is unavailable");
+                        reject(socket, close::UNAVAILABLE, "temporarily unavailable").await;
+                        None
+                    }
                     Err(e) => {
                         tracing::info!(?role, error = %e, "authentication failed");
                         reject(socket, close::UNAUTHORIZED, "unauthorized").await;

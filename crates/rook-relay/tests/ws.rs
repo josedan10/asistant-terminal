@@ -25,6 +25,11 @@ struct Server {
 }
 
 async fn start(cfg: Config) -> Server {
+    start_with(cfg, None).await
+}
+
+/// Like `start`, but the relay checks daemons against `store` instead of the in-memory devices.
+async fn start_with(cfg: Config, store: Option<Arc<dyn rook_relay::auth::DeviceStore>>) -> Server {
     let devices = Arc::new(MemoryDevices::default());
     for (token, id, user) in [
         ("rkd_mac", "mac", "user-a"),
@@ -40,7 +45,11 @@ async fn start(cfg: Config) -> Server {
             },
         );
     }
-    let auth = Arc::new(Auth::new(verifier(1, "k1"), devices.clone()));
+    let checked: Arc<dyn rook_relay::auth::DeviceStore> = match store {
+        Some(s) => s,
+        None => devices.clone(),
+    };
+    let auth = Arc::new(Auth::new(verifier(1, "k1"), checked));
     let relay = Relay::new(auth, cfg);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -594,6 +603,27 @@ async fn a_revoked_device_is_disconnected_and_cannot_come_back() {
     let mut again = Client::connect(&s).await;
     again.hello(SyncRole::Daemon, "rkd_mac").await;
     assert_eq!(again.closed().await, Some(close::UNAUTHORIZED));
+}
+
+/// A device store that is down.
+struct DownStore;
+impl rook_relay::auth::DeviceStore for DownStore {
+    fn find<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> rook_relay::auth::BoxFut<'a, Result<Option<Device>, rook_relay::auth::StoreError>> {
+        Box::pin(async { Err(rook_relay::auth::StoreError("connection refused".into())) })
+    }
+}
+
+#[tokio::test]
+async fn a_database_outage_is_told_apart_from_bad_credentials_and_viewers_carry_on() {
+    let s = start_with(Config::default(), Some(Arc::new(DownStore))).await;
+    let mut d = Client::connect(&s).await;
+    d.hello(SyncRole::Daemon, "rkd_mac").await;
+    assert_eq!(d.closed().await, Some(close::UNAVAILABLE));
+    // Viewers authenticate by token signature, not through the store.
+    let _ = viewer(&s, "user-a").await;
 }
 
 #[tokio::test]

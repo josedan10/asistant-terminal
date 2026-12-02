@@ -3,6 +3,8 @@
 //! The two never mix: a viewer cannot present a device token, nor a daemon a user token.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
 
 use rook_protocol::SyncRole;
@@ -32,7 +34,13 @@ pub enum AuthError {
     Invalid,
     #[error("multi-factor authentication required")]
     MfaRequired,
+    /// The device store could not be reached: not the caller's fault, and worth retrying.
+    #[error("the device store is unavailable")]
+    Unavailable,
 }
+
+/// A boxed future, so stores can be asked over the network without an extra crate.
+pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// `sha256(token)` as lowercase hex: all the relay ever stores of a device token.
 pub fn token_hash(token: &str) -> String {
@@ -42,10 +50,17 @@ pub fn token_hash(token: &str) -> String {
         .collect()
 }
 
-/// Paired devices, by token hash. In memory for now; Postgres joins in the schema PR.
+/// Paired devices, by token hash: in memory (development, tests) or in Postgres.
 pub trait DeviceStore: Send + Sync {
-    fn find(&self, token_hash: &str) -> Option<Device>;
+    /// The live (not revoked) device for a token hash. `Err` means the store could not answer,
+    /// which is different from "no such device".
+    fn find<'a>(&'a self, token_hash: &'a str) -> BoxFut<'a, Result<Option<Device>, StoreError>>;
 }
+
+/// A device store that could not be reached or answered badly. The text never holds a secret.
+#[derive(thiserror::Error, Debug, PartialEq, Eq)]
+#[error("{0}")]
+pub struct StoreError(pub String);
 
 #[derive(Default)]
 pub struct MemoryDevices {
@@ -78,12 +93,15 @@ impl MemoryDevices {
 }
 
 impl DeviceStore for MemoryDevices {
-    fn find(&self, token_hash: &str) -> Option<Device> {
-        self.by_hash
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(token_hash)
-            .cloned()
+    fn find<'a>(&'a self, token_hash: &'a str) -> BoxFut<'a, Result<Option<Device>, StoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .by_hash
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(token_hash)
+                .cloned())
+        })
     }
 }
 
@@ -122,12 +140,14 @@ impl Auth {
             .set_jwks(json)
     }
 
-    pub fn authenticate(&self, role: SyncRole, token: &str) -> Result<Identity, AuthError> {
+    pub async fn authenticate(&self, role: SyncRole, token: &str) -> Result<Identity, AuthError> {
         match role {
             SyncRole::Daemon => {
                 let device = self
                     .devices
                     .find(&token_hash(token))
+                    .await
+                    .map_err(|_| AuthError::Unavailable)?
                     .ok_or(AuthError::Invalid)?;
                 Ok(Identity {
                     user_id: device.user_id.clone(),
@@ -178,35 +198,40 @@ mod tests {
         sign(1, "ES256", Some("k1"), &claims("user-1", NOW + 600, extra))
     }
 
-    #[test]
-    fn a_daemon_needs_a_known_device_token() {
+    #[tokio::test]
+    async fn a_daemon_needs_a_known_device_token() {
         let (a, _) = auth();
-        let id = a.authenticate(SyncRole::Daemon, "rkd_secret").unwrap();
+        let id = a
+            .authenticate(SyncRole::Daemon, "rkd_secret")
+            .await
+            .unwrap();
         assert_eq!(id.user_id, "user-1");
         assert_eq!(id.device.unwrap().id, "mac-1");
         assert_eq!(
-            a.authenticate(SyncRole::Daemon, "rkd_other"),
+            a.authenticate(SyncRole::Daemon, "rkd_other").await,
             Err(AuthError::Invalid)
         );
         assert_eq!(
-            a.authenticate(SyncRole::Daemon, ""),
+            a.authenticate(SyncRole::Daemon, "").await,
             Err(AuthError::Invalid)
         );
     }
 
-    #[test]
-    fn a_viewer_needs_a_valid_token_that_passed_mfa() {
+    #[tokio::test]
+    async fn a_viewer_needs_a_valid_token_that_passed_mfa() {
         let (a, _) = auth();
         let id = a
             .authenticate(SyncRole::Viewer, &viewer_token(r#","aal":"aal2""#))
+            .await
             .unwrap();
         assert_eq!((id.user_id.as_str(), id.device), ("user-1", None));
         assert_eq!(
-            a.authenticate(SyncRole::Viewer, &viewer_token(r#","aal":"aal1""#)),
+            a.authenticate(SyncRole::Viewer, &viewer_token(r#","aal":"aal1""#))
+                .await,
             Err(AuthError::MfaRequired)
         );
         assert_eq!(
-            a.authenticate(SyncRole::Viewer, &viewer_token("")),
+            a.authenticate(SyncRole::Viewer, &viewer_token("")).await,
             Err(AuthError::MfaRequired),
             "no aal claim is not MFA"
         );
@@ -217,35 +242,59 @@ mod tests {
             &claims("user-1", NOW - 600, r#","aal":"aal2""#),
         );
         assert_eq!(
-            a.authenticate(SyncRole::Viewer, &expired),
+            a.authenticate(SyncRole::Viewer, &expired).await,
             Err(AuthError::Invalid)
         );
         assert_eq!(
-            a.authenticate(SyncRole::Viewer, "garbage"),
+            a.authenticate(SyncRole::Viewer, "garbage").await,
             Err(AuthError::Invalid)
         );
     }
 
-    #[test]
-    fn the_two_credential_kinds_do_not_mix() {
+    #[tokio::test]
+    async fn the_two_credential_kinds_do_not_mix() {
         let (a, _) = auth();
         assert_eq!(
-            a.authenticate(SyncRole::Viewer, "rkd_secret"),
+            a.authenticate(SyncRole::Viewer, "rkd_secret").await,
             Err(AuthError::Invalid)
         );
         assert_eq!(
-            a.authenticate(SyncRole::Daemon, &viewer_token(r#","aal":"aal2""#)),
+            a.authenticate(SyncRole::Daemon, &viewer_token(r#","aal":"aal2""#))
+                .await,
             Err(AuthError::Invalid)
         );
     }
 
-    #[test]
-    fn a_revoked_device_token_stops_working() {
+    #[tokio::test]
+    async fn a_revoked_device_token_stops_working() {
         let (a, devices) = auth();
         devices.revoke("mac-1");
         assert_eq!(
-            a.authenticate(SyncRole::Daemon, "rkd_secret"),
+            a.authenticate(SyncRole::Daemon, "rkd_secret").await,
             Err(AuthError::Invalid)
+        );
+    }
+
+    /// A store that cannot answer.
+    struct Down;
+    impl DeviceStore for Down {
+        fn find<'a>(&'a self, _: &'a str) -> BoxFut<'a, Result<Option<Device>, StoreError>> {
+            Box::pin(async { Err(StoreError("connection refused".into())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_outage_is_unavailable_not_invalid_credentials() {
+        let a = Auth::new(verifier(1, "k1"), Arc::new(Down)).with_clock(|| NOW);
+        assert_eq!(
+            a.authenticate(SyncRole::Daemon, "rkd_secret").await,
+            Err(AuthError::Unavailable)
+        );
+        // Viewers do not depend on the store.
+        assert!(
+            a.authenticate(SyncRole::Viewer, &viewer_token(r#","aal":"aal2""#))
+                .await
+                .is_ok()
         );
     }
 

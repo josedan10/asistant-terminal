@@ -23,6 +23,8 @@ pub mod close {
     pub const IDLE: u16 = 4408;
     pub const REPLACED: u16 = 4409;
     pub const BAD_VERSION: u16 = 4426;
+    /// The relay could not check the credentials (its database is down): retry later.
+    pub const UNAVAILABLE: u16 = 4503;
     pub const LIMIT: u16 = 4429;
 }
 
