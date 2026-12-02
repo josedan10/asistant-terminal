@@ -4,6 +4,7 @@
 //! a client sends is trusted beyond its own user's data.
 
 pub mod auth;
+pub mod config;
 pub mod hub;
 pub mod jwt;
 pub mod server;

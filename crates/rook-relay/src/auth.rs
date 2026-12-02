@@ -60,6 +60,14 @@ impl MemoryDevices {
             .insert(token_hash(token), device);
     }
 
+    /// Add a device whose token is already hashed (loaded from a file; the token is never seen).
+    pub fn add_hashed(&self, token_hash: String, device: Device) {
+        self.by_hash
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(token_hash, device);
+    }
+
     /// Forget a device (revocation): its token stops working at the next connection.
     pub fn revoke(&self, device_id: &str) {
         self.by_hash
