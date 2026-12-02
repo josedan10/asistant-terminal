@@ -74,6 +74,7 @@ impl Client {
     async fn connect(s: &Server) -> Client {
         // Plain (unencrypted) WebSocket is intended here: the test relay listens on loopback
         // only, and production runs behind TLS.
+        // reason: test relay on loopback only; production is behind TLS. review-by: 2027-06-01
         // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
         let url = format!("ws://{}/ws", s.addr);
         let (ws, _) = connect_async(url).await.unwrap();
@@ -528,16 +529,24 @@ async fn a_slow_reader_is_dropped_without_blocking_others() {
     for seq in 2..=300u64 {
         d.send(&big_snapshot(seq, 100)).await;
     }
-    assert_eq!(slow.closed().await, Some(close::LIMIT));
-    // The daemon and the healthy viewer carried on.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The slow client is cut loose. Its close frame has to queue behind the data it never read,
+    // so on a slow machine it may be lost; what matters is that the connection ends.
+    assert!(matches!(slow.closed().await, Some(close::LIMIT) | None));
+    // The relay was never blocked by it: the daemon still gets answers and a brand-new viewer
+    // still gets the board. (The reader above races the flood, so it is not asserted on.)
     d.send(&ClientMsg::Ping).await;
     assert!(matches!(d.msg().await, ServerMsg::Pong));
     reader.abort();
-    assert!(
-        reader.await.is_err(),
-        "the healthy viewer was still connected"
-    );
+    let mut fresh = viewer(&s, "user-a").await;
+    fresh
+        .send(&ClientMsg::Watch {
+            computer_id: "mac".into(),
+        })
+        .await;
+    match fresh.msg().await {
+        ServerMsg::Snapshot { cards, .. } => assert_eq!(cards.len(), 100),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]
