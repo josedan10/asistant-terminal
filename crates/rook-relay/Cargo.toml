@@ -9,10 +9,20 @@ rust-version.workspace = true
 
 [dependencies]
 clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+base64 = "=0.23.1"
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
 
 [dev-dependencies]
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std", "arithmetic"] }
 assert_cmd.workspace = true
 predicates.workspace = true
+
+[features]
+# Token-signing helpers for other crates' tests.
+test-util = []
 
 [lints]
 workspace = true
