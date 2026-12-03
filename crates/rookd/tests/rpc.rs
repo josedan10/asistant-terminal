@@ -780,3 +780,61 @@ async fn sync_audit_pages_the_remote_command_log_newest_first() {
     }
     h.ctx.bus.store().close().await;
 }
+
+// 5E: the project registry over RPC.
+#[tokio::test(flavor = "multi_thread")]
+async fn projects_are_added_listed_and_removed_over_rpc() {
+    let mut h = harness();
+    h.hello().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+
+    let empty = h.call("projects.list", json!({})).await;
+    assert_eq!(empty["result"]["projects"], json!([]));
+    assert_eq!(empty["result"]["restricts"], false);
+
+    let added = h
+        .call("projects.add", json!({ "name": "api", "path": path }))
+        .await;
+    assert_eq!(added["result"]["project"]["id"], "api", "{added}");
+    let list = h.call("projects.list", json!({})).await;
+    assert_eq!(list["result"]["restricts"], true);
+    assert_eq!(list["result"]["projects"][0]["id"], "api");
+
+    let dup = h
+        .call("projects.add", json!({ "name": "api", "path": path }))
+        .await;
+    assert_eq!(code(&dup), INVALID_PARAMS);
+
+    let gone = h.call("projects.remove", json!({ "name": "api" })).await;
+    assert_eq!(gone["result"]["ok"], true);
+    assert_eq!(
+        h.call("projects.list", json!({})).await["result"]["restricts"],
+        false
+    );
+    assert_eq!(
+        code(&h.call("projects.remove", json!({ "name": "api" })).await),
+        INVALID_PARAMS
+    );
+    h.ctx.bus.store().close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_calls_refuse_bad_input() {
+    let mut h = harness();
+    h.hello().await;
+    for params in [
+        json!({ "name": "has space", "path": "/tmp" }),
+        json!({ "name": "ok", "path": "/definitely/not/a/folder" }),
+        json!({ "name": "ok" }),
+        json!({ "name": "ok", "path": "/tmp", "extra": 1 }),
+    ] {
+        let reply = h.call("projects.add", params).await;
+        assert_eq!(code(&reply), INVALID_PARAMS, "{reply}");
+    }
+    assert_eq!(
+        h.call("projects.list", json!({})).await["result"]["projects"],
+        json!([])
+    );
+    h.ctx.bus.store().close().await;
+}
