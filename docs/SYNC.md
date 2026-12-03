@@ -31,6 +31,7 @@ One WebSocket (`/ws`), one JSON message per text frame, at most 64 KiB. Types ar
 | 4409 | Replaced by a newer connection of the same device              |
 | 4426 | Unsupported protocol version                                   |
 | 4429 | Rate limit, connection cap, or a client too slow to keep up    |
+| 4503 | The relay cannot reach its database right now: retry later     |
 
 | Direction       | Messages                                                                                                |
 | --------------- | ------------------------------------------------------------------------------------------------------- |
@@ -132,7 +133,25 @@ Docker by `just db-test` and a CI job. In short:
   revived, and the relay (`find_device`) refuses it; the relay also closes its live connection.
 - Row level security isolates users on every table, and a test fails if a table is added without it.
 
-The relay's Postgres device store and the pairing endpoint come in the next change.
+The relay talks to that schema as the service role (`rook-relay --database-url`):
+
+- **Pairing** goes over the same WebSocket: a new computer connects, sends one `pair` frame with its
+  code, gets one `paired` frame with its device id and token (shown once; only the hash is kept) and the
+  relay closes the connection. Unknown, used and expired codes are not told apart (close 4401). Attempts
+  are limited per client address (5, then one a minute); behind a proxy set `--client-ip-header`
+  (`fly-client-ip` on Fly.io) or every client shares the proxy's address.
+- **Sign-in** looks the device token's hash up with `find_device`. If the database is down the daemon
+  is closed with 4503 and retries; viewers are unaffected (they are checked by token signature).
+- **Revocation** is enforced twice: `find_device` refuses a revoked device, and a sweep every minute
+  disconnects computers that were revoked while connected.
+- **Audit**: every forwarded command ends in exactly one `audit_log` row (kind and target id only,
+  never the command's text), whether the computer answered, went offline, or stayed silent for two
+  minutes, and even if the viewer that sent it has left.
+- The connection string is only accepted with TLS (certificates verified against the system roots and
+  an optional `--database-ca-file`); plain text is allowed only to this computer. Errors name the
+  SQLSTATE, never the connection string.
+
+`just relay-db-test` runs the relay's database tests against a throwaway Postgres, and CI does too.
 
 ## Running the relay
 
@@ -142,10 +161,12 @@ rook-relay --bind 127.0.0.1:8080 --jwks-file jwks.json --devices-file devices.js
 ```
 
 Flags can also come from `ROOK_RELAY_BIND`, `ROOK_RELAY_JWKS_FILE`, `ROOK_RELAY_AUDIENCE`,
-`ROOK_RELAY_ISSUER`, `ROOK_RELAY_DEVICES_FILE`. TLS is terminated in front of it (the hosting
+`ROOK_RELAY_ISSUER`, `ROOK_RELAY_DEVICES_FILE`, `ROOK_RELAY_DATABASE_URL`,
+`ROOK_RELAY_DATABASE_CA_FILE`, `ROOK_RELAY_CLIENT_IP_HEADER`. Give the database URL through the
+environment (it holds a password); `--database-url` and `--devices-file` are alternatives. TLS is terminated in front of it (the hosting
 platform); the relay itself speaks plain WebSocket. `GET /healthz` returns `ok`.
 
 `devices.json` is the development store: `[{"tokenHash": "<sha256 hex of the token>", "id", "userId",
-"name"}]`. The relay refuses to start with an unusable signing key or a malformed devices file. The
-Postgres device store (pairing, revocation) and a JWKS fetched from a URL arrive with the Supabase
-schema PR.
+"name"}]`. The relay refuses to start with an unusable signing key, a malformed devices file, or a
+database it cannot reach or that lacks the schema. The signing keys are read from a file (they are
+public keys) and re-read every five minutes; fetching them from a URL is a later change.
