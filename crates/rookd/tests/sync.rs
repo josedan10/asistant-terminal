@@ -707,12 +707,13 @@ async fn with_projects_only_their_sessions_are_shared_and_labelled_without_a_pat
         "an unregistered session reached the viewer"
     );
     let all = v.raw.join("\n");
-    for secret in [
-        a.to_string_lossy().as_ref(),
-        b.to_string_lossy().as_ref(),
-        "private work",
+    for (what, secret) in [
+        ("the first folder path", a.to_string_lossy().into_owned()),
+        ("the second folder path", b.to_string_lossy().into_owned()),
+        ("the unshared task text", "private work".to_string()),
     ] {
-        assert!(!all.contains(secret), "{secret:?} leaked: {all}");
+        // Name what leaked, never print it.
+        assert!(!all.contains(&secret), "{what} reached the viewer");
     }
     d.shutdown().await;
 }
