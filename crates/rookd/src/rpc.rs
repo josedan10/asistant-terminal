@@ -240,6 +240,28 @@ struct AuditParams {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectAddParams {
+    name: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectRemoveParams {
+    name: String,
+}
+
+fn project_error(e: crate::projects::ProjectError) -> RpcError {
+    use crate::projects::ProjectError as E;
+    let code = match e {
+        E::File(_) => INTERNAL_ERROR,
+        _ => INVALID_PARAMS,
+    };
+    RpcError::new(code, e.to_string())
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SyncPairParams {
     relay_url: String,
@@ -629,6 +651,28 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .enable(&relay_url, &token)
                 .await
                 .map_err(sync_error)?;
+            Ok(json!({ "ok": true }))
+        }
+        "projects.list" => {
+            let NoParams {} = params(p)?;
+            let list = ctx.sessions.projects();
+            Ok(json!({ "projects": list.list(), "restricts": list.restricts() }))
+        }
+        "projects.add" => {
+            let ProjectAddParams { name, path } = params(p)?;
+            let project = ctx
+                .sessions
+                .projects()
+                .add(&name, std::path::Path::new(&path))
+                .map_err(project_error)?;
+            Ok(json!({ "project": project }))
+        }
+        "projects.remove" => {
+            let ProjectRemoveParams { name } = params(p)?;
+            ctx.sessions
+                .projects()
+                .remove(&name)
+                .map_err(project_error)?;
             Ok(json!({ "ok": true }))
         }
         "sync.pair" => {

@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNow } from "./clock.ts";
 import { duration } from "./format.ts";
-import { type AuditEntry, KIND_LABEL, type SyncApi, type SyncStatus, tauriSync } from "./sync.ts";
+import {
+  type AuditEntry,
+  KIND_LABEL,
+  type Project,
+  type SyncApi,
+  type SyncStatus,
+  tauriSync,
+} from "./sync.ts";
 
 const STATE_TEXT: Record<SyncStatus["state"], string> = {
   off: "Off",
@@ -25,6 +32,9 @@ export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
   const [relay, setRelay] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [pName, setPName] = useState("");
+  const [pPath, setPPath] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -32,6 +42,7 @@ export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
       const page = await api.audit();
       setEntries(page.entries);
       setMore(page.nextBefore);
+      setProjects((await api.projects()).projects);
     } catch (e) {
       setError(String(e));
     }
@@ -64,6 +75,17 @@ export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
     // The token leaves this component's state at once; only the daemon keeps it.
     setToken("");
     void run(() => api.enable(relay.trim(), t));
+  };
+
+  const addProject = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = pName.trim();
+    const path = pPath.trim();
+    void run(async () => {
+      await api.addProject(name, path);
+      setPName("");
+      setPPath("");
+    });
   };
 
   const loadMore = async () => {
@@ -149,6 +171,62 @@ export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
             {error}
           </p>
         )}
+        <section aria-label="Shared folders">
+          <h3 className="mb-1 text-xs font-medium tracking-wide text-neutral-400 uppercase">
+            Shared folders
+          </h3>
+          <p className="mb-2 text-xs text-neutral-500">
+            {projects.length === 0
+              ? "No folders are listed, so every session is shared. List a folder to share only work inside the folders you list. Viewers see the name, never the path."
+              : "Only work inside these folders is shared. Viewers see the name, never the path."}
+          </p>
+          <ul className="mb-2 flex flex-col gap-1 text-xs">
+            {projects.map((p) => (
+              <li key={p.id} className="flex items-baseline gap-2 text-neutral-300">
+                <span className="font-medium">{p.id}</span>
+                <span className="min-w-0 flex-1 truncate text-neutral-500" title={p.path}>
+                  {p.path}
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`Stop sharing ${p.id}`}
+                  onClick={() => void run(() => api.removeProject(p.id))}
+                  className="text-neutral-400 underline hover:text-white disabled:opacity-50"
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+          <form onSubmit={addProject} className="flex flex-col gap-1">
+            <input
+              aria-label="Project name"
+              value={pName}
+              onChange={(e) => setPName(e.target.value)}
+              placeholder="name, e.g. api"
+              spellCheck={false}
+              autoComplete="off"
+              className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+            />
+            <input
+              aria-label="Project folder"
+              value={pPath}
+              onChange={(e) => setPPath(e.target.value)}
+              placeholder="/path/to/the/folder"
+              spellCheck={false}
+              autoComplete="off"
+              className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-100"
+            />
+            <button
+              type="submit"
+              disabled={busy || pName.trim() === "" || pPath.trim() === ""}
+              className="self-start rounded border border-neutral-600 px-2 py-1 text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+            >
+              Share folder
+            </button>
+          </form>
+        </section>
         <section aria-label="Remote commands">
           <h3 className="mb-1 text-xs font-medium tracking-wide text-neutral-400 uppercase">
             Remote commands

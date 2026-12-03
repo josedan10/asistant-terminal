@@ -18,6 +18,7 @@ pub mod policy;
 pub mod prices;
 pub mod proctree;
 pub mod profiles;
+pub mod projects;
 pub mod pty;
 pub mod ring;
 pub mod rpc;

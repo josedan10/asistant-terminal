@@ -217,3 +217,17 @@ refusals marked. It reads the same `sync.status` / `sync.audit` the daemon alrea
   once, and kept only in the system keychain. It is never shown again.
 - Still to come: a field here for the pairing code (the daemon already accepts one, see above),
   and signing in.
+
+## Which folders viewers may see (the project registry)
+
+By default sync shares every session. Register a folder with `projects.add {name, path}` (or in
+the desktop's Remote access menu) and that changes: **once at least one folder is registered, only
+sessions working inside a registered folder are shared**, together with their approvals. A session
+in a git worktree rookd made for it counts as its repository. Cards carry the project's _name_;
+the folder path never leaves the computer. Nested folders pick the deepest match. Registering or
+removing a folder makes the sync client reconnect so the relay's copy is rebuilt from the new rules.
+
+This is a visibility control for your own remote viewers, not a boundary against you: the kill
+switch (`stop_all`) always works, and commands name ids a viewer can only learn from what it is
+shown. The list lives in `<ROOK_HOME>/projects.json` (mode 0600); a damaged file stops the daemon
+from starting instead of silently sharing everything.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseAudit, parseStatus } from "./sync.ts";
+import { parseAudit, parseProjects, parseStatus } from "./sync.ts";
 
 describe("parseStatus", () => {
   it("reads the daemon's status", () => {
@@ -44,5 +44,19 @@ describe("parseAudit", () => {
     expect(parseAudit({ entries: [row, { id: "x" }, null, 7] }).entries).toHaveLength(1);
     expect(parseAudit(undefined)).toEqual({ entries: [] });
     expect(parseAudit({ entries: "no" })).toEqual({ entries: [] });
+  });
+});
+
+describe("parseProjects", () => {
+  it("reads projects and says when they restrict", () => {
+    expect(parseProjects({ projects: [{ id: "api", path: "/w/api" }, { id: 1 }, null] })).toEqual({
+      projects: [{ id: "api", path: "/w/api" }],
+      restricts: true,
+    });
+  });
+
+  it("tolerates garbage as an empty, unrestricted list", () => {
+    expect(parseProjects(undefined)).toEqual({ projects: [], restricts: false });
+    expect(parseProjects({ projects: "x" })).toEqual({ projects: [], restricts: false });
   });
 });

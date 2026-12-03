@@ -171,3 +171,18 @@ fn removing_unknown_or_vanished_worktrees() {
     e.wt.remove(&entry.id, false).unwrap();
     assert!(e.wt.list().is_empty());
 }
+
+#[test]
+fn a_worktree_and_anything_inside_it_resolves_to_its_repository() {
+    let e = env();
+    let entry = e.wt.create(&e.repo, None).unwrap();
+    std::fs::create_dir(entry.path.join("deep")).unwrap();
+    assert_eq!(e.wt.repo_of(&entry.path), Some(e.repo.clone()));
+    assert_eq!(e.wt.repo_of(&entry.path.join("deep")), Some(e.repo.clone()));
+    assert_eq!(
+        e.wt.repo_of(&e.repo),
+        None,
+        "the checkout itself is not a worktree"
+    );
+    assert_eq!(e.wt.repo_of(Path::new("/somewhere/else")), None);
+}
