@@ -1,0 +1,188 @@
+import { useCallback, useEffect, useState } from "react";
+import { useNow } from "./clock.ts";
+import { duration } from "./format.ts";
+import { type AuditEntry, KIND_LABEL, type SyncApi, type SyncStatus, tauriSync } from "./sync.ts";
+
+const STATE_TEXT: Record<SyncStatus["state"], string> = {
+  off: "Off",
+  connecting: "Connecting…",
+  online: "Online",
+  offline: "Offline, retrying",
+};
+
+function Ago({ at }: { at: number }) {
+  const age = useNow() - at;
+  return <>{age < 60_000 ? "just now" : `${duration(age)} ago`}</>;
+}
+
+/** Remote access: turn syncing to the relay on or off, and see what remote commands did. */
+export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState<SyncStatus | null>(null);
+  const [entries, setEntries] = useState<AuditEntry[]>([]);
+  const [more, setMore] = useState<number | undefined>();
+  const [error, setError] = useState<string | null>(null);
+  const [relay, setRelay] = useState("");
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setStatus(await api.status());
+      const page = await api.audit();
+      setEntries(page.entries);
+      setMore(page.nextBefore);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, [api]);
+
+  // Nothing is asked of the daemon until the panel is opened; then it stays current.
+  useEffect(() => {
+    if (!open) return;
+    void load();
+    const t = setInterval(() => void load(), 5_000);
+    return () => clearInterval(t);
+  }, [open, load]);
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+    await load();
+  };
+
+  const enable = (e: React.FormEvent) => {
+    e.preventDefault();
+    const t = token;
+    // The token leaves this component's state at once; only the daemon keeps it.
+    setToken("");
+    void run(() => api.enable(relay.trim(), t));
+  };
+
+  const loadMore = async () => {
+    if (more === undefined) return;
+    try {
+      const page = await api.audit(more);
+      setEntries((cur) => [...cur, ...page.entries]);
+      setMore(page.nextBefore);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  return (
+    <details className="relative text-sm" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer rounded px-2 py-1 text-neutral-300 hover:text-white">
+        Remote access
+      </summary>
+      <div className="absolute right-0 z-10 mt-1 flex max-h-[80vh] w-96 flex-col gap-3 overflow-auto rounded border border-neutral-700 bg-neutral-900 p-3">
+        {status && (
+          <p className="text-neutral-200">
+            <span className="font-medium">{STATE_TEXT[status.state]}</span>
+            {status.relayUrl && <span className="text-neutral-400"> · {status.relayUrl}</span>}
+            {status.enabled && (
+              <span className="text-neutral-500">
+                {" "}
+                · since <Ago at={status.since} />
+              </span>
+            )}
+          </p>
+        )}
+        {status?.lastError && (
+          <p className="text-xs text-amber-300">Last problem: {status.lastError}</p>
+        )}
+        {status?.enabled ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void run(() => api.disable())}
+            className="self-start rounded border border-neutral-600 px-2 py-1 text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+          >
+            Turn off
+          </button>
+        ) : (
+          <form onSubmit={enable} className="flex flex-col gap-2">
+            <label className="flex flex-col gap-1 text-xs text-neutral-400">
+              Relay address
+              <input
+                value={relay}
+                onChange={(e) => setRelay(e.target.value)}
+                placeholder="wss://relay.example.com"
+                spellCheck={false}
+                autoComplete="off"
+                className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-neutral-400">
+              Device token
+              <input
+                type="password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                spellCheck={false}
+                autoComplete="off"
+                className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-100"
+              />
+            </label>
+            <p className="text-xs text-neutral-500">
+              The token is stored only in your system keychain. This computer only ever connects out
+              to the relay.
+            </p>
+            <button
+              type="submit"
+              disabled={busy || relay.trim() === "" || token === ""}
+              className="self-start rounded bg-emerald-600 px-3 py-1 text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              Turn on
+            </button>
+          </form>
+        )}
+        {error && (
+          <p role="alert" className="text-xs text-red-400">
+            {error}
+          </p>
+        )}
+        <section aria-label="Remote commands">
+          <h3 className="mb-1 text-xs font-medium tracking-wide text-neutral-400 uppercase">
+            Remote commands
+          </h3>
+          {entries.length === 0 ? (
+            <p className="text-xs text-neutral-500">Nothing has been sent from outside yet.</p>
+          ) : (
+            <ul className="flex flex-col gap-1 text-xs">
+              {entries.map((e) => (
+                <li key={e.id} className="flex flex-wrap gap-x-2 text-neutral-300">
+                  <span className={e.ok ? "text-emerald-400" : "text-red-400"}>
+                    {e.ok ? "done" : "refused"}
+                  </span>
+                  <span>{KIND_LABEL[e.kind] ?? e.kind}</span>
+                  {e.target && <span className="text-neutral-500">{e.target}</span>}
+                  <span className="ml-auto text-neutral-500">
+                    <Ago at={e.ts} />
+                  </span>
+                  {e.reason && <span className="w-full text-neutral-500">{e.reason}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {more !== undefined && (
+            <button
+              type="button"
+              onClick={() => void loadMore()}
+              className="mt-2 text-xs text-neutral-400 underline hover:text-white"
+            >
+              Older
+            </button>
+          )}
+        </section>
+      </div>
+    </details>
+  );
+}

@@ -195,3 +195,16 @@ rook-remote stop-all my-mac         # the kill switch
   control characters before printing, so an escape sequence in a task name cannot rewrite your
   screen or title.
 - A computer is named by its id or, when only one has it, its name.
+
+## Remote access in the desktop app
+
+The header's **Remote access** menu shows whether this computer is syncing (off, connecting,
+online, or offline and retrying, with the last problem), turns it on (relay address and device
+token) or off, and lists the remote commands this computer handled, newest first, with who-was-it
+refusals marked. It reads the same `sync.status` / `sync.audit` the daemon already serves.
+
+- Nothing is requested from the daemon until the menu is opened.
+- The token field is a password field; it is handed to the daemon once, cleared from the page at
+  once, and kept only in the system keychain. It is never shown again.
+- Still to come: pairing with a one-time code (so no token is pasted), the project registry, and
+  signing in.

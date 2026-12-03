@@ -20,6 +20,8 @@ import {
 import { PlansPanel } from "./PlansPanel.tsx";
 import type { Plans } from "./plans.ts";
 import { SessionDetail } from "./SessionDetail.tsx";
+import { SyncSettings } from "./SyncSettings.tsx";
+import type { SyncApi } from "./sync.ts";
 import type { FetchPage } from "./timeline.ts";
 
 function StatusLine({ store }: { store: BoardStore }) {
@@ -66,6 +68,7 @@ export function App({
   controls,
   launcher,
   notifier,
+  sync,
 }: {
   start?: (store: BoardStore) => Promise<void>;
   plansFetcher?: () => Promise<Plans>;
@@ -76,6 +79,7 @@ export function App({
   controls?: Controls;
   launcher?: LauncherApi;
   notifier?: Notifier;
+  sync?: SyncApi;
 }) {
   const [store] = useState(() => new Store());
   const [selected, setSelected] = useState<string | null>(null);
@@ -134,6 +138,7 @@ export function App({
               savePrefs(next);
             }}
           />
+          <SyncSettings api={sync} />
           <button
             type="button"
             onClick={() => setLaunching(true)}
