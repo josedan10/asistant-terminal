@@ -54,6 +54,37 @@ async fn usage_plans() -> Result<serde_json::Value, String> {
     oneshot("usage.plans", serde_json::Value::Null).await
 }
 
+/// Whether syncing to the relay is on, and how it is doing (`sync.status`). No secrets.
+#[tauri::command]
+async fn sync_status() -> Result<serde_json::Value, String> {
+    oneshot("sync.status", serde_json::json!({})).await
+}
+
+/// Turn syncing on. The token goes to the daemon, which keeps it only in the OS keychain.
+#[tauri::command]
+async fn sync_enable(relay_url: String, token: String) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sync.enable",
+        serde_json::json!({ "relayUrl": relay_url, "token": token }),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn sync_disable() -> Result<serde_json::Value, String> {
+    oneshot("sync.disable", serde_json::json!({})).await
+}
+
+/// A page of the daemon's log of remote commands, newest first (`sync.audit`).
+#[tauri::command]
+async fn sync_audit(before: Option<i64>) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sync.audit",
+        serde_json::json!({ "before": before, "limit": 50 }),
+    )
+    .await
+}
+
 /// Pending permission requests (`approvals.list`).
 #[tauri::command]
 async fn approvals_list() -> Result<serde_json::Value, String> {
@@ -254,6 +285,10 @@ pub fn run() {
             bench_frames,
             board_watch,
             usage_plans,
+            sync_status,
+            sync_enable,
+            sync_disable,
+            sync_audit,
             events_page,
             approvals_list,
             approvals_resolve,
