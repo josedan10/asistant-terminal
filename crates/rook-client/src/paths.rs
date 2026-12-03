@@ -64,6 +64,10 @@ impl Paths {
     pub fn sync(&self) -> PathBuf {
         self.home.join("sync.json")
     }
+    /// Folders that may be shown to remote viewers (`projects::Projects`).
+    pub fn projects(&self) -> PathBuf {
+        self.home.join("projects.json")
+    }
     /// Scratch working directory for the plan-usage refresh run (kept empty).
     pub fn refresh(&self) -> PathBuf {
         self.home.join("refresh")
