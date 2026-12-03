@@ -204,3 +204,16 @@ pairing frame; the relay answers once with the new device token and closes. The 
 token in the keychain and starts syncing. No token is ever typed, shown or returned by an RPC.
 A wrong, used and expired code look the same. The relay limits attempts per address (five, then one
 a minute), so a code cannot be guessed.
+
+## Remote access in the desktop app
+
+The header's **Remote access** menu shows whether this computer is syncing (off, connecting,
+online, or offline and retrying, with the last problem), turns it on (relay address and device
+token) or off, and lists the remote commands this computer handled, newest first, with who-was-it
+refusals marked. It reads the same `sync.status` / `sync.audit` the daemon already serves.
+
+- Nothing is requested from the daemon until the menu is opened.
+- The token field is a password field; it is handed to the daemon once, cleared from the page at
+  once, and kept only in the system keychain. It is never shown again.
+- Still to come: a field here for the pairing code (the daemon already accepts one, see above),
+  and signing in.
