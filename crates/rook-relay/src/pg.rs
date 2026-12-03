@@ -303,11 +303,9 @@ mod tests {
     fn a_missing_or_empty_extra_ca_file_is_refused() {
         let url = "postgres://u:p@db.example.com/db";
         assert!(Postgres::new(url, Some(Path::new("/nonexistent/ca.pem"))).is_err());
-        let dir = std::env::temp_dir().join(format!("rook-pg-ca-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let empty = dir.join("empty.pem");
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.pem");
         std::fs::write(&empty, "not a certificate\n").unwrap();
         assert!(Postgres::new(url, Some(&empty)).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
