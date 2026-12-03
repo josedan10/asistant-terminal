@@ -17,7 +17,7 @@ Each phase ends with something usable and the memory benchmark passing.
 - Spikes also cover the context tools (Serena, Context7): maintenance, license, memory use, per-session MCP config
 - Exit: empty app under the idle memory budget; adapter matrix filled in; security CI green
 
-- Measured idle memory (2026-11-28): macOS ~71 MB; Linux ~200 MB on CI (WebKitGTK). Linux CI gate set to a 220 MB baseline; target stays 120 MB.
+- Measured idle memory (2026-11-28): macOS ~71 MB; Linux ~200 MB on CI (WebKitGTK). Linux CI gate set to a 220 MB baseline, raised to a 300 MB ceiling on 2026-12-03 after idle drifted to ~220 MB; target stays 120 MB.
 
 ## Phase 1 – Core daemon (`rookd`, Rust)
 
