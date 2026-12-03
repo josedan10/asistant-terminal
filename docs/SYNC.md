@@ -190,7 +190,7 @@ rook-remote stop-all my-mac         # the kill switch
   that other users can read is refused.
 - Until the sign-in flow ships, you obtain the token from a signed-in Rook client; the viewer does
   not log in by itself yet.
-- `wss://` is required; `ws://` is accepted for localhost only.
+- TLS (`wss`) is required; the unencrypted scheme is accepted for localhost only.
 - Everything a computer sends (task, step, tool, action) is agent-written text. The viewer strips
   control characters before printing, so an escape sequence in a task name cannot rewrite your
   screen or title.
