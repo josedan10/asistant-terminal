@@ -190,6 +190,11 @@ impl Waiting for Live {
 }
 
 impl Live {
+    /// The folder the session was started in.
+    pub fn cwd(&self) -> &std::path::Path {
+        &self.request.cwd
+    }
+
     pub fn state(&self) -> SessionState {
         lock(&self.machine).state()
     }
@@ -241,6 +246,7 @@ pub struct Manager {
     parent_env: Vec<(String, String)>,
     approvals: Arc<Approvals>,
     worktrees: Option<Arc<Worktrees>>,
+    projects: Arc<crate::projects::Projects>,
     refresh_dir: Option<PathBuf>,
     codex_home: Option<PathBuf>,
     refresh_throttle: crate::usage_refresh::Throttle,
@@ -267,6 +273,7 @@ impl Manager {
             counter: AtomicU64::new(0),
             parent_env: std::env::vars().collect(),
             worktrees: None,
+            projects: Arc::new(crate::projects::Projects::in_memory()),
             refresh_dir: None,
             codex_home: None,
             refresh_throttle: Default::default(),
@@ -278,6 +285,16 @@ impl Manager {
     pub fn with_policy_file(mut self, path: std::path::PathBuf) -> Self {
         self.policy = self.policy.with_file(path);
         self
+    }
+
+    /// The folders remote viewers may see (see `projects`).
+    pub fn with_projects(mut self, projects: crate::projects::Projects) -> Self {
+        self.projects = Arc::new(projects);
+        self
+    }
+
+    pub fn projects(&self) -> &Arc<crate::projects::Projects> {
+        &self.projects
     }
 
     /// Let this manager create git worktrees for agents (the daemon's `worktrees.*` calls).
