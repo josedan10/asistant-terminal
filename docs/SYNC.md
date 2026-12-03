@@ -214,7 +214,7 @@ refusals marked. It reads the same `sync.status` / `sync.audit` the daemon alrea
 By default sync shares every session. Register a folder with `projects.add {name, path}` (or in
 the desktop's Remote access menu) and that changes: **once at least one folder is registered, only
 sessions working inside a registered folder are shared**, together with their approvals. A session
-in a git worktree rookd made for it counts as its repository. Cards carry the project's *name*;
+in a git worktree rookd made for it counts as its repository. Cards carry the project's _name_;
 the folder path never leaves the computer. Nested folders pick the deepest match. Registering or
 removing a folder makes the sync client reconnect so the relay's copy is rebuilt from the new rules.
 
