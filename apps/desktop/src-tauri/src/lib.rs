@@ -85,6 +85,26 @@ async fn sync_audit(before: Option<i64>) -> Result<serde_json::Value, String> {
     .await
 }
 
+/// The folders remote viewers may see (`projects.list`).
+#[tauri::command]
+async fn projects_list() -> Result<serde_json::Value, String> {
+    oneshot("projects.list", serde_json::json!({})).await
+}
+
+#[tauri::command]
+async fn projects_add(name: String, path: String) -> Result<serde_json::Value, String> {
+    oneshot(
+        "projects.add",
+        serde_json::json!({ "name": name, "path": path }),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn projects_remove(name: String) -> Result<serde_json::Value, String> {
+    oneshot("projects.remove", serde_json::json!({ "name": name })).await
+}
+
 /// Pending permission requests (`approvals.list`).
 #[tauri::command]
 async fn approvals_list() -> Result<serde_json::Value, String> {
@@ -289,6 +309,9 @@ pub fn run() {
             sync_enable,
             sync_disable,
             sync_audit,
+            projects_list,
+            projects_add,
+            projects_remove,
             events_page,
             approvals_list,
             approvals_resolve,

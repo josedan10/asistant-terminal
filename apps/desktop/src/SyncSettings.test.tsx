@@ -28,6 +28,9 @@ function api(over: Partial<SyncApi> = {}): SyncApi {
     enable: vi.fn(async () => {}),
     disable: vi.fn(async () => {}),
     audit: vi.fn(async () => ({ entries: [] })),
+    projects: vi.fn(async () => ({ projects: [], restricts: false })),
+    addProject: vi.fn(async () => {}),
+    removeProject: vi.fn(async () => {}),
     ...over,
   };
 }
@@ -141,5 +144,66 @@ describe("SyncSettings", () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(vi.mocked(a.status).mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("explains that nothing listed means everything is shared, then lists folders", async () => {
+    const projects = vi
+      .fn()
+      .mockResolvedValueOnce({ projects: [], restricts: false })
+      .mockResolvedValue({ projects: [{ id: "api", path: "/work/api" }], restricts: true });
+    const a = api({ projects });
+    await open(a);
+    expect(screen.getByText(/every session is shared/)).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(screen.getByText("api")).toBeTruthy();
+    expect(screen.getByText("/work/api")).toBeTruthy();
+    expect(screen.getByText(/Only work inside these folders is shared/)).toBeTruthy();
+  });
+
+  it("shares a folder under a name and clears the form", async () => {
+    const a = api();
+    await open(a);
+    const share = screen.getByRole("button", { name: "Share folder" }) as HTMLButtonElement;
+    expect(share.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: " api " } });
+    fireEvent.change(screen.getByLabelText("Project folder"), {
+      target: { value: " /work/api " },
+    });
+    await act(async () => {
+      fireEvent.click(share);
+    });
+    expect(a.addProject).toHaveBeenCalledWith("api", "/work/api");
+    expect((screen.getByLabelText("Project name") as HTMLInputElement).value).toBe("");
+  });
+
+  it("stops sharing a folder", async () => {
+    const a = api({
+      projects: vi.fn(async () => ({
+        projects: [{ id: "api", path: "/work/api" }],
+        restricts: true,
+      })),
+    });
+    await open(a);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop sharing api" }));
+    });
+    expect(a.removeProject).toHaveBeenCalledWith("api");
+  });
+
+  it("shows the daemon's reason when a folder is refused", async () => {
+    const a = api({
+      addProject: vi.fn(async () => {
+        throw new Error("that folder does not exist or is not a folder");
+      }),
+    });
+    await open(a);
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "x" } });
+    fireEvent.change(screen.getByLabelText("Project folder"), { target: { value: "/nope" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Share folder" }));
+    });
+    expect(screen.getByRole("alert").textContent).toContain("does not exist");
   });
 });

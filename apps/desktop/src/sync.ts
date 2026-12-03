@@ -27,12 +27,27 @@ export interface AuditPage {
   nextBefore?: number;
 }
 
+/** A folder remote viewers may see, under the name they see. */
+export interface Project {
+  id: string;
+  path: string;
+}
+
+export interface ProjectList {
+  projects: Project[];
+  /** With at least one project, work outside them is not shared. */
+  restricts: boolean;
+}
+
 export interface SyncApi {
   status(): Promise<SyncStatus>;
   /** The token is handed to the daemon once; it is kept only in the OS keychain. */
   enable(relayUrl: string, token: string): Promise<void>;
   disable(): Promise<void>;
   audit(before?: number): Promise<AuditPage>;
+  projects(): Promise<ProjectList>;
+  addProject(name: string, path: string): Promise<void>;
+  removeProject(name: string): Promise<void>;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -82,6 +97,16 @@ export function parseAudit(raw: unknown): AuditPage {
   };
 }
 
+export function parseProjects(raw: unknown): ProjectList {
+  if (!isObj(raw) || !Array.isArray(raw.projects)) return { projects: [], restricts: false };
+  const projects = raw.projects.flatMap((p): Project[] =>
+    isObj(p) && typeof p.id === "string" && typeof p.path === "string"
+      ? [{ id: p.id, path: p.path }]
+      : [],
+  );
+  return { projects, restricts: projects.length > 0 };
+}
+
 export const tauriSync: SyncApi = {
   async status() {
     return parseStatus(await invoke("sync_status"));
@@ -94,6 +119,15 @@ export const tauriSync: SyncApi = {
   },
   async audit(before) {
     return parseAudit(await invoke("sync_audit", { before: before ?? null }));
+  },
+  async projects() {
+    return parseProjects(await invoke("projects_list"));
+  },
+  async addProject(name, path) {
+    await invoke("projects_add", { name, path });
+  },
+  async removeProject(name) {
+    await invoke("projects_remove", { name });
   },
 };
 
