@@ -195,3 +195,12 @@ rook-remote stop-all my-mac         # the kill switch
   control characters before printing, so an escape sequence in a task name cannot rewrite your
   screen or title.
 - A computer is named by its id or, when only one has it, its name.
+
+## Pairing a computer with a code
+
+On a signed-in device you create a pairing (a one-time code, 244 bits, valid five minutes, used
+once). On the computer, `sync.pair {relayUrl, code}` presents it to the relay over the relay's
+pairing frame; the relay answers once with the new device token and closes. The daemon puts that
+token in the keychain and starts syncing. No token is ever typed, shown or returned by an RPC.
+A wrong, used and expired code look the same. The relay limits attempts per address (five, then one
+a minute), so a code cannot be guessed.
