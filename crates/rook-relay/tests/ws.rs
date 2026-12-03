@@ -8,9 +8,10 @@ use futures_util::{SinkExt, StreamExt};
 use rook_protocol::{
     AgentKind, CardTokens, ClientMsg, RemoteCard, RemoteCommand, ServerMsg, SessionState, SyncRole,
 };
-use rook_relay::auth::{Auth, Device, MemoryDevices};
+use rook_relay::auth::{Auth, Device, MemoryDevices, token_hash};
 use rook_relay::hub::{Limits, close};
 use rook_relay::jwt::testing::{claims, sign, verifier};
+use rook_relay::pairing::{MemoryPairing, PairingStore};
 use rook_relay::server::{Config, Relay};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -25,6 +26,11 @@ struct Server {
 }
 
 async fn start(cfg: Config) -> Server {
+    start_with(cfg, None).await
+}
+
+/// Like `start`, but the relay checks daemons against `store` instead of the in-memory devices.
+async fn start_with(cfg: Config, store: Option<Arc<dyn rook_relay::auth::DeviceStore>>) -> Server {
     let devices = Arc::new(MemoryDevices::default());
     for (token, id, user) in [
         ("rkd_mac", "mac", "user-a"),
@@ -40,12 +46,16 @@ async fn start(cfg: Config) -> Server {
             },
         );
     }
-    let auth = Arc::new(Auth::new(verifier(1, "k1"), devices.clone()));
+    let checked: Arc<dyn rook_relay::auth::DeviceStore> = match store {
+        Some(s) => s,
+        None => devices.clone(),
+    };
+    let auth = Arc::new(Auth::new(verifier(1, "k1"), checked));
     let relay = Relay::new(auth, cfg);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = relay.router();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let serving = relay.clone();
+    tokio::spawn(async move { serving.serve_on(listener).await.unwrap() });
     Server {
         addr,
         devices,
@@ -594,6 +604,298 @@ async fn a_revoked_device_is_disconnected_and_cannot_come_back() {
     let mut again = Client::connect(&s).await;
     again.hello(SyncRole::Daemon, "rkd_mac").await;
     assert_eq!(again.closed().await, Some(close::UNAUTHORIZED));
+}
+
+/// A device store that is down.
+struct DownStore;
+impl rook_relay::auth::DeviceStore for DownStore {
+    fn find<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> rook_relay::auth::BoxFut<'a, Result<Option<Device>, rook_relay::auth::StoreError>> {
+        Box::pin(async { Err(rook_relay::auth::StoreError("connection refused".into())) })
+    }
+    fn gone<'a>(
+        &'a self,
+        _: &'a [String],
+    ) -> rook_relay::auth::BoxFut<'a, Result<Vec<String>, rook_relay::auth::StoreError>> {
+        Box::pin(async { Err(rook_relay::auth::StoreError("connection refused".into())) })
+    }
+}
+
+#[tokio::test]
+async fn a_database_outage_is_told_apart_from_bad_credentials_and_viewers_carry_on() {
+    let s = start_with(Config::default(), Some(Arc::new(DownStore))).await;
+    let mut d = Client::connect(&s).await;
+    d.hello(SyncRole::Daemon, "rkd_mac").await;
+    assert_eq!(d.closed().await, Some(close::UNAVAILABLE));
+    // Viewers authenticate by token signature, not through the store.
+    let _ = viewer(&s, "user-a").await;
+}
+
+// ---- revocation ----
+
+#[tokio::test]
+async fn a_device_revoked_while_connected_is_disconnected_by_the_sweep() {
+    let s = start(Config::default()).await;
+    let mut d = daemon(&s, "rkd_mac").await;
+    let mut other = daemon(&s, "rkd_pc").await;
+    assert_eq!(s.relay.sweep_revoked().await, 0, "nobody is revoked yet");
+    s.devices.revoke("mac");
+    assert_eq!(s.relay.sweep_revoked().await, 1);
+    assert_eq!(d.closed().await, Some(close::UNAUTHORIZED));
+    // The other computer is untouched.
+    other.send(&ClientMsg::Ping).await;
+    assert!(matches!(other.msg().await, ServerMsg::Pong));
+}
+
+#[tokio::test]
+async fn a_store_outage_during_the_sweep_disconnects_nobody() {
+    let s = start_with(Config::default(), Some(Arc::new(DownStore))).await;
+    assert_eq!(s.relay.sweep_revoked().await, 0);
+}
+
+// ---- audit ----
+
+#[tokio::test]
+async fn the_relay_writes_each_command_and_its_outcome_to_the_audit_sink() {
+    let devices = Arc::new(MemoryDevices::default());
+    devices.add(
+        "rkd_mac",
+        Device {
+            id: "mac".into(),
+            user_id: "user-a".into(),
+            name: "n".into(),
+        },
+    );
+    let audit = Arc::new(rook_relay::audit::MemoryAudit::default());
+    let auth = Arc::new(Auth::new(verifier(1, "k1"), devices.clone()));
+    let relay = Relay::with_parts(auth, None, Some(audit.clone()), Config::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = relay.clone();
+    tokio::spawn(async move { serving.serve_on(listener).await.unwrap() });
+    let s = Server {
+        addr,
+        devices,
+        relay,
+    };
+    let mut d = daemon(&s, "rkd_mac").await;
+    let mut v = viewer(&s, "user-a").await;
+    v.send(&ClientMsg::Command {
+        id: "c1".into(),
+        computer_id: "mac".into(),
+        command: RemoteCommand::Kill {
+            session_id: "s1".into(),
+        },
+    })
+    .await;
+    loop {
+        if matches!(d.msg().await, ServerMsg::Command { .. }) {
+            break;
+        }
+    }
+    d.send(&ClientMsg::CommandResult {
+        id: "c1".into(),
+        ok: true,
+        reason: None,
+    })
+    .await;
+    for _ in 0..100 {
+        if !audit.records().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let rec = audit.records();
+    assert_eq!(rec.len(), 1, "{rec:?}");
+    assert_eq!(
+        (
+            rec[0].user_id.as_str(),
+            rec[0].computer_id.as_str(),
+            rec[0].kind
+        ),
+        ("user-a", "mac", "kill")
+    );
+    assert_eq!(rec[0].target.as_deref(), Some("s1"));
+    assert!(rec[0].ok);
+}
+
+// ---- pairing ----
+
+fn code(n: u64) -> String {
+    format!("rkp_{n:064x}")
+}
+
+/// A relay that can pair; returns it with the memory pairing store and the device store.
+async fn start_pairing(cfg: Config) -> (Server, Arc<MemoryPairing>) {
+    let devices = Arc::new(MemoryDevices::default());
+    let pairing = Arc::new(MemoryPairing::new(devices.clone()));
+    let auth = Arc::new(Auth::new(verifier(1, "k1"), devices.clone()));
+    let relay = Relay::with_pairing(auth, pairing.clone(), cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = relay.clone();
+    tokio::spawn(async move { serving.serve_on(listener).await.unwrap() });
+    (
+        Server {
+            addr,
+            devices,
+            relay,
+        },
+        pairing,
+    )
+}
+
+async fn pair_with(s: &Server, code: &str) -> Client {
+    let mut c = Client::connect(s).await;
+    c.send(&ClientMsg::Pair { code: code.into() }).await;
+    c
+}
+
+#[tokio::test]
+async fn a_valid_code_is_traded_for_a_token_once_and_the_token_works() {
+    let (s, pairing) = start_pairing(Config::default()).await;
+    pairing.add_code(&code(1), "user-a", "New Mac", Duration::from_secs(300));
+    let mut c = pair_with(&s, &code(1)).await;
+    let (device_id, token) = match c.msg().await {
+        ServerMsg::Paired { device_id, token } => (device_id, token),
+        other => panic!("{other:?}"),
+    };
+    assert!(token.starts_with("rkd_") && token.len() == 68, "{token}");
+    assert_eq!(
+        c.closed().await,
+        Some(1000),
+        "the connection ends after pairing"
+    );
+
+    // Only the hash of the token is kept, and the token opens a daemon connection.
+    assert!(s.devices.find_sync(&token_hash(&token)).is_some());
+    let mut d = Client::connect(&s).await;
+    d.hello(SyncRole::Daemon, &token).await;
+    assert_eq!(
+        d.msg().await,
+        ServerMsg::Ready {
+            user_id: "user-a".into(),
+            device_id: Some(device_id)
+        }
+    );
+
+    // The same code cannot be used again.
+    let mut again = pair_with(&s, &code(1)).await;
+    assert_eq!(again.closed().await, Some(close::UNAUTHORIZED));
+}
+
+#[tokio::test]
+async fn unknown_expired_and_malformed_codes_are_refused() {
+    let (s, pairing) = start_pairing(Config::default()).await;
+    pairing.add_code(&code(2), "user-a", "Late", Duration::ZERO);
+    let mut unknown = pair_with(&s, &code(99)).await;
+    assert_eq!(unknown.closed().await, Some(close::UNAUTHORIZED));
+    let mut expired = pair_with(&s, &code(2)).await;
+    assert_eq!(
+        expired.closed().await,
+        Some(close::UNAUTHORIZED),
+        "expired looks exactly like unknown"
+    );
+    let mut bad = Client::connect(&s).await;
+    bad.send_raw(r#"{"type":"pair","code":"not-a-code"}"#).await;
+    assert_eq!(bad.closed().await, Some(close::BAD_FRAME));
+}
+
+#[tokio::test]
+async fn pairing_attempts_are_limited_per_address() {
+    let (s, _) = start_pairing(Config {
+        pair_burst: 3,
+        pair_refill: Duration::from_secs(3600),
+        ..Config::default()
+    })
+    .await;
+    for n in 0..3 {
+        let mut c = pair_with(&s, &code(100 + n)).await;
+        assert_eq!(c.closed().await, Some(close::UNAUTHORIZED), "attempt {n}");
+    }
+    let mut over = pair_with(&s, &code(200)).await;
+    assert_eq!(over.closed().await, Some(close::LIMIT));
+}
+
+#[tokio::test]
+async fn a_forwarded_address_header_is_trusted_only_when_configured() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    async fn attempt(s: &Server, ip: &str) -> Option<u16> {
+        // reason: test relay on loopback only; production is behind TLS. review-by: 2027-06-01
+        // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
+        let mut req = format!("ws://{}/ws", s.addr).into_client_request().unwrap();
+        req.headers_mut().insert("x-client-ip", ip.parse().unwrap());
+        let (ws, _) = connect_async(req).await.unwrap();
+        let mut c = Client(ws);
+        c.send(&ClientMsg::Pair { code: code(300) }).await;
+        c.closed().await
+    }
+    // Configured: each forwarded address has its own allowance.
+    let (s, _) = start_pairing(Config {
+        pair_burst: 1,
+        pair_refill: Duration::from_secs(3600),
+        client_ip_header: Some("x-client-ip".into()),
+        ..Config::default()
+    })
+    .await;
+    assert_eq!(attempt(&s, "203.0.113.1").await, Some(close::UNAUTHORIZED));
+    assert_eq!(attempt(&s, "203.0.113.1").await, Some(close::LIMIT));
+    assert_eq!(
+        attempt(&s, "203.0.113.2").await,
+        Some(close::UNAUTHORIZED),
+        "a different client"
+    );
+    // Not configured: the header is ignored, so changing it buys nothing.
+    let (s, _) = start_pairing(Config {
+        pair_burst: 1,
+        pair_refill: Duration::from_secs(3600),
+        ..Config::default()
+    })
+    .await;
+    assert_eq!(attempt(&s, "203.0.113.1").await, Some(close::UNAUTHORIZED));
+    assert_eq!(
+        attempt(&s, "203.0.113.9").await,
+        Some(close::LIMIT),
+        "a spoofed header does not help"
+    );
+}
+
+#[tokio::test]
+async fn pairing_is_refused_where_it_is_not_configured() {
+    let s = start(Config::default()).await;
+    let mut c = pair_with(&s, &code(1)).await;
+    assert_eq!(c.closed().await, Some(close::FORBIDDEN));
+}
+
+struct BrokenPairing;
+impl PairingStore for BrokenPairing {
+    fn redeem<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+    ) -> rook_relay::auth::BoxFut<'a, Result<Option<String>, rook_relay::auth::StoreError>> {
+        Box::pin(async { Err(rook_relay::auth::StoreError("connection refused".into())) })
+    }
+}
+
+#[tokio::test]
+async fn a_database_outage_while_pairing_is_reported_as_unavailable() {
+    let devices = Arc::new(MemoryDevices::default());
+    let auth = Arc::new(Auth::new(verifier(1, "k1"), devices.clone()));
+    let relay = Relay::with_pairing(auth, Arc::new(BrokenPairing), Config::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = relay.clone();
+    tokio::spawn(async move { serving.serve_on(listener).await.unwrap() });
+    let s = Server {
+        addr,
+        devices,
+        relay,
+    };
+    let mut c = pair_with(&s, &code(1)).await;
+    assert_eq!(c.closed().await, Some(close::UNAVAILABLE));
 }
 
 #[tokio::test]

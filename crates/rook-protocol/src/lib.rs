@@ -14,7 +14,7 @@ pub use event::{AgentEvent, AgentKind, Decider, EventKind, Risk, Role, SessionSt
 pub use sync::{
     ClientMsg, ComputerInfo, FrameError, MAX_APPROVALS, MAX_CARDS, MAX_FRAME_BYTES, MAX_ID_LEN,
     MAX_TEXT_CHARS, RemoteApproval, RemoteCard, RemoteCommand, SYNC_VERSION, ServerMsg, SyncRole,
-    valid_id,
+    valid_id, valid_pairing_code,
 };
 pub use usage::{PlanUsageSnapshot, PlanWindow, Provider, UsageEvent, UsageSource, UsageUnit};
 pub use validate::{Validate, ValidationError};

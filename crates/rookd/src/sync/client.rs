@@ -187,6 +187,9 @@ async fn ready(ws: &mut Socket) -> Result<(), String> {
             4401 => "the relay rejected the device token (unauthorized or revoked)".to_string(),
             4426 => "the relay speaks a different protocol version".to_string(),
             4429 => "the relay is limiting this computer (too many connections)".to_string(),
+            4503 => {
+                "the relay cannot check credentials right now (its database is down)".to_string()
+            }
             code => format!("the relay closed the connection ({code})"),
         }),
         Some(Ok(_)) | None => Err("the relay closed the connection".into()),

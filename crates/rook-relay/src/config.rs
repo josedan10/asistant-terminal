@@ -53,20 +53,27 @@ mod tests {
     use super::*;
     use crate::auth::{DeviceStore, token_hash};
 
-    #[test]
-    fn loads_devices_by_token_hash() {
+    #[tokio::test]
+    async fn loads_devices_by_token_hash() {
         let store = MemoryDevices::default();
         let json = format!(
             r#"[{{"tokenHash":"{}","id":"mac","userId":"u1","name":"Mac"}}]"#,
             token_hash("rkd_secret")
         );
         assert_eq!(load_devices(&json, &store).unwrap(), 1);
-        assert_eq!(store.find(&token_hash("rkd_secret")).unwrap().id, "mac");
-        assert!(store.find(&token_hash("rkd_other")).is_none());
+        let found = store.find(&token_hash("rkd_secret")).await.unwrap();
+        assert_eq!(found.unwrap().id, "mac");
+        assert!(
+            store
+                .find(&token_hash("rkd_other"))
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
-    #[test]
-    fn rejects_bad_files_without_loading_anything() {
+    #[tokio::test]
+    async fn rejects_bad_files_without_loading_anything() {
         let store = MemoryDevices::default();
         for bad in [
             "not json",
@@ -77,6 +84,6 @@ mod tests {
         ] {
             assert!(load_devices(bad, &store).is_err(), "{bad}");
         }
-        assert!(store.find(&"0".repeat(64)).is_none());
+        assert!(store.find(&"0".repeat(64)).await.unwrap().is_none());
     }
 }

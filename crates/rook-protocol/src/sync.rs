@@ -154,6 +154,32 @@ pub enum RemoteCommand {
     StopAll,
 }
 
+impl RemoteCommand {
+    /// The command's name as the audit log records it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            RemoteCommand::Approve { .. } => "approve",
+            RemoteCommand::Deny { .. } => "deny",
+            RemoteCommand::Stop { .. } => "stop",
+            RemoteCommand::Kill { .. } => "kill",
+            RemoteCommand::StopAll => "stop_all",
+        }
+    }
+
+    /// The approval or session it names, if any.
+    pub fn target(&self) -> Option<&str> {
+        match self {
+            RemoteCommand::Approve { approval_id } | RemoteCommand::Deny { approval_id } => {
+                Some(approval_id)
+            }
+            RemoteCommand::Stop { session_id } | RemoteCommand::Kill { session_id } => {
+                Some(session_id)
+            }
+            RemoteCommand::StopAll => None,
+        }
+    }
+}
+
 /// A computer a viewer can watch.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -177,6 +203,11 @@ pub enum ClientMsg {
         token: String,
     },
     Ping,
+    /// Instead of `hello`, on a connection that only wants to pair: trade a one-time pairing code
+    /// (shown on a signed-in device) for this computer's device token. Answered once, then closed.
+    Pair {
+        code: String,
+    },
     /// Daemon: the whole board.
     Snapshot {
         #[ts(type = "number")]
@@ -231,6 +262,14 @@ pub enum ServerMsg {
         device_id: Option<String>,
     },
     Pong,
+    /// The answer to `pair`: the new device and its token. The token is shown here once and never
+    /// again; the relay keeps only its hash.
+    Paired {
+        #[serde(rename = "deviceId")]
+        #[ts(rename = "deviceId")]
+        device_id: String,
+        token: String,
+    },
     Error {
         code: String,
         message: String,
@@ -309,6 +348,13 @@ fn only_known_keys(input: &serde_json::Value, typed: &serde_json::Value) -> bool
     }
 }
 
+/// A pairing code as `create_pairing` makes it: `rkp_` and 64 lowercase hex digits.
+pub fn valid_pairing_code(code: &str) -> bool {
+    code.strip_prefix("rkp_").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 /// Ids (sessions, approvals, commands, computers) are short and made of safe characters only.
 pub fn valid_id(s: &str) -> bool {
     !s.is_empty()
@@ -358,6 +404,9 @@ impl ClientMsg {
         match self {
             ClientMsg::Hello { token, .. } if token.is_empty() || token.len() > 4096 => {
                 Err(FrameError::Invalid("invalid token"))
+            }
+            ClientMsg::Pair { code } if !valid_pairing_code(code) => {
+                Err(FrameError::Invalid("invalid pairing code"))
             }
             ClientMsg::Snapshot { cards, .. } | ClientMsg::Delta { cards, .. }
                 if cards.len() > MAX_CARDS =>
@@ -584,6 +633,40 @@ mod tests {
             ClientMsg::decode(extra),
             Err(FrameError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn a_pairing_code_has_one_exact_shape() {
+        let good = format!("rkp_{}", "ab01".repeat(16));
+        assert!(valid_pairing_code(&good));
+        for bad in [
+            "",
+            "rkp_",
+            "rkp_abc",
+            &format!("rkp_{}", "AB01".repeat(16)),
+            &format!("rkd_{}", "ab01".repeat(16)),
+            &format!("rkp_{}g", "ab01".repeat(16)),
+            &format!("rkp_{}", "ab01".repeat(17)),
+        ] {
+            assert!(!valid_pairing_code(bad), "{bad}");
+        }
+        let frame = serde_json::to_string(&ClientMsg::Pair { code: good.clone() }).unwrap();
+        assert_eq!(
+            ClientMsg::decode(&frame).unwrap(),
+            ClientMsg::Pair { code: good }
+        );
+        assert!(matches!(
+            ClientMsg::decode(r#"{"type":"pair","code":"nope"}"#),
+            Err(FrameError::Invalid(_))
+        ));
+        let paired = ServerMsg::Paired {
+            device_id: "d".into(),
+            token: "rkd_x".into(),
+        };
+        assert_eq!(
+            serde_json::from_str::<ServerMsg>(&paired.encode()).unwrap(),
+            paired
+        );
     }
 
     #[test]
