@@ -11,6 +11,7 @@ use clap::Parser;
 use rook_relay::auth::{Auth, MemoryDevices};
 use rook_relay::config::load_devices;
 use rook_relay::jwt::JwtVerifier;
+use rook_relay::pg::Postgres;
 use rook_relay::server::{Config, Relay};
 
 /// Rook cloud relay: a daemon and its user's viewers meet here.
@@ -29,9 +30,21 @@ struct Cli {
     /// Expected `iss` claim of viewer tokens (recommended).
     #[arg(long, env = "ROOK_RELAY_ISSUER")]
     issuer: Option<String>,
-    /// Devices file (development store): see docs/SYNC.md.
-    #[arg(long, env = "ROOK_RELAY_DEVICES_FILE")]
-    devices_file: PathBuf,
+    /// Devices file (development store): see docs/SYNC.md. Use this or `--database-url`.
+    #[arg(long, env = "ROOK_RELAY_DEVICES_FILE", conflicts_with = "database_url")]
+    devices_file: Option<PathBuf>,
+    /// Postgres connection string of the Supabase project (service role). Holds a password:
+    /// prefer the environment variable, and never put it on a command line you share. Enables
+    /// device lookup, pairing and the audit log. TLS is required except to this computer.
+    #[arg(long, env = "ROOK_RELAY_DATABASE_URL", hide_env_values = true)]
+    database_url: Option<String>,
+    /// Extra CA certificates (PEM) to trust for the database, if the provider's is not a system root.
+    #[arg(long, env = "ROOK_RELAY_DATABASE_CA_FILE", requires = "database_url")]
+    database_ca_file: Option<PathBuf>,
+    /// Take the client address (for pairing limits) from this header, for example
+    /// `fly-client-ip`. Only behind a proxy that sets it and strips any copy from the client.
+    #[arg(long, env = "ROOK_RELAY_CLIENT_IP_HEADER")]
+    client_ip_header: Option<String>,
 }
 
 async fn refresh_jwks(auth: Arc<Auth>, path: PathBuf) {
@@ -73,18 +86,38 @@ async fn main() -> anyhow::Result<()> {
     let keys = jwt
         .set_jwks(&jwks)
         .with_context(|| format!("no usable signing key in {}", cli.jwks_file.display()))?;
-    let devices = Arc::new(MemoryDevices::default());
-    let json = std::fs::read_to_string(&cli.devices_file)
-        .with_context(|| format!("reading {}", cli.devices_file.display()))?;
-    let n = load_devices(&json, &devices)?;
+    let cfg = Config {
+        client_ip_header: cli.client_ip_header,
+        ..Config::default()
+    };
+    let (auth, relay, devices_known);
+    if let Some(url) = cli.database_url {
+        let pg = Arc::new(Postgres::new(&url, cli.database_ca_file.as_deref())?);
+        // Fail at startup, not on the first computer to connect, if the schema is not there.
+        pg.check()
+            .await
+            .context("the database is not reachable or lacks the Rook schema")?;
+        devices_known = "database".to_string();
+        auth = Arc::new(Auth::new(jwt, pg.clone()));
+        relay = Relay::with_parts(auth.clone(), Some(pg.clone()), Some(pg), cfg);
+        tokio::spawn(relay.clone().sweep_revoked_forever(Duration::from_secs(60)));
+    } else {
+        let path = cli
+            .devices_file
+            .context("give --database-url or --devices-file")?;
+        let devices = Arc::new(MemoryDevices::default());
+        let json = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        devices_known = load_devices(&json, &devices)?.to_string();
+        auth = Arc::new(Auth::new(jwt, devices));
+        relay = Relay::new(auth.clone(), cfg);
+    }
 
-    let auth = Arc::new(Auth::new(jwt, devices));
-    tokio::spawn(refresh_jwks(auth.clone(), cli.jwks_file));
-    let relay = Relay::new(auth, Config::default());
+    tokio::spawn(refresh_jwks(auth, cli.jwks_file));
     let listener = tokio::net::TcpListener::bind(cli.bind)
         .await
         .with_context(|| format!("binding {}", cli.bind))?;
-    tracing::info!(bind = %cli.bind, keys, devices = n, "rook-relay listening");
+    tracing::info!(bind = %cli.bind, keys, devices = %devices_known, "rook-relay listening");
     axum::serve(listener, relay.service())
         .with_graceful_shutdown(shutdown())
         .await?;

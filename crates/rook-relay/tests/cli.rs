@@ -99,3 +99,69 @@ fn serves_health_and_stops_on_sigterm() {
     let status = child.wait().unwrap();
     assert!(status.success(), "{status:?}");
 }
+
+#[test]
+fn needs_a_device_store_and_refuses_two() {
+    let key = r#"{"keys":[{"kty":"EC","crv":"P-256","kid":"k","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]}"#;
+    let (_dir, j, d) = files(key, "[]");
+    Command::cargo_bin("rook-relay")
+        .unwrap()
+        .args(["--bind", "127.0.0.1:0", "--jwks-file"])
+        .arg(&j)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--database-url or --devices-file"));
+    Command::cargo_bin("rook-relay")
+        .unwrap()
+        .args(["--jwks-file"])
+        .arg(&j)
+        .arg("--devices-file")
+        .arg(&d)
+        .args([
+            "--database-url",
+            "postgres://u:p@127.0.0.1/db?sslmode=disable",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
+}
+
+#[test]
+fn an_unreachable_database_stops_startup_without_printing_the_password() {
+    let key = r#"{"keys":[{"kty":"EC","crv":"P-256","kid":"k","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]}"#;
+    let (_dir, j, _d) = files(key, "[]");
+    Command::cargo_bin("rook-relay")
+        .unwrap()
+        .args(["--bind", "127.0.0.1:0", "--jwks-file"])
+        .arg(&j)
+        .env(
+            "ROOK_RELAY_DATABASE_URL",
+            "postgres://svc:hunter2-secret@127.0.0.1:1/rook?sslmode=disable",
+        )
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("not reachable")
+                .and(predicate::str::contains("hunter2").not()),
+        );
+}
+
+#[test]
+fn a_plain_database_connection_to_another_host_is_refused() {
+    let key = r#"{"keys":[{"kty":"EC","crv":"P-256","kid":"k","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]}"#;
+    let (_dir, j, _d) = files(key, "[]");
+    Command::cargo_bin("rook-relay")
+        .unwrap()
+        .args(["--jwks-file"])
+        .arg(&j)
+        .env(
+            "ROOK_RELAY_DATABASE_URL",
+            "postgres://svc:hunter2-secret@db.example.com/rook?sslmode=disable",
+        )
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("only allowed to this computer")
+                .and(predicate::str::contains("hunter2").not()),
+        );
+}
