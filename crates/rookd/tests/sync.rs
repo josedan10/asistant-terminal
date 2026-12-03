@@ -729,11 +729,19 @@ async fn registering_a_project_while_syncing_rebuilds_what_viewers_see() {
     {
         let mut v = Viewer::connect(&relay).await;
         v.watch_online().await;
-        assert!(v.until(10, |m| has(m, &mine)).await.is_some());
-        assert!(
-            v.until(10, |m| has(m, &other)).await.is_some(),
-            "nothing registered shares all"
-        );
+        // Both cards can arrive in one snapshot, so collect them in a single wait.
+        let mut seen = std::collections::HashSet::new();
+        let both = v
+            .until(10, |m| {
+                for id in [&mine, &other] {
+                    if has(m, id).is_some() {
+                        seen.insert(id.clone());
+                    }
+                }
+                (seen.len() == 2).then_some(())
+            })
+            .await;
+        assert!(both.is_some(), "nothing registered shares all");
     }
 
     d.sessions.projects().add("alpha", &a).unwrap();
