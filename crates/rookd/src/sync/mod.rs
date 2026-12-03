@@ -4,5 +4,6 @@ pub mod client;
 pub mod commands;
 pub mod config;
 pub mod minimize;
+pub mod pair;
 pub mod service;
 pub mod token;

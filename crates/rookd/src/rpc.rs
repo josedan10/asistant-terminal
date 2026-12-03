@@ -263,6 +263,14 @@ fn project_error(e: crate::projects::ProjectError) -> RpcError {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SyncPairParams {
+    relay_url: String,
+    /// A one-time pairing code; it is used up by this call.
+    code: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SyncEnableParams {
     relay_url: String,
     /// The device token, handed over once and kept only in the OS keychain.
@@ -274,6 +282,10 @@ fn sync_error(e: SyncError) -> RpcError {
     let code = match &e {
         SyncError::Config(crate::sync::config::ConfigError::File(_)) => INTERNAL_ERROR,
         SyncError::Config(_) | SyncError::Token(TokenError::Invalid) => INVALID_PARAMS,
+        SyncError::Pair(
+            crate::sync::pair::PairError::BadCode | crate::sync::pair::PairError::Refused,
+        ) => INVALID_PARAMS,
+        SyncError::Pair(_) => INTERNAL_ERROR,
         SyncError::Token(TokenError::Unavailable(_)) => INTERNAL_ERROR,
     };
     // The messages describe the problem, never the token.
@@ -661,6 +673,14 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .projects()
                 .remove(&name)
                 .map_err(project_error)?;
+            Ok(json!({ "ok": true }))
+        }
+        "sync.pair" => {
+            let SyncPairParams { relay_url, code } = params(p)?;
+            sync_service(ctx)?
+                .pair(&relay_url, &code)
+                .await
+                .map_err(sync_error)?;
             Ok(json!({ "ok": true }))
         }
         "sync.audit" => {

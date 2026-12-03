@@ -838,3 +838,30 @@ async fn project_calls_refuse_bad_input() {
     );
     h.ctx.bus.store().close().await;
 }
+
+// 5E: sync.pair refuses bad input before any network, never echoes the code, stores nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_pair_refuses_bad_input_without_echoing_it() {
+    use rookd::sync::token::TokenStore;
+    let (mut h, tokens) = sync_harness();
+    h.hello().await;
+    for params in [
+        json!({ "relayUrl": "wss://relay.example.com", "code": "rkp_not-a-real-code-leak" }),
+        json!({ "relayUrl": "http://relay.example.com", "code": format!("rkp_{}", "a".repeat(64)) }),
+        json!({ "relayUrl": "wss://relay.example.com" }),
+        json!({ "relayUrl": "wss://relay.example.com", "code": "x", "token": "rkd_ok" }),
+    ] {
+        let reply = h.call("sync.pair", params).await;
+        assert_eq!(code(&reply), INVALID_PARAMS, "{reply}");
+        assert!(
+            !reply.to_string().contains("not-a-real-code-leak"),
+            "{reply}"
+        );
+    }
+    assert_eq!(tokens.get(), Ok(None));
+    assert_eq!(
+        h.call("sync.status", json!({})).await["result"]["enabled"],
+        false
+    );
+    h.ctx.bus.store().close().await;
+}

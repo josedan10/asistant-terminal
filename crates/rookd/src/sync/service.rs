@@ -25,6 +25,8 @@ pub enum SyncError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Token(#[from] TokenError),
+    #[error(transparent)]
+    Pair(#[from] crate::sync::pair::PairError),
 }
 
 /// What `sync.status` returns.
@@ -140,6 +142,14 @@ impl SyncService {
         let running = self.start(relay_url, token.to_string());
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = (Some(cfg), Some(running));
         Ok(())
+    }
+
+    /// Pair this computer with a one-time code from a signed-in device, then start syncing. The
+    /// token the relay hands back goes straight to the keychain; the caller never sees it.
+    pub async fn pair(&self, relay_url: &str, code: &str) -> Result<(), SyncError> {
+        let relay_url = normalize_relay_url(relay_url)?;
+        let token = crate::sync::pair::redeem(&relay_url, code.trim()).await?;
+        self.enable(&relay_url, &token).await
     }
 
     /// Stop syncing and forget the token and the settings.

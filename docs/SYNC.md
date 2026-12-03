@@ -196,6 +196,15 @@ rook-remote stop-all my-mac         # the kill switch
   screen or title.
 - A computer is named by its id or, when only one has it, its name.
 
+## Pairing a computer with a code
+
+On a signed-in device you create a pairing (a one-time code, 244 bits, valid five minutes, used
+once). On the computer, `sync.pair {relayUrl, code}` presents it to the relay over the relay's
+pairing frame; the relay answers once with the new device token and closes. The daemon puts that
+token in the keychain and starts syncing. No token is ever typed, shown or returned by an RPC.
+A wrong, used and expired code look the same. The relay limits attempts per address (five, then one
+a minute), so a code cannot be guessed.
+
 ## Remote access in the desktop app
 
 The header's **Remote access** menu shows whether this computer is syncing (off, connecting,
@@ -206,8 +215,8 @@ refusals marked. It reads the same `sync.status` / `sync.audit` the daemon alrea
 - Nothing is requested from the daemon until the menu is opened.
 - The token field is a password field; it is handed to the daemon once, cleared from the page at
   once, and kept only in the system keychain. It is never shown again.
-- Still to come: pairing with a one-time code (so no token is pasted), the project registry, and
-  signing in.
+- Still to come: a field here for the pairing code (the daemon already accepts one, see above),
+  and signing in.
 
 ## Which folders viewers may see (the project registry)
 
