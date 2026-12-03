@@ -174,6 +174,15 @@ impl Worktrees {
         Ok(entry)
     }
 
+    /// The repository a worktree rookd made belongs to, if `path` is inside one (registry only:
+    /// no git, no disk).
+    pub fn repo_of(&self, path: &Path) -> Option<PathBuf> {
+        self.lock()
+            .iter()
+            .find(|e| path.starts_with(&e.path))
+            .map(|e| e.repo.clone())
+    }
+
     pub fn list(&self) -> Vec<Info> {
         let entries = self.lock().clone();
         entries
