@@ -170,3 +170,28 @@ platform); the relay itself speaks plain WebSocket. `GET /healthz` returns `ok`.
 "name"}]`. The relay refuses to start with an unusable signing key, a malformed devices file, or a
 database it cannot reach or that lacks the schema. The signing keys are read from a file (they are
 public keys) and re-read every five minutes; fetching them from a URL is a later change.
+
+## The terminal viewer (`rook-remote`)
+
+`rook-remote` watches a computer and answers its approvals from any terminal.
+
+```sh
+export ROOK_REMOTE_RELAY=wss://relay.example.com
+export ROOK_REMOTE_TOKEN=...        # or: --token-file ~/.config/rook/token (mode 600)
+rook-remote computers
+rook-remote watch my-mac            # live; --once prints the board and exits
+rook-remote approve my-mac <approval-id>
+rook-remote deny|stop|kill my-mac <id>
+rook-remote stop-all my-mac         # the kill switch
+```
+
+- The token is your Supabase access token (it must be a two-factor, `aal2`, session). It is read
+  from a private file or the environment, never from an argument, and never printed. A token file
+  that other users can read is refused.
+- Until the sign-in flow ships, you obtain the token from a signed-in Rook client; the viewer does
+  not log in by itself yet.
+- TLS (`wss`) is required; the unencrypted scheme is accepted for localhost only.
+- Everything a computer sends (task, step, tool, action) is agent-written text. The viewer strips
+  control characters before printing, so an escape sequence in a task name cannot rewrite your
+  screen or title.
+- A computer is named by its id or, when only one has it, its name.
