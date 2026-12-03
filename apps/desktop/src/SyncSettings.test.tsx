@@ -1,0 +1,145 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SyncSettings } from "./SyncSettings.tsx";
+import type { AuditEntry, SyncApi, SyncStatus } from "./sync.ts";
+
+const NOW = 1_795_824_000_000;
+const off: SyncStatus = { enabled: false, state: "off", since: NOW };
+const on: SyncStatus = {
+  enabled: true,
+  relayUrl: "wss://relay.example/ws",
+  state: "online",
+  since: NOW - 120_000,
+};
+const entry = (id: number, over: Partial<AuditEntry> = {}): AuditEntry => ({
+  id,
+  ts: NOW - 5_000,
+  userId: "u",
+  commandId: `c${id}`,
+  kind: "stop",
+  target: `s${id}`,
+  ok: true,
+  ...over,
+});
+
+function api(over: Partial<SyncApi> = {}): SyncApi {
+  return {
+    status: vi.fn(async () => off),
+    enable: vi.fn(async () => {}),
+    disable: vi.fn(async () => {}),
+    audit: vi.fn(async () => ({ entries: [] })),
+    ...over,
+  };
+}
+
+async function open(a: SyncApi) {
+  render(<SyncSettings api={a} />);
+  const details = screen.getByText("Remote access").closest("details") as HTMLDetailsElement;
+  await act(async () => {
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+  });
+}
+
+describe("SyncSettings", () => {
+  beforeEach(() => vi.useFakeTimers({ now: NOW }));
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("asks the daemon nothing until it is opened", async () => {
+    const a = api();
+    render(<SyncSettings api={a} />);
+    await act(async () => {});
+    expect(a.status).not.toHaveBeenCalled();
+    expect(a.audit).not.toHaveBeenCalled();
+  });
+
+  it("turns sync on with the relay and token, and forgets the token at once", async () => {
+    const a = api();
+    await open(a);
+    const turnOn = screen.getByRole("button", { name: "Turn on" });
+    expect((turnOn as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Relay address"), {
+      target: { value: " wss://relay.example " },
+    });
+    const field = screen.getByLabelText("Device token") as HTMLInputElement;
+    expect(field.type).toBe("password");
+    fireEvent.change(field, { target: { value: "rkd_secret" } });
+    await act(async () => {
+      fireEvent.click(turnOn);
+    });
+    expect(a.enable).toHaveBeenCalledWith("wss://relay.example", "rkd_secret");
+    expect((screen.getByLabelText("Device token") as HTMLInputElement).value).toBe("");
+    expect(document.body.textContent).not.toContain("rkd_secret");
+  });
+
+  it("shows the connection and turns sync off", async () => {
+    const a = api({ status: vi.fn(async () => on) });
+    await open(a);
+    expect(screen.getByText("Online")).toBeTruthy();
+    expect(screen.getByText(/wss:\/\/relay.example\/ws/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+    });
+    expect(a.disable).toHaveBeenCalled();
+  });
+
+  it("says what went wrong when the daemon refuses", async () => {
+    const a = api({
+      enable: vi.fn(async () => {
+        throw new Error("relay URL must use TLS");
+      }),
+    });
+    await open(a);
+    fireEvent.change(screen.getByLabelText("Relay address"), { target: { value: "x" } });
+    fireEvent.change(screen.getByLabelText("Device token"), { target: { value: "t" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
+    });
+    expect(screen.getByRole("alert").textContent).toContain("relay URL must use TLS");
+  });
+
+  it("lists remote commands, marks refusals, and pages back", async () => {
+    const audit = vi
+      .fn()
+      .mockResolvedValueOnce({
+        entries: [entry(3), entry(2, { ok: false, kind: "approve", reason: "deny-only" })],
+        nextBefore: 2,
+      })
+      .mockResolvedValue({ entries: [entry(1, { kind: "stop_all", target: undefined })] });
+    const a = api({ status: vi.fn(async () => on), audit });
+    await open(a);
+    expect(screen.getByText("refused")).toBeTruthy();
+    expect(screen.getByText("deny-only")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Older" }));
+    });
+    expect(audit).toHaveBeenLastCalledWith(2);
+    expect(screen.getByText("Stopped everything")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Older" })).toBeNull();
+  });
+
+  it("shows the last connection problem", async () => {
+    const a = api({
+      status: vi.fn(async () => ({
+        ...on,
+        state: "offline" as const,
+        lastError: "the relay closed the connection",
+      })),
+    });
+    await open(a);
+    expect(screen.getByText(/Offline, retrying/)).toBeTruthy();
+    expect(screen.getByText(/the relay closed the connection/)).toBeTruthy();
+  });
+
+  it("keeps the status current while open", async () => {
+    const a = api();
+    await open(a);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(vi.mocked(a.status).mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+});
