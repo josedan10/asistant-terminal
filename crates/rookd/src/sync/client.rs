@@ -225,7 +225,7 @@ async fn session(p: &Params) -> Result<(), String> {
     let board = feed.snapshot().cards;
     send_all(
         &mut ws,
-        snapshot_frames(&mut seq, minimize(&board, |_| None)),
+        snapshot_frames(&mut seq, view(&p.sessions, &board)),
     )
     .await?;
     set_status(&p.status, State::Online, None);
@@ -241,12 +241,47 @@ async fn session(p: &Params) -> Result<(), String> {
     result
 }
 
+/// The folder whose project a session belongs to: its own, or the repository of a worktree
+/// rookd made for it.
+fn project_dir(sessions: &Manager, cwd: &std::path::Path) -> std::path::PathBuf {
+    sessions
+        .worktrees()
+        .and_then(|w| w.repo_of(cwd))
+        .unwrap_or_else(|| cwd.to_path_buf())
+}
+
+/// The cards a viewer may see, minimized and labelled with their project. With projects
+/// registered, a session outside every one of them is not shared at all.
+fn view(
+    sessions: &Manager,
+    cards: &[rook_protocol::SessionCard],
+) -> Vec<rook_protocol::RemoteCard> {
+    let projects = sessions.projects();
+    let restricts = projects.restricts();
+    let label = |cwd: &str| projects.lookup(&project_dir(sessions, std::path::Path::new(cwd)));
+    let shared: Vec<rook_protocol::SessionCard> = cards
+        .iter()
+        .filter(|c| !restricts || label(&c.cwd).is_some())
+        .cloned()
+        .collect();
+    minimize(&shared, label)
+}
+
 /// The approvals waiting right now, as a viewer may see them.
 fn approvals_view(sessions: &Manager) -> Vec<RemoteApproval> {
     sessions
         .approvals()
         .list()
         .into_iter()
+        .filter(|a| {
+            !sessions.projects().restricts()
+                || sessions.get(&a.root_id).is_ok_and(|live| {
+                    sessions
+                        .projects()
+                        .lookup(&project_dir(sessions, live.cwd()))
+                        .is_some()
+                })
+        })
         .take(MAX_APPROVALS)
         .map(|a| {
             RemoteApproval {
@@ -272,6 +307,7 @@ async fn pump(
 ) -> Result<(), String> {
     let epoch = Instant::now();
     let mut coalescer = Coalescer::default();
+    let projects_at = p.sessions.projects().generation();
     // Commands run off this loop (a stop can take seconds) and answer through here.
     let (results_tx, mut results) = mpsc::channel::<ClientMsg>(16);
     let mut last_approvals: Option<Vec<RemoteApproval>> = None;
@@ -282,15 +318,20 @@ async fn pump(
             ev = events.recv() => match ev {
                 None => return Err("the board feed stopped".into()),
                 Some(FeedEvent::Delta(d)) => {
-                    let cards = minimize(&d.cards, |_| None);
+                    let cards = view(&p.sessions, &d.cards);
                     coalescer.push(cards, d.removed);
                 }
                 Some(FeedEvent::Reset(snapshot)) => {
                     coalescer.reset();
-                    send_all(ws, snapshot_frames(seq, minimize(&snapshot.cards, |_| None))).await?;
+                    send_all(ws, snapshot_frames(seq, view(&p.sessions, &snapshot.cards))).await?;
                 }
             },
             _ = tick.tick() => {
+                // The set of shared folders changed: start over so the relay's copy is rebuilt
+                // from the new rules (cards that are no longer shared disappear).
+                if p.sessions.projects().generation() != projects_at {
+                    return Err("the shared folders changed; reconnecting".into());
+                }
                 let now = epoch.elapsed().as_millis() as u64;
                 if let Some((cards, removed)) = coalescer.take_due(now) {
                     send_all(ws, delta_frames(seq, cards, removed)).await?;

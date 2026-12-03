@@ -197,6 +197,11 @@ fn backoff() -> Backoff {
 }
 
 fn daemon(relay_url: String, token: &str) -> Daemon {
+    daemon_with(relay_url, token, |m| m)
+}
+
+/// Like `daemon`, with a say in how the session manager is built (e.g. its project registry).
+fn daemon_with(relay_url: String, token: &str, prep: impl FnOnce(Manager) -> Manager) -> Daemon {
     // A directory whose name is the kind of thing that must never reach the cloud.
     let tmp = tempfile::Builder::new()
         .prefix("secret-client-project-")
@@ -204,7 +209,7 @@ fn daemon(relay_url: String, token: &str) -> Daemon {
         .unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     let (m, bus) = common::mgr::manager(&dir, common::mgr::noop_awake());
-    let sessions = Arc::new(m);
+    let sessions = Arc::new(prep(m));
     let status = Arc::new(Mutex::new(Status::default()));
     let (stop, stop_rx) = watch::channel(false);
     let params = Params {
@@ -382,6 +387,14 @@ impl rookd::approvals::Waiting for Root {
 }
 
 async fn open_approval(d: &Daemon, can_allow: bool) -> (String, Arc<std::sync::atomic::AtomicU8>) {
+    open_approval_for(d, "s1", can_allow).await
+}
+
+async fn open_approval_for(
+    d: &Daemon,
+    root: &str,
+    can_allow: bool,
+) -> (String, Arc<std::sync::atomic::AtomicU8>) {
     let told = Arc::new(std::sync::atomic::AtomicU8::new(0));
     let seen = told.clone();
     let a = d
@@ -389,9 +402,9 @@ async fn open_approval(d: &Daemon, can_allow: bool) -> (String, Arc<std::sync::a
         .approvals()
         .open(
             rookd::approvals::Request {
-                session_id: "s1".into(),
+                session_id: root.into(),
                 parent_id: None,
-                root_id: "s1".into(),
+                root_id: root.into(),
                 agent: AgentKind::Claude,
                 tool: "Bash".into(),
                 action: "touch /secret/path/x".into(),
@@ -636,4 +649,139 @@ async fn enabling_through_the_service_syncs_and_disabling_stops_it() {
     assert!(offline.is_some(), "disabling closes the connection");
     sessions.stop_all().await;
     bus.store().close().await;
+}
+
+// 5E: the project registry decides what a viewer sees.
+
+async fn start_in(d: &Daemon, cwd: &std::path::Path, task: &str) -> String {
+    let req = StartRequest {
+        agent: AgentKind::Generic,
+        argv: vec!["sh".into(), "-c".into(), "read x".into()],
+        cwd: cwd.to_path_buf(),
+        worktree: None,
+        env: BTreeMap::new(),
+        task: Some(task.into()),
+        rows: 24,
+        cols: 80,
+        isolate: true,
+        adapter: None,
+        prompt: None,
+    };
+    d.sessions.start(req).await.unwrap().id.clone()
+}
+
+fn two_folders() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let (a, b) = (root.join("alpha"), root.join("beta"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    (t, a, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_projects_only_their_sessions_are_shared_and_labelled_without_a_path() {
+    let (_t, a, b) = two_folders();
+    let relay = TestRelay::start("127.0.0.1:0").await;
+    let a2 = a.clone();
+    let d = daemon_with(relay.url(), "rkd_mac", move |m| {
+        let p = rookd::projects::Projects::in_memory();
+        p.add("alpha-app", &a2).unwrap();
+        m.with_projects(p)
+    });
+    let mine = start_in(&d, &a, "shared work").await;
+    let other = start_in(&d, &b, "private work").await;
+    assert!(d.wait_state(State::Online, 10).await);
+
+    let mut v = Viewer::connect(&relay).await;
+    v.watch_online().await;
+    let card = v
+        .until(10, |m| has(m, &mine))
+        .await
+        .expect("the shared session");
+    assert_eq!(card.project.as_deref(), Some("alpha-app"));
+    // Give any (wrong) delta for the other session time to arrive.
+    let leaked = v.until(2, |m| has(m, &other)).await;
+    assert!(
+        leaked.is_none(),
+        "an unregistered session reached the viewer"
+    );
+    let all = v.raw.join("\n");
+    for secret in [
+        a.to_string_lossy().as_ref(),
+        b.to_string_lossy().as_ref(),
+        "private work",
+    ] {
+        assert!(!all.contains(secret), "{secret:?} leaked: {all}");
+    }
+    d.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registering_a_project_while_syncing_rebuilds_what_viewers_see() {
+    let (_t, a, b) = two_folders();
+    let relay = TestRelay::start("127.0.0.1:0").await;
+    let d = daemon(relay.url(), "rkd_mac");
+    let mine = start_in(&d, &a, "alpha work").await;
+    let other = start_in(&d, &b, "beta work").await;
+    assert!(d.wait_state(State::Online, 10).await);
+    {
+        let mut v = Viewer::connect(&relay).await;
+        v.watch_online().await;
+        assert!(v.until(10, |m| has(m, &mine)).await.is_some());
+        assert!(
+            v.until(10, |m| has(m, &other)).await.is_some(),
+            "nothing registered shares all"
+        );
+    }
+
+    d.sessions.projects().add("alpha", &a).unwrap();
+    // The client reconnects with the new rules.
+    let left = Instant::now() + Duration::from_secs(5);
+    while d.state() == State::Online && Instant::now() < left {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(d.wait_state(State::Online, 10).await);
+
+    let mut v = Viewer::connect(&relay).await;
+    v.watch_online().await;
+    let card = v.until(10, |m| has(m, &mine)).await.expect("alpha stays");
+    assert_eq!(card.project.as_deref(), Some("alpha"));
+    assert!(
+        v.until(2, |m| has(m, &other)).await.is_none(),
+        "beta is hidden now"
+    );
+    d.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approvals_of_unregistered_sessions_are_not_shown() {
+    let (_t, a, b) = two_folders();
+    let relay = TestRelay::start("127.0.0.1:0").await;
+    let a2 = a.clone();
+    let d = daemon_with(relay.url(), "rkd_mac", move |m| {
+        let p = rookd::projects::Projects::in_memory();
+        p.add("alpha", &a2).unwrap();
+        m.with_projects(p)
+    });
+    let mine = start_in(&d, &a, "shared").await;
+    let other = start_in(&d, &b, "private").await;
+    assert!(d.wait_state(State::Online, 10).await);
+    let mut v = Viewer::connect(&relay).await;
+    v.watch_online().await;
+    let (hidden, _) = open_approval_for(&d, &other, true).await;
+    let (shown, _) = open_approval_for(&d, &mine, true).await;
+    let items = v
+        .until(10, |m| match m {
+            ServerMsg::Approvals { items, .. } if !items.is_empty() => Some(items.clone()),
+            _ => None,
+        })
+        .await
+        .expect("the shared session's approval");
+    assert!(items.iter().any(|i| i.id == shown));
+    assert!(
+        items.iter().all(|i| i.id != hidden),
+        "a private approval leaked"
+    );
+    d.shutdown().await;
 }
