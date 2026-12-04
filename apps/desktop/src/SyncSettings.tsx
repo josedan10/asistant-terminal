@@ -31,6 +31,7 @@ export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
   const [error, setError] = useState<string | null>(null);
   const [relay, setRelay] = useState("");
   const [token, setToken] = useState("");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [pName, setPName] = useState("");
@@ -88,6 +89,14 @@ export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
     });
   };
 
+  const pair = (e: React.FormEvent) => {
+    e.preventDefault();
+    const c = code.trim();
+    // Like the token, the code leaves the page's state at once; it is single-use anyway.
+    setCode("");
+    void run(() => api.pair(relay.trim(), c));
+  };
+
   const loadMore = async () => {
     if (more === undefined) return;
     try {
@@ -130,7 +139,7 @@ export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
             Turn off
           </button>
         ) : (
-          <form onSubmit={enable} className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2">
             <label className="flex flex-col gap-1 text-xs text-neutral-400">
               Relay address
               <input
@@ -142,29 +151,55 @@ export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
                 className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-100"
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-neutral-400">
-              Device token
-              <input
-                type="password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                spellCheck={false}
-                autoComplete="off"
-                className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-100"
-              />
-            </label>
-            <p className="text-xs text-neutral-500">
-              The token is stored only in your system keychain. This computer only ever connects out
-              to the relay.
-            </p>
-            <button
-              type="submit"
-              disabled={busy || relay.trim() === "" || token === ""}
-              className="self-start rounded bg-emerald-600 px-3 py-1 text-white hover:bg-emerald-500 disabled:opacity-50"
-            >
-              Turn on
-            </button>
-          </form>
+            <form onSubmit={pair} className="flex flex-col gap-2">
+              <label className="flex flex-col gap-1 text-xs text-neutral-400">
+                Pairing code
+                <input
+                  type="password"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="rkp_…"
+                  spellCheck={false}
+                  autoComplete="off"
+                  className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-100"
+                />
+              </label>
+              <p className="text-xs text-neutral-500">
+                One use, short-lived. This computer swaps it for its own key, stored only in your
+                system keychain, and only ever connects out to the relay.
+              </p>
+              <button
+                type="submit"
+                disabled={busy || relay.trim() === "" || code.trim() === ""}
+                className="self-start rounded bg-emerald-600 px-3 py-1 text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                Pair this computer
+              </button>
+            </form>
+            <details className="text-xs text-neutral-400">
+              <summary className="cursor-pointer">Have a device token instead?</summary>
+              <form onSubmit={enable} className="mt-2 flex flex-col gap-2">
+                <label className="flex flex-col gap-1">
+                  Device token
+                  <input
+                    type="password"
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-100"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={busy || relay.trim() === "" || token === ""}
+                  className="self-start rounded border border-neutral-600 px-3 py-1 text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+                >
+                  Turn on
+                </button>
+              </form>
+            </details>
+          </div>
         )}
         {error && (
           <p role="alert" className="text-xs text-red-400">
