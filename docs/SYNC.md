@@ -208,15 +208,18 @@ a minute), so a code cannot be guessed.
 ## Remote access in the desktop app
 
 The header's **Remote access** menu shows whether this computer is syncing (off, connecting,
-online, or offline and retrying, with the last problem), turns it on (relay address and device
-token) or off, and lists the remote commands this computer handled, newest first, with who-was-it
+online, or offline and retrying, with the last problem), turns it on (relay address plus a
+one-time pairing code, or a device token) or off, and lists the remote commands this computer handled, newest first, with who-was-it
 refusals marked. It reads the same `sync.status` / `sync.audit` the daemon already serves.
 
 - Nothing is requested from the daemon until the menu is opened.
-- The token field is a password field; it is handed to the daemon once, cleared from the page at
-  once, and kept only in the system keychain. It is never shown again.
-- Still to come: a field here for the pairing code (the daemon already accepts one, see above),
-  and signing in.
+- **Pairing code** is the normal way in: the menu sends the code to the daemon (`sync.pair`), which
+  redeems it at the relay and keeps the device token it gets back in the system keychain. The token
+  never passes through the page, so only the single-use code is ever typed.
+- The device token field (under "Have a device token instead?") still works. Both fields are
+  password fields, handed to the daemon once and cleared from the page at once; neither is shown
+  again.
+- Still to come: signing in.
 
 ## Which folders viewers may see (the project registry)
 

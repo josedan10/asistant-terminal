@@ -43,6 +43,8 @@ export interface SyncApi {
   status(): Promise<SyncStatus>;
   /** The token is handed to the daemon once; it is kept only in the OS keychain. */
   enable(relayUrl: string, token: string): Promise<void>;
+  /** Redeems a one-time pairing code; the daemon stores the device token it gets in return. */
+  pair(relayUrl: string, code: string): Promise<void>;
   disable(): Promise<void>;
   audit(before?: number): Promise<AuditPage>;
   projects(): Promise<ProjectList>;
@@ -113,6 +115,9 @@ export const tauriSync: SyncApi = {
   },
   async enable(relayUrl, token) {
     await invoke("sync_enable", { relayUrl, token });
+  },
+  async pair(relayUrl, code) {
+    await invoke("sync_pair", { relayUrl, code });
   },
   async disable() {
     await invoke("sync_disable");

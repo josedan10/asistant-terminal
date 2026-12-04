@@ -26,6 +26,7 @@ function api(over: Partial<SyncApi> = {}): SyncApi {
   return {
     status: vi.fn(async () => off),
     enable: vi.fn(async () => {}),
+    pair: vi.fn(async () => {}),
     disable: vi.fn(async () => {}),
     audit: vi.fn(async () => ({ entries: [] })),
     projects: vi.fn(async () => ({ projects: [], restricts: false })),
@@ -76,6 +77,43 @@ describe("SyncSettings", () => {
     expect(a.enable).toHaveBeenCalledWith("wss://relay.example", "rkd_secret");
     expect((screen.getByLabelText("Device token") as HTMLInputElement).value).toBe("");
     expect(document.body.textContent).not.toContain("rkd_secret");
+  });
+
+  it("pairs with a one-time code, trims it, and forgets it at once", async () => {
+    const a = api();
+    await open(a);
+    const button = screen.getByRole("button", { name: "Pair this computer" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Relay address"), {
+      target: { value: " wss://relay.example " },
+    });
+    const field = screen.getByLabelText("Pairing code") as HTMLInputElement;
+    expect(field.type).toBe("password");
+    fireEvent.change(field, { target: { value: "  rkp_onetime  " } });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(a.pair).toHaveBeenCalledWith("wss://relay.example", "rkp_onetime");
+    expect(a.enable).not.toHaveBeenCalled();
+    expect((screen.getByLabelText("Pairing code") as HTMLInputElement).value).toBe("");
+    expect(document.body.textContent).not.toContain("rkp_onetime");
+  });
+
+  it("says what went wrong when pairing is refused, without echoing the code", async () => {
+    const a = api({
+      pair: vi.fn(async () => {
+        throw new Error("the relay refused that pairing code");
+      }),
+    });
+    await open(a);
+    fireEvent.change(screen.getByLabelText("Relay address"), { target: { value: "x" } });
+    fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: "rkp_nope" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Pair this computer" }));
+    });
+    const alert = screen.getByRole("alert").textContent ?? "";
+    expect(alert).toContain("refused that pairing code");
+    expect(alert).not.toContain("rkp_nope");
   });
 
   it("shows the connection and turns sync off", async () => {

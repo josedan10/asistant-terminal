@@ -70,6 +70,17 @@ async fn sync_enable(relay_url: String, token: String) -> Result<serde_json::Val
     .await
 }
 
+/// Turn syncing on with a one-time pairing code. The daemon redeems it at the relay and keeps the
+/// device token it gets back only in the OS keychain; the token never passes through here.
+#[tauri::command]
+async fn sync_pair(relay_url: String, code: String) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sync.pair",
+        serde_json::json!({ "relayUrl": relay_url, "code": code }),
+    )
+    .await
+}
+
 #[tauri::command]
 async fn sync_disable() -> Result<serde_json::Value, String> {
     oneshot("sync.disable", serde_json::json!({})).await
@@ -307,6 +318,7 @@ pub fn run() {
             usage_plans,
             sync_status,
             sync_enable,
+            sync_pair,
             sync_disable,
             sync_audit,
             projects_list,
