@@ -23,6 +23,7 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false, features = 
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 
 [dev-dependencies]
+rookd = { path = "../rookd" }
 rook-relay = { path = "../rook-relay", features = ["test-util"] }
 assert_cmd.workspace = true
 predicates.workspace = true
