@@ -56,8 +56,9 @@ pub fn computers(list: &[ComputerInfo]) -> String {
 
 pub fn card_line(c: &RemoteCard) -> String {
     format!(
-        "{:<14} {:<8} {:<14} ${:<8.2} {}{}",
-        clean(&c.id).chars().take(14).collect::<String>(),
+        "{:<16} {:<8} {:<14} ${:<8.2} {}{}",
+        // Never cut: the id printed here is the one `stop` and `kill` need.
+        clean(&c.id),
         name(&c.agent),
         name(&c.state),
         c.cost_usd + c.cost_estimated_usd,
@@ -140,6 +141,19 @@ mod tests {
         assert!(line.contains("$1.50"));
         assert!(line.ends_with("add tests > edit"));
         assert_eq!(line.lines().count(), 1);
+    }
+
+    #[test]
+    fn a_long_session_id_is_printed_whole_so_it_can_be_pasted_into_stop() {
+        let mut c = card("t");
+        c.id = "s19a2b3c4d5e00a1".into();
+        assert!(
+            card_line(&c).starts_with("s19a2b3c4d5e00a1 "),
+            "{}",
+            card_line(&c)
+        );
+        c.id = "s".repeat(64);
+        assert!(card_line(&c).contains(&c.id));
     }
 
     #[test]
