@@ -181,6 +181,10 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@xterm/addon-webgl@0.19.0': 478a5426f45140723b03c890457730f7be5399cf6bdcf6748f6f7cbfda0dbd3c
+  '@xterm/xterm@6.0.0': b5d5b1c821d584f9c696f832ae0e6531ebc102c663532dd556a20232e41aaa77
+
 importers:
 
   .:
@@ -211,10 +215,10 @@ importers:
         version: 0.11.0
       '@xterm/addon-webgl':
         specifier: 0.19.0
-        version: 0.19.0
+        version: 0.19.0(patch_hash=478a5426f45140723b03c890457730f7be5399cf6bdcf6748f6f7cbfda0dbd3c)
       '@xterm/xterm':
         specifier: 6.0.0
-        version: 6.0.0
+        version: 6.0.0(patch_hash=b5d5b1c821d584f9c696f832ae0e6531ebc102c663532dd556a20232e41aaa77)
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -1973,9 +1977,9 @@ snapshots:
 
   '@xterm/addon-fit@0.11.0': {}
 
-  '@xterm/addon-webgl@0.19.0': {}
+  '@xterm/addon-webgl@0.19.0(patch_hash=478a5426f45140723b03c890457730f7be5399cf6bdcf6748f6f7cbfda0dbd3c)': {}
 
-  '@xterm/xterm@6.0.0': {}
+  '@xterm/xterm@6.0.0(patch_hash=b5d5b1c821d584f9c696f832ae0e6531ebc102c663532dd556a20232e41aaa77)': {}
 
   ansi-regex@5.0.1: {}
 
