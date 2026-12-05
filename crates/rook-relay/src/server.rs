@@ -156,11 +156,12 @@ impl Relay {
         })
     }
 
-    /// The HTTP app: `/ws` for clients, `/healthz` for the platform.
+    /// The HTTP app: `/ws` for clients, `/healthz` for the platform, and the web viewer's files.
     pub fn router(self: &Arc<Self>) -> Router {
         Router::new()
             .route("/ws", get(upgrade))
             .route("/healthz", get(|| async { "ok" }))
+            .merge(crate::web::routes())
             .with_state(self.clone())
     }
 

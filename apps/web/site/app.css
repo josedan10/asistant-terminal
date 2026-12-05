@@ -1,0 +1,151 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fff;
+  --fg: #1a1a1a;
+  --muted: #666;
+  --line: #d9d9d9;
+  --accent: #0b6b4d;
+  --danger: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111;
+    --fg: #eee;
+    --muted: #999;
+    --line: #333;
+    --accent: #4cc39a;
+    --danger: #ff8a80;
+  }
+}
+body {
+  margin: 0;
+  padding: 0 16px 32px;
+  background: var(--bg);
+  color: var(--fg);
+  font:
+    15px / 1.45 system-ui,
+    sans-serif;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: baseline;
+}
+h1 {
+  font-size: 1.2rem;
+}
+h2 {
+  font-size: 1rem;
+  margin: 20px 0 8px;
+}
+main,
+header {
+  max-width: 60rem;
+  margin: 0 auto;
+}
+.hint {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin: 2px 0;
+}
+.mono {
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+  word-break: break-all;
+}
+button {
+  font: inherit;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+  margin-right: 6px;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+button.danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+button[aria-current] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+input {
+  font: inherit;
+  display: block;
+  margin: 4px 0 8px;
+  padding: 6px 8px;
+  width: 100%;
+  max-width: 28rem;
+  box-sizing: border-box;
+  background: transparent;
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+ul.computers {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.approval {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 8px 0;
+}
+.approval.risk-high {
+  border-color: var(--danger);
+}
+.approval .action {
+  font-family: ui-monospace, monospace;
+  word-break: break-word;
+  margin: 0 0 4px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th,
+td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+@media (max-width: 40rem) {
+  table,
+  thead,
+  tbody,
+  tr,
+  td,
+  th {
+    display: block;
+  }
+  th {
+    display: none;
+  }
+  tr {
+    border-bottom: 1px solid var(--line);
+    padding: 6px 0;
+  }
+  td {
+    border: 0;
+    padding: 2px 0;
+  }
+}

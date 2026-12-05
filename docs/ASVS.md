@@ -10,7 +10,7 @@ Status: **Met** (a test or a platform setting proves it), **Delegated** (Supabas
 it; we verify it on the way in), **Open** (not done yet, with the reason), **N/A**.
 
 This is a self-assessment by the people who wrote the code, not an audit. Nothing here is claimed for
-parts that do not exist yet (the web viewer, desktop sign-in).
+parts that do not exist yet (sign-in with GitHub or Google on the desktop and web viewer).
 
 ## V1 Architecture, design and threat modelling
 
@@ -56,12 +56,12 @@ parts that do not exist yet (the web viewer, desktop sign-in).
 
 ## V5 Validation, sanitization and encoding
 
-| Control                                             | Status | How                                                                                                                                                                                                       |
-| --------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Input is validated positively and strictly typed    | Met    | Serde types with `deny_unknown_fields`, frames capped at 64 KiB, ids and codes by pattern (`bad_handshakes_are_closed_with_the_right_code_and_route_nothing`, `an_oversize_frame_closes_the_connection`). |
-| Output to a terminal cannot inject escape sequences | Met    | `rook-remote` strips control characters from agent-written text (`agent_written_text_cannot_inject_terminal_escapes`).                                                                                    |
-| Database queries are parameterized                  | Met    | `rook-relay/src/pg.rs` calls the schema's functions with bound parameters; no string-built SQL.                                                                                                           |
-| Web output encoding                                 | Open   | The web viewer (Phase 5F) is not built; it will ship with a strict CSP and no inline script.                                                                                                              |
+| Control                                             | Status | How                                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Input is validated positively and strictly typed    | Met    | Serde types with `deny_unknown_fields`, frames capped at 64 KiB, ids and codes by pattern (`bad_handshakes_are_closed_with_the_right_code_and_route_nothing`, `an_oversize_frame_closes_the_connection`).                                                                                                 |
+| Output to a terminal cannot inject escape sequences | Met    | `rook-remote` strips control characters from agent-written text (`agent_written_text_cannot_inject_terminal_escapes`).                                                                                                                                                                                    |
+| Database queries are parameterized                  | Met    | `rook-relay/src/pg.rs` calls the schema's functions with bound parameters; no string-built SQL.                                                                                                                                                                                                           |
+| Web output encoding                                 | Met    | The web viewer builds nodes and sets `textContent` only; hostile task and approval text stays text (`apps/web/test/app.test.ts` "never turns agent-written text into markup"); a relay test fails if a script uses `innerHTML`, `eval` or similar (`the_page_never_writes_html_or_runs_strings_as_code`). |
 
 ## V6 Stored cryptography
 
@@ -97,11 +97,11 @@ parts that do not exist yet (the web viewer, desktop sign-in).
 
 ## V10 Malicious code and V14 Configuration
 
-| Control                                      | Status | How                                                                                                                |
-| -------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------ |
-| Dependencies are pinned and scanned          | Met    | Exact pins, cargo-deny, osv-scanner, CodeQL, semgrep and zizmor in CI; Actions pinned by SHA (`just audit`).       |
-| Hardened response headers for the web viewer | Open   | Phase 5F. `/healthz` is the relay's only HTTP route and returns `ok` (`healthz_answers_and_unknown_paths_do_not`). |
-| Debug and default accounts                   | Met    | None exist; the relay refuses to start with an unusable key, devices file or database.                             |
+| Control                                      | Status | How                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dependencies are pinned and scanned          | Met    | Exact pins, cargo-deny, osv-scanner, CodeQL, semgrep and zizmor in CI; Actions pinned by SHA (`just audit`).                                                                                                                                                                                                                                                                                                                                    |
+| Hardened response headers for the web viewer | Met    | Strict CSP (no inline, no eval, same origin only), nosniff, frame denial, no-referrer, HSTS, COOP, permissions policy, no-store (`every_file_is_served_with_the_hardening_headers`, `the_policy_allows_only_this_origin_and_no_inline_or_eval`, `the_page_has_no_inline_script_style_or_event_handlers`). Also run once in a real headless browser against the relay binary: no CSP violations, sign-in works, a bad token returns to the form. |
+| Debug and default accounts                   | Met    | None exist; the relay refuses to start with an unusable key, devices file or database.                                                                                                                                                                                                                                                                                                                                                          |
 
 ## V11 Business logic and V13 API / WebSocket
 
@@ -115,7 +115,10 @@ parts that do not exist yet (the web viewer, desktop sign-in).
 
 1. **Desktop and CLI sign-in** are not built (needs the Supabase URL and anon key); until then the
    terminal viewer takes a token you paste and a computer pairs with a code from a signed-in session.
-2. **Web viewer** (Phase 5F): CSP, output encoding and header checks apply once it exists.
+2. **Web viewer sign-in**: the page takes a pasted token for now (memory only); signing in with GitHub
+   or Google is Open for the same reason as item 1. The relay does not check the WebSocket's
+   `Origin`; that is safe because the token travels in the first frame, never in a cookie, so another
+   site cannot ride a signed-in browser.
 3. **JWKS from a URL** is not implemented; the file is re-read every five minutes.
 4. **Audit retention** on the relay has no policy.
 5. **Memory with sync on** is not measured separately yet; the budget gate covers the desktop with sync
