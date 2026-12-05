@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ApprovalsPanel } from "./ApprovalsPanel.tsx";
+import { configFromEnv, tauriAccount } from "./account.ts";
 import type { Fetcher } from "./approvals.ts";
 import { Board } from "./Board.tsx";
 import { type BoardStore, BoardStore as Store, useBoard, watchBoard } from "./board.ts";
@@ -138,7 +139,11 @@ export function App({
               savePrefs(next);
             }}
           />
-          <SyncSettings api={sync} />
+          <SyncSettings
+            api={sync}
+            account={tauriAccount}
+            accountConfig={configFromEnv(import.meta.env)}
+          />
           <button
             type="button"
             onClick={() => setLaunching(true)}
