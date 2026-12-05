@@ -1,7 +1,8 @@
 //! Agent Client Protocol (ACP) client over stdio: JSON-RPC 2.0, one message per line, both ways.
 //!
 //! Rook is the client: `initialize` → (`authenticate` with a cached login, if offered) →
-//! `session/new` → one `session/prompt`, then stdin is closed. Meanwhile the agent streams
+//! `session/new` → one `session/prompt`, then stdin is closed. (In a live conversation stdin stays
+//! open: each turn's end is reported, and [`StreamParser::send_prompt`] sends the next prompt.) Meanwhile the agent streams
 //! `session/update` notifications and may call `session/request_permission`, which becomes a
 //! [`PermissionAsk`] that `rookd` settles. Rook offers no file system or terminal to the agent;
 //! any other agent request is answered with "method not found".
@@ -85,6 +86,10 @@ pub struct AcpClient {
     mcp_servers: Vec<McpServer>,
     /// The agent accepts HTTP MCP servers (`mcpCapabilities.http`).
     mcp_http: bool,
+    /// A live conversation: a finished turn waits for the next prompt instead of ending the input.
+    conversation: bool,
+    /// A turn of the live conversation ended (taken by [`StreamParser::turn_done`]).
+    turn_ended: bool,
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -164,7 +169,15 @@ impl AcpClient {
             reported_garbage: false,
             mcp_servers: Vec::new(),
             mcp_http: false,
+            conversation: false,
+            turn_ended: false,
         }
+    }
+
+    /// Keep the agent running between turns, so more prompts can follow.
+    pub fn with_conversation(mut self, on: bool) -> Self {
+        self.conversation = on;
+        self
     }
 
     /// Offer these MCP servers to the agent's session.
@@ -306,11 +319,20 @@ impl AcpClient {
                 })]
             }
             Call::Prompt => {
-                self.finish_input();
+                let ended_well = matches!(s(&result, "stopReason"), Some("end_turn") | None);
                 let mut out = self.flush_all_text();
-                match s(&result, "stopReason") {
-                    Some("end_turn") | None => {}
-                    Some(reason) => out.extend(self.error(format!("turn ended: {reason}"))),
+                if let Some(reason) = s(&result, "stopReason").filter(|_| !ended_well) {
+                    out.extend(self.error(format!("turn ended: {reason}")));
+                }
+                if self.conversation && ended_well {
+                    // This turn's usage is reported now (not at the very end), then forgotten, so
+                    // every turn adds its own and nothing is counted twice.
+                    out.extend(self.usage());
+                    self.turns.clear();
+                    self.responses = None;
+                    self.turn_ended = true;
+                } else {
+                    self.finish_input();
                 }
                 out
             }
@@ -647,5 +669,25 @@ impl StreamParser for AcpClient {
 
     fn input_done(&self) -> bool {
         self.done
+    }
+
+    fn turn_done(&mut self) -> bool {
+        std::mem::take(&mut self.turn_ended)
+    }
+
+    fn send_prompt(&mut self, text: &str) -> bool {
+        let Some(root) = self
+            .root
+            .clone()
+            .filter(|_| self.conversation && !self.done)
+        else {
+            return false;
+        };
+        self.request(
+            Call::Prompt,
+            "session/prompt",
+            json!({ "sessionId": root, "prompt": [{ "type": "text", "text": text }] }),
+        );
+        true
     }
 }

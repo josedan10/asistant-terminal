@@ -87,6 +87,19 @@ pub trait StreamParser: Send {
         None
     }
 
+    /// A turn of a live conversation just ended and the agent is waiting for the next prompt
+    /// (reported once per turn). Only agents that keep one process for the whole conversation (ACP)
+    /// ever say so.
+    fn turn_done(&mut self) -> bool {
+        false
+    }
+
+    /// Queue the next prompt of a live conversation; `outgoing` then returns the request to write.
+    /// `false` when the agent cannot take one now.
+    fn send_prompt(&mut self, _text: &str) -> bool {
+        false
+    }
+
     /// This process is a later turn of a conversation: facts the agent keeps for the whole
     /// conversation (a session log's running total) already include earlier turns.
     fn set_continuation(&mut self) {}

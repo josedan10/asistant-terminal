@@ -421,3 +421,145 @@ fn garbage_is_reported_once() {
         "unknown response ids are ignored"
     );
 }
+
+// ---- Live conversations: one process, several prompts ----
+
+fn say(p: &mut AcpClient, v: Value) -> Vec<Out> {
+    p.feed(&v.to_string())
+}
+
+fn turn_totals(input: u64, output: u64, ticks: u64) -> Value {
+    json!({ "jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": {
+        "sessionId": "root",
+        "update": { "sessionUpdate": "turn_completed", "usage": {
+            "inputTokens": input, "outputTokens": output, "costUsdTicks": ticks,
+            "modelUsage": { "fake-1": { "inputTokens": input, "outputTokens": output,
+                                        "cachedReadTokens": 0, "costUsdTicks": ticks } } } } } })
+}
+
+fn answer(id: u64, stop: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": stop } })
+}
+
+/// A client that has done the handshake and sent its first prompt (request id 3).
+fn greeted(conversation: bool) -> AcpClient {
+    let mut p = AcpClient::new(ctx(), "first").with_conversation(conversation);
+    let sent: Vec<Value> = p
+        .outgoing()
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(sent[0]["method"], "initialize");
+    say(
+        &mut p,
+        json!({ "jsonrpc": "2.0", "id": 1, "result": { "authMethods": [] } }),
+    );
+    let sent: Vec<Value> = p
+        .outgoing()
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(sent[0]["method"], "session/new");
+    say(
+        &mut p,
+        json!({ "jsonrpc": "2.0", "id": 2, "result": {
+            "sessionId": "root", "models": { "currentModelId": "fake-1" } } }),
+    );
+    let sent: Vec<Value> = p
+        .outgoing()
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(sent[0]["method"], "session/prompt");
+    assert_eq!(sent[0]["id"], 3);
+    p
+}
+
+fn usage_of(out: &[Out]) -> Vec<(u64, u64)> {
+    out.iter()
+        .filter_map(|o| match &o.kind {
+            EventKind::Usage(u) => Some((u.input_tokens, u.output_tokens)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_live_conversation_waits_after_a_turn_and_takes_the_next_prompt() {
+    let mut p = greeted(true);
+    assert!(!p.input_done());
+    say(&mut p, turn_totals(100, 10, 20_000_000));
+    let first = say(&mut p, answer(3, "end_turn"));
+    assert_eq!(
+        usage_of(&first),
+        [(100, 10)],
+        "the turn's usage is reported when it ends"
+    );
+    assert!(p.turn_done(), "the end of the turn is reported once");
+    assert!(!p.turn_done());
+    assert!(
+        !p.input_done(),
+        "the agent keeps its input: more prompts may follow"
+    );
+
+    assert!(p.send_prompt("second"));
+    let sent: Vec<Value> = p
+        .outgoing()
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["method"], "session/prompt");
+    assert_eq!(sent[0]["params"]["sessionId"], "root");
+    assert_eq!(sent[0]["params"]["prompt"][0]["text"], "second");
+    let id = sent[0]["id"].as_u64().unwrap();
+
+    say(&mut p, turn_totals(50, 5, 10_000_000));
+    let second = say(&mut p, answer(id, "end_turn"));
+    assert_eq!(
+        usage_of(&second),
+        [(50, 5)],
+        "only this turn's usage, not the running total"
+    );
+    assert!(p.turn_done());
+
+    // The end of the conversation adds no usage a second time, and one Finished.
+    let end = p.finish();
+    assert!(usage_of(&end).is_empty());
+    assert_eq!(
+        end.iter()
+            .filter(|o| matches!(o.kind, EventKind::Finished { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_single_prompt_client_is_unchanged_and_takes_no_more_prompts() {
+    let mut p = greeted(false);
+    say(&mut p, turn_totals(100, 10, 20_000_000));
+    let out = say(&mut p, answer(3, "end_turn"));
+    assert!(
+        usage_of(&out).is_empty(),
+        "usage still comes once, at the end"
+    );
+    assert!(!p.turn_done());
+    assert!(p.input_done(), "the input is closed after the one prompt");
+    assert!(!p.send_prompt("again"));
+    assert_eq!(usage_of(&p.finish()), [(100, 10)]);
+}
+
+#[test]
+fn a_prompt_cannot_be_sent_before_there_is_a_session_or_after_the_end() {
+    let mut early = AcpClient::new(ctx(), "first").with_conversation(true);
+    early.outgoing();
+    assert!(!early.send_prompt("too soon"));
+    let mut p = greeted(true);
+    say(&mut p, answer(3, "cancelled"));
+    assert!(
+        p.input_done(),
+        "a turn that did not end well ends the conversation"
+    );
+    assert!(!p.turn_done());
+    assert!(!p.send_prompt("after the end"));
+}
