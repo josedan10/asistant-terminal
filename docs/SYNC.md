@@ -172,6 +172,16 @@ web viewer (below).
 database it cannot reach or that lacks the schema. The signing keys are read from a file (they are
 public keys) and re-read every five minutes; fetching them from a URL is a later change.
 
+### Memory with sync on
+
+`rookd-bench --sync` starts a relay in the bench's own process, turns sync on in a throwaway daemon,
+waits until it is connected, then samples the daemon's memory idle and with ten sessions, against
+`[rookd_sync]` in `bench/rookd.toml`. The device token goes into the real system keychain (that is the
+code path being measured) and is removed afterwards. On a headless Linux box wrap the command in
+`bench/sync-bench.sh`, which starts a private D-Bus session with an unlocked gnome-keyring. Measured
+(2026-12-05): macOS 11.6 MB idle without sync and 15.7 MB with it; Linux (Ubuntu 24.04 container)
+7.8 MB and 10.0 MB; about +0.1 to +0.2 MB per session either way.
+
 ### Deploying the relay (Fly.io)
 
 `deploy/relay/` has the image and the app settings. Nothing secret is in them; secrets go in with
