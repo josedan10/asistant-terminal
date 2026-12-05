@@ -23,6 +23,9 @@ pub struct DaemonBudget {
 #[serde(deny_unknown_fields)]
 struct File {
     rookd: DaemonBudget,
+    /// The same daemon with sync turned on and connected.
+    #[serde(default)]
+    rookd_sync: Option<DaemonBudget>,
 }
 
 impl DaemonBudget {
@@ -31,6 +34,15 @@ impl DaemonBudget {
         Ok(toml::from_str::<File>(&text)
             .with_context(|| format!("parsing {path}"))?
             .rookd)
+    }
+
+    /// The budget for the daemon with sync on (`[rookd_sync]`).
+    pub fn load_sync(path: &str) -> Result<Self> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
+        toml::from_str::<File>(&text)
+            .with_context(|| format!("parsing {path}"))?
+            .rookd_sync
+            .with_context(|| format!("{path} has no [rookd_sync] table"))
     }
 
     fn mode(&self) -> GateMode {
@@ -52,6 +64,8 @@ pub fn median(samples: &[u64]) -> u64 {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct DaemonReport {
     pub os: String,
+    /// Whether sync was on (connected to a relay) while measuring.
+    pub sync: bool,
     pub idle_mb: f64,
     pub sessions: u32,
     pub with_sessions_mb: f64,
@@ -67,6 +81,17 @@ pub fn evaluate(
     with_sessions: u64,
     sessions: u32,
     budget: &DaemonBudget,
+) -> (DaemonReport, GateResult) {
+    evaluate_as(idle, with_sessions, sessions, budget, false)
+}
+
+/// Like [`evaluate`], recording whether sync was on.
+pub fn evaluate_as(
+    idle: u64,
+    with_sessions: u64,
+    sessions: u32,
+    budget: &DaemonBudget,
+    sync: bool,
 ) -> (DaemonReport, GateResult) {
     let idle_mb = idle as f64 / MB;
     let with_mb = with_sessions as f64 / MB;
@@ -95,6 +120,7 @@ pub fn evaluate(
     };
     let report = DaemonReport {
         os: std::env::consts::OS.into(),
+        sync,
         idle_mb,
         sessions,
         with_sessions_mb: with_mb,
@@ -149,6 +175,37 @@ mod tests {
     fn a_shrinking_daemon_is_not_negative() {
         let (r, _) = evaluate(10 * M, 9 * M, 2, &budget(true));
         assert_eq!(r.per_session_mb, 0.0);
+    }
+
+    #[test]
+    fn the_report_says_whether_sync_was_on() {
+        let (off, _) = evaluate(9 * M, 10 * M, 1, &budget(true));
+        let (on, _) = evaluate_as(9 * M, 10 * M, 1, &budget(true), true);
+        assert!(!off.sync && on.sync);
+    }
+
+    #[test]
+    fn the_sync_budget_is_its_own_table_and_is_required_to_measure_with_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let only = dir.path().join("only.toml");
+        std::fs::write(
+            &only,
+            "[rookd]\nidle_mb = 15\nper_session_mb = 2\ngate = true\nreason = \"r\"\n",
+        )
+        .unwrap();
+        let p = only.to_str().unwrap();
+        assert!(DaemonBudget::load(p).is_ok());
+        let e = DaemonBudget::load_sync(p).unwrap_err().to_string();
+        assert!(e.contains("[rookd_sync]"), "{e}");
+    }
+
+    #[test]
+    fn the_repo_sync_budget_parses_and_is_never_below_the_plain_one() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/rookd.toml");
+        let plain = DaemonBudget::load(path).unwrap();
+        let sync = DaemonBudget::load_sync(path).unwrap();
+        assert!(sync.idle_mb >= plain.idle_mb && sync.per_session_mb >= plain.per_session_mb);
+        assert!(!sync.reason.is_empty());
     }
 
     #[test]
