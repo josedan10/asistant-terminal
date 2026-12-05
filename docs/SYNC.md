@@ -230,19 +230,27 @@ lists the user's computers, and shows one computer's approvals and sessions live
 commands as the terminal viewer: **Approve once** (disabled when the request can only be denied),
 **Deny**, **Stop**, **Kill** and **Stop everything** (which asks twice).
 
-- **Sign-in.** For now the page takes an access token you paste (a password field; the page's memory
-  only, cleared as it is used, never in the URL, `localStorage` or a cookie). Reloading forgets it.
-  Signing in with GitHub or Google comes with the Supabase project's URL and key; the page does not
-  need to change shape for it.
+- **Sign-in.** With `ROOK_RELAY_WEB_SUPABASE_URL` and `ROOK_RELAY_WEB_SUPABASE_ANON_KEY` set on the
+  relay (both public by design), the page offers **Sign in with GitHub**: PKCE in the browser with
+  plain `fetch` to the project's auth API, then the authenticator code (a first sign-in shows the
+  secret to add to the app). The tokens live in the page's memory only. The one thing that crosses
+  the trip to GitHub and back is the one-time PKCE verifier, kept in `sessionStorage` and deleted as
+  it is used; the code leaves the address bar at once. After a dropped connection a **Reconnect**
+  button refreshes the session. The page reads the settings from `/config.json` (404 when not
+  configured, and then the page only offers the paste-a-token form, kept behind "Have an access token
+  instead?" when GitHub is on). Add the relay's address (`https://<relay host>/`) to Supabase's
+  redirect URLs.
 - **Strict CSP on every file:** `default-src 'none'; script-src 'self'; style-src 'self'; connect-src
-  'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src
-  'none'`, plus `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS,
-  `Cross-Origin-Opener-Policy: same-origin`, a locked-down `Permissions-Policy` and
-  `Cache-Control: no-store`. No inline script or style, no `eval`, no third-party content.
+  'self'` (plus the one Supabase origin when sign-in is configured, validated as a bare `https` origin
+  so nothing else can be injected into the policy); `img-src 'self'; base-uri 'none'; form-action
+  'none'; frame-ancestors 'none'; object-src 'none'`, plus `nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, HSTS, `Cross-Origin-Opener-Policy: same-origin`, a locked-down
+  `Permissions-Policy` and `Cache-Control: no-store`. No inline script or style, no `eval`, no
+  third-party content.
 - **Text from agents is never markup.** Every string is put on the page with `textContent` after
   control and bidirectional-override characters are replaced.
 - **Checked by tests:** `crates/rook-relay/tests/web.rs` (headers, the policy, no inline script, no
-  `innerHTML`/`eval`/storage in the scripts, every referenced file is served) and `apps/web/test`
+  `innerHTML`/`eval`/`localStorage` in the scripts, `sessionStorage` only in `auth.js`, every referenced file is served) and `apps/web/test`
   (board folding, the connection, rendering hostile text, commands and refusals).
 
 ## Which folders viewers may see (the project registry)

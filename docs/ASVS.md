@@ -113,12 +113,12 @@ parts that do not exist yet (sign-in with GitHub or Google on the desktop and we
 
 ## Known gaps, in order of how much they matter
 
-1. **Desktop and CLI sign-in** are not built (needs the Supabase URL and anon key); until then the
-   terminal viewer takes a token you paste and a computer pairs with a code from a signed-in session.
-2. **Web viewer sign-in**: the page takes a pasted token for now (memory only); signing in with GitHub
-   or Google is Open for the same reason as item 1. The relay does not check the WebSocket's
-   `Origin`; that is safe because the token travels in the first frame, never in a cookie, so another
-   site cannot ride a signed-in browser.
+1. **Desktop sign-in** is not built yet (the terminal viewer has `rook-remote login`); until then a
+   computer pairs with a code from a signed-in session.
+2. **Web viewer sign-in** works when the relay is given the Supabase URL and anon key (GitHub, then
+   TOTP). Google is not offered, and the page keeps the pasted-token form as a fallback. The relay
+   does not check the WebSocket's `Origin`; that is safe because the token travels in the first
+   frame, never in a cookie, so another site cannot ride a signed-in browser.
 3. **JWKS from a URL** is not implemented; the file is re-read every five minutes.
 4. **Audit retention** on the relay has no policy.
 5. **Memory with sync on** is not measured separately yet; the budget gate covers the desktop with sync
