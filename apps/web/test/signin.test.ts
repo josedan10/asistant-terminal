@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { start } from "../site/app.js";
 import { Auth } from "../site/auth.js";
 import { FakeSocket, WS } from "./fake.js";
@@ -83,7 +83,8 @@ describe("signing in with GitHub", () => {
     const { nav } = boot(enrolled);
     expect(document.querySelector("details form")).not.toBeNull();
     byText("Sign in with GitHub").click();
-    await flush();
+    // The challenge is hashed with WebCrypto, which can take longer than a tick.
+    await vi.waitFor(() => expect(nav.assigned).toHaveLength(1));
     const url = new URL(nav.assigned[0] as string);
     expect(url.origin + url.pathname).toBe("https://abc.supabase.co/auth/v1/authorize");
     expect(url.searchParams.get("redirect_to")).toBe("https://relay.example/");
