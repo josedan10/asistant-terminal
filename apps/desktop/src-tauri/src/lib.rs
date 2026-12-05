@@ -146,6 +146,16 @@ async fn session_launch(launch: oneshot::Launch) -> Result<serde_json::Value, St
         .map_err(|e| e.to_string())?
 }
 
+/// The next message of a conversation that is waiting for one (`sessions.reply`).
+#[tauri::command]
+async fn session_reply(session_id: String, text: String) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sessions.reply",
+        serde_json::json!({ "sessionId": session_id, "text": text }),
+    )
+    .await
+}
+
 /// Re-read an agent's plan usage now (`usage.refresh`): Claude makes one tiny request, Codex
 /// reads its own log.
 #[tauri::command]
@@ -455,6 +465,7 @@ pub fn run() {
             session_stop,
             session_restart,
             session_launch,
+            session_reply,
             worktrees_list,
             usage_refresh,
             models_list,

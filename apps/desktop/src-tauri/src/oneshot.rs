@@ -64,6 +64,9 @@ pub struct Launch {
     pub worktree: bool,
     #[serde(default)]
     pub base: Option<String>,
+    /// Keep the session open between turns, so it can be replied to (Claude Code only).
+    #[serde(default)]
+    pub conversation: bool,
 }
 
 /// `sessions.start` params for a launch running in `cwd`.
@@ -81,6 +84,9 @@ pub fn start_params(l: &Launch, cwd: &str) -> Value {
     });
     if let Some(m) = l.model.as_ref().filter(|m| !m.is_empty()) {
         p["model"] = m.clone().into();
+    }
+    if l.conversation {
+        p["conversation"] = true.into();
     }
     p
 }
@@ -178,6 +184,27 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_asks_for_a_conversation_only_when_it_wants_one() {
+        let mut l = Launch {
+            adapter: "claude".into(),
+            prompt: "hi".into(),
+            dir: "/w".into(),
+            model: None,
+            worktree: false,
+            base: None,
+            conversation: false,
+        };
+        assert!(start_params(&l, "/w").get("conversation").is_none());
+        l.conversation = true;
+        assert_eq!(start_params(&l, "/w")["conversation"], json!(true));
+        // The launcher's JSON may leave it out.
+        let parsed: Launch =
+            serde_json::from_value(json!({ "adapter": "codex", "prompt": "p", "dir": "/w" }))
+                .unwrap();
+        assert!(!parsed.conversation);
+    }
+
+    #[test]
     fn always_allow_writes_the_rule_before_answering() {
         let calls = resolve_calls("a1", true, Some("Edit"));
         let methods: Vec<_> = calls.iter().map(|c| c.0).collect();
@@ -269,6 +296,7 @@ mod tests {
             model: Some("claude-sonnet-5-5".into()),
             worktree,
             base: None,
+            conversation: false,
         }
     }
 
