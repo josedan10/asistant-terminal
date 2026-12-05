@@ -341,3 +341,110 @@ fn garbage_lines_report_once_and_threads_start_once() {
         matches!(&top[0].kind, EventKind::Error { message } if message.starts_with("Reconnecting"))
     );
 }
+
+const THREAD: &str = "01a2236b-270c-7082-bcbb-3c7edd7af053";
+
+#[test]
+fn the_next_turn_resumes_the_thread_with_the_same_model_and_sandbox() {
+    use rook_adapters::codex::resume_argv;
+    let first = argv(
+        "codex",
+        "write a test",
+        Some("gpt-5"),
+        Sandbox::WorkspaceWrite,
+    );
+    let next = resume_argv(&first, THREAD, "now fix it").unwrap();
+    assert_eq!(
+        next,
+        [
+            "codex",
+            "exec",
+            "resume",
+            "--json",
+            "--skip-git-repo-check",
+            "-c",
+            "sandbox_mode=\"workspace-write\"",
+            "--model",
+            "gpt-5",
+            THREAD,
+            "--",
+            "now fix it"
+        ]
+    );
+    // Read-only stays read-only, and no model means none is passed.
+    let ro = resume_argv(&argv("codex", "x", None, Sandbox::ReadOnly), THREAD, "y").unwrap();
+    assert!(ro.contains(&"sandbox_mode=\"read-only\"".to_string()));
+    assert!(!ro.contains(&"--model".to_string()));
+    // The prompt follows `--`, so a prompt that looks like a flag is still only a prompt.
+    let odd = resume_argv(&first, THREAD, "--dangerously-bypass-approvals-and-sandbox").unwrap();
+    let dashes = odd.iter().position(|a| a == "--").unwrap();
+    assert_eq!(
+        odd[dashes + 1],
+        "--dangerously-bypass-approvals-and-sandbox"
+    );
+    assert_eq!(dashes + 2, odd.len());
+}
+
+#[test]
+fn a_resume_is_refused_for_anything_this_adapter_did_not_build() {
+    use rook_adapters::codex::resume_argv;
+    let first = argv("codex", "x", None, Sandbox::ReadOnly);
+    for bad in [
+        "--dangerously-bypass-approvals-and-sandbox",
+        "not-a-uuid",
+        "01a2236b-270c-7082-bcbb-3c7edd7af05",
+        "",
+    ] {
+        assert!(resume_argv(&first, bad, "y").is_none(), "{bad:?}");
+    }
+    let v = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+    // Not an `exec` run, no sandbox, or a sandbox this adapter never offers.
+    assert!(resume_argv(&v("codex review x"), THREAD, "y").is_none());
+    assert!(resume_argv(&v("codex exec --json -- x"), THREAD, "y").is_none());
+    assert!(
+        resume_argv(
+            &v("codex exec --sandbox danger-full-access -- x"),
+            THREAD,
+            "y"
+        )
+        .is_none()
+    );
+    assert!(resume_argv(&[], THREAD, "y").is_none());
+}
+
+#[test]
+fn the_parser_remembers_the_thread_to_resume_but_only_a_real_id() {
+    let id = |line: &str| {
+        let mut p = CodexParser::new(ctx());
+        assert_eq!(p.resume_id(), None, "nothing before the thread starts");
+        p.feed(line);
+        p.resume_id()
+    };
+    let started = |t: &str| format!(r#"{{"type":"thread.started","thread_id":"{t}"}}"#);
+    assert_eq!(id(&started(THREAD)).as_deref(), Some(THREAD));
+    for bad in ["--ignore-rules", "a b", "x;y", ""] {
+        assert_eq!(id(&started(bad)), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn a_later_turn_does_not_count_the_whole_threads_log_total_again() {
+    let stream = lines("cancel-sigint");
+    let log = lines("rollout-cancel-sigint");
+    let tokens = |continuation: bool| {
+        let mut p = CodexParser::new(ctx());
+        if continuation {
+            p.set_continuation();
+        }
+        let mut out: Vec<Out> = stream.iter().flat_map(|l| p.feed(l)).collect();
+        for l in &log {
+            p.feed_log(l);
+        }
+        out.extend(p.finish());
+        usage(&out).len()
+    };
+    // A first turn that was cancelled still gets its usage from the log...
+    assert_eq!(tokens(false), 1);
+    // ...but a later one would count the earlier turns too, so it records none.
+    assert_eq!(tokens(true), 0);
+}

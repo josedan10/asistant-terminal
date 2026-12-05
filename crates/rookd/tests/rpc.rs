@@ -928,8 +928,8 @@ async fn replies_and_conversations_are_validated() {
     assert!(r["error"].is_object(), "{r}");
     h.call("sessions.stop", json!({ "sessionId": id })).await;
 
-    // Only the claude adapter can start one for now.
-    let mut p = json!({ "adapter": "codex", "prompt": "hi", "cwd": dir, "conversation": true });
+    // Only the claude and codex adapters can start one for now.
+    let mut p = json!({ "adapter": "grok", "prompt": "hi", "cwd": dir, "conversation": true });
     assert_eq!(
         code(&h.call("sessions.start", p.clone()).await),
         INVALID_PARAMS

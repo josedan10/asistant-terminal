@@ -39,8 +39,11 @@ export function SessionDetail({
   const card = useBoard(store, (s) => s.cards.get(id));
   const [tab, setTab] = useState<Tab>("timeline");
   const live = card ? !ended(card.state) : false;
-  // A Claude Code conversation between turns: the next message goes here.
-  const waiting = card?.state === "waiting_input" && card.agent === "claude" && !card.parentId;
+  // A Claude Code or Codex conversation between turns: the next message goes here.
+  const waiting =
+    card?.state === "waiting_input" &&
+    (card.agent === "claude" || card.agent === "codex") &&
+    !card.parentId;
   const tabButton = (t: Tab, label: string) => (
     <button
       type="button"

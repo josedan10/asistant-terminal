@@ -59,6 +59,45 @@ pub fn argv(program: &str, prompt: &str, model: Option<&str>, sandbox: Sandbox) 
     v
 }
 
+/// The argv for the next turn of a conversation: `codex exec resume` on the thread, with the same
+/// model and the same sandbox as the first turn. `exec resume` takes no `--sandbox` flag, so the
+/// sandbox is pinned with a config override instead; it is never wider than what was chosen at
+/// the start. `None` when `argv` is not a run this adapter built, or the thread id is not a UUID.
+pub fn resume_argv(argv: &[String], thread_id: &str, prompt: &str) -> Option<Vec<String>> {
+    if !crate::is_uuid(thread_id) || argv.get(1).map(String::as_str) != Some("exec") {
+        return None;
+    }
+    let value_after = |flag: &str| {
+        argv.iter()
+            .position(|a| a == flag)
+            .and_then(|i| argv.get(i + 1))
+    };
+    let sandbox = match value_after("--sandbox").map(String::as_str) {
+        Some("read-only") => Sandbox::ReadOnly,
+        Some("workspace-write") => Sandbox::WorkspaceWrite,
+        _ => return None,
+    };
+    let mut v: Vec<String> = [
+        argv.first()?.as_str(),
+        "exec",
+        "resume",
+        "--json",
+        "--skip-git-repo-check",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    v.extend([
+        "-c".to_string(),
+        format!("sandbox_mode=\"{}\"", sandbox.as_str()),
+    ]);
+    if let Some(m) = value_after("--model") {
+        v.extend(["--model".to_string(), m.clone()]);
+    }
+    v.extend([thread_id.to_string(), "--".to_string(), prompt.to_string()]);
+    Some(v)
+}
+
 /// Token totals as Codex reports them.
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Tokens {
@@ -114,6 +153,8 @@ pub struct CodexParser {
     last_message: Option<String>,
     reported_garbage: bool,
     pub(crate) log: crate::codex_log::LogFacts,
+    /// A later turn of a conversation (see [`StreamParser::set_continuation`]).
+    continuation: bool,
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -188,6 +229,7 @@ impl CodexParser {
             last_message: None,
             reported_garbage: false,
             log: Default::default(),
+            continuation: false,
         }
     }
 
@@ -316,7 +358,14 @@ impl StreamParser for CodexParser {
     fn finish(&mut self) -> Vec<Out> {
         let mut out = self.log_plans();
         let model = self.log.model.clone();
-        let tokens = self.stream_usage.or(self.log.total);
+        // The session log's total covers the whole thread. After a resume it would count earlier
+        // turns again, so a later turn that ended without reporting its own usage records none.
+        let from_log = if self.continuation {
+            None
+        } else {
+            self.log.total
+        };
+        let tokens = self.stream_usage.or(from_log);
         if let Some(t) = tokens {
             out.push(self.root(EventKind::Usage(t.usage(model))));
         }
@@ -327,6 +376,14 @@ impl StreamParser for CodexParser {
 
     fn log_key(&self) -> Option<String> {
         self.thread_id.clone()
+    }
+
+    fn resume_id(&self) -> Option<String> {
+        self.thread_id.clone().filter(|id| crate::is_uuid(id))
+    }
+
+    fn set_continuation(&mut self) {
+        self.continuation = true;
     }
 
     fn feed_log(&mut self, line: &str) {

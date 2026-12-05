@@ -22,6 +22,16 @@ pub const SUPPORTED_AGENTS: [AgentKind; 8] = [
     AgentKind::Antigravity,
 ];
 
+/// A UUID in its usual 8-4-4-4-12 hex form. The conversation ids agents report end up on a command
+/// line, so anything else, a flag included, is never passed on.
+pub fn is_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
 /// One normalized event, addressed to the Rook session it belongs to (the root session or a
 /// subagent's child session). `rookd` stamps the agent kind and the time.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,6 +86,10 @@ pub trait StreamParser: Send {
     fn resume_id(&self) -> Option<String> {
         None
     }
+
+    /// This process is a later turn of a conversation: facts the agent keeps for the whole
+    /// conversation (a session log's running total) already include earlier turns.
+    fn set_continuation(&mut self) {}
 
     /// The conversation is over: `rookd` closes stdin so the agent can exit.
     fn input_done(&self) -> bool {
