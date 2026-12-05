@@ -51,7 +51,7 @@ pub fn run(
     let url = client.authorize_url("github", &loopback.redirect_uri(), &pkce.challenge);
     let _ = writeln!(out, "Open this address to sign in with GitHub:\n{url}");
     if opts.open_browser {
-        open_browser(&url);
+        rook_auth::browser::open(&url);
     }
     let _ = writeln!(out, "Waiting for the browser...");
     let code = loopback.wait_for_code(opts.timeout)?;
@@ -99,21 +99,4 @@ fn second_factor(
         }
     }
     Err(LoginError::TooManyTries)
-}
-
-/// Best effort: the address is already printed, so a failure here costs nothing.
-fn open_browser(url: &str) {
-    let (program, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
-        ("open", vec![url])
-    } else if cfg!(windows) {
-        ("rundll32", vec!["url.dll,FileProtocolHandler", url])
-    } else {
-        ("xdg-open", vec![url])
-    };
-    let _ = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
 }

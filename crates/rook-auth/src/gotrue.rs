@@ -61,6 +61,8 @@ impl fmt::Debug for Enrollment {
 
 pub struct Client {
     base: String,
+    /// The project URL, for the data API next to the auth API.
+    pub(crate) root: String,
     anon_key: String,
     agent: ureq::Agent,
 }
@@ -97,6 +99,7 @@ impl Client {
             .into();
         Ok(Self {
             base: format!("{url}/auth/v1"),
+            root: url.to_string(),
             anon_key: anon_key.trim().to_string(),
             agent,
         })
@@ -180,24 +183,45 @@ impl Client {
     }
 
     fn post(&self, path: &str, bearer: Option<&str>, body: &Value) -> Result<Value, AuthError> {
-        let mut req = self
-            .agent
-            .post(format!("{}{path}", self.base))
-            .header("apikey", &self.anon_key);
+        self.post_at(&format!("{}{path}", self.base), bearer, body)
+    }
+
+    fn get(&self, path: &str, bearer: &str) -> Result<Value, AuthError> {
+        self.get_at(&format!("{}{path}", self.base), bearer)
+    }
+
+    pub(crate) fn post_at(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        body: &Value,
+    ) -> Result<Value, AuthError> {
+        let mut req = self.agent.post(url).header("apikey", &self.anon_key);
         if let Some(t) = bearer {
             req = req.header("authorization", format!("Bearer {t}"));
         }
         read(req.send_json(body))
     }
 
-    fn get(&self, path: &str, bearer: &str) -> Result<Value, AuthError> {
+    pub(crate) fn get_at(&self, url: &str, bearer: &str) -> Result<Value, AuthError> {
         read(
             self.agent
-                .get(format!("{}{path}", self.base))
+                .get(url)
                 .header("apikey", &self.anon_key)
                 .header("authorization", format!("Bearer {bearer}"))
                 .call(),
         )
+    }
+
+    /// End this session on the server (its refresh token stops working). Best effort: the caller
+    /// forgets its copy either way.
+    pub fn sign_out(&self, access_token: &str) {
+        let _ = self
+            .agent
+            .post(format!("{}/logout?scope=local", self.base))
+            .header("apikey", &self.anon_key)
+            .header("authorization", format!("Bearer {access_token}"))
+            .send_empty();
     }
 }
 
