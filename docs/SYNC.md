@@ -172,6 +172,34 @@ web viewer (below).
 database it cannot reach or that lacks the schema. The signing keys are read from a file (they are
 public keys) and re-read every five minutes; fetching them from a URL is a later change.
 
+### Deploying the relay (Fly.io)
+
+`deploy/relay/` has the image and the app settings. Nothing secret is in them; secrets go in with
+`fly secrets`, and only you handle the values.
+
+```sh
+# once: pick a unique app name and fill both <project-ref> placeholders in deploy/relay/fly.toml
+fly apps create <your-app-name>
+fly secrets set --app <your-app-name> \
+  ROOK_RELAY_DATABASE_URL='<service connection string, from your password manager>' \
+  ROOK_RELAY_WEB_SUPABASE_ANON_KEY='<anon public key>' \
+  ROOK_JWKS_JSON="$(base64 < jwks.json)"
+# every deploy, from the repository root
+fly deploy . --config deploy/relay/fly.toml --dockerfile deploy/relay/Dockerfile
+```
+
+- **Image:** built from the lockfile with the pinned toolchain, then copied onto a distroless base
+  (no shell) that runs as a non-root user. Both base images are pinned by digest.
+- **Machine:** one always-on `shared-cpu-1x` with 256 MB (computers hold WebSockets open, so it is
+  never stopped for being idle); HTTPS is forced; `/healthz` is the health check.
+- **Keys:** the JWKS is mounted as a file from a secret and re-read every five minutes, so rotating a
+  signing key is `fly secrets set ROOK_JWKS_JSON=...` with the new file.
+- **Client addresses:** `fly-client-ip` is trusted because Fly's proxy sets it and strips copies.
+- **Supabase dashboard:** add `https://<your-app-name>.fly.dev/` to the redirect URLs for the web page.
+
+`tools/checks/test/deploy.test.ts` keeps these files honest: digests pinned, non-root, no secrets in
+the file, only real relay settings, the port and key path agreeing between the image and the app.
+
 ## The terminal viewer (`rook-remote`)
 
 `rook-remote` watches a computer and answers its approvals from any terminal.
