@@ -4,6 +4,8 @@ How a computer's daemon and its owner's viewers (phone, web page, CLI) meet thro
 The computer only makes an outbound connection. See `REMOTE_AND_MOBILE.md` for the product goal and
 `SECURITY.md` for the threat model.
 
+> First time against a real Supabase project? Follow [FIRST_RUN.md](FIRST_RUN.md).
+
 ## Roles
 
 - **daemon**: `rookd` on a computer. Authenticates with a **device token** (issued at pairing, only its
