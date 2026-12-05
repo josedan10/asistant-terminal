@@ -928,16 +928,10 @@ async fn replies_and_conversations_are_validated() {
     assert!(r["error"].is_object(), "{r}");
     h.call("sessions.stop", json!({ "sessionId": id })).await;
 
-    // Only the claude and codex adapters can start one for now.
-    let mut p = json!({ "adapter": "grok", "prompt": "hi", "cwd": dir, "conversation": true });
-    assert_eq!(
-        code(&h.call("sessions.start", p.clone()).await),
-        INVALID_PARAMS
-    );
-    p["conversation"] = json!(true);
-    p["adapter"] = serde_json::Value::Null;
-    p["command"] = json!(["sleep", "30"]);
-    p["agent"] = json!("generic");
+    // Only a structured session can be a conversation, not a PTY one.
+    let p = json!({
+        "agent": "generic", "command": ["sleep", "30"], "cwd": dir, "conversation": true
+    });
     assert_eq!(code(&h.call("sessions.start", p).await), INVALID_PARAMS);
     h.ctx.bus.store().close().await;
 }

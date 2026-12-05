@@ -96,12 +96,28 @@ impl Adapter {
         }
     }
 
+    /// Whether one process serves the whole conversation and takes each reply as another prompt
+    /// (ACP), instead of a new process per turn that resumes the agent's own conversation.
+    pub fn live_conversation(self) -> bool {
+        matches!(self, Adapter::Grok)
+    }
+
     /// `servers` reach ACP agents through the protocol; the others got them on the command line.
-    fn parser(self, ctx: Context, prompt: &str, servers: Vec<McpServer>) -> Box<dyn StreamParser> {
+    fn parser(
+        self,
+        ctx: Context,
+        prompt: &str,
+        servers: Vec<McpServer>,
+        conversation: bool,
+    ) -> Box<dyn StreamParser> {
         match self {
             Adapter::Claude => Box::new(claude::ClaudeParser::new(ctx)),
             Adapter::Codex => Box::new(codex::CodexParser::new(ctx)),
-            Adapter::Grok => Box::new(acp::AcpClient::new(ctx, prompt).with_mcp_servers(servers)),
+            Adapter::Grok => Box::new(
+                acp::AcpClient::new(ctx, prompt)
+                    .with_mcp_servers(servers)
+                    .with_conversation(conversation),
+            ),
         }
     }
 
@@ -206,6 +222,11 @@ pub struct Live {
     conversation: bool,
     /// The agent's own id for the conversation, which the next turn resumes.
     resume: Mutex<Option<String>>,
+    /// A live conversation (one process, several prompts): where the next prompt goes.
+    prompt_tx: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+    /// Whether this session currently holds the machine awake (a conversation waiting for a reply
+    /// does not, so an idle one never keeps a laptop from sleeping).
+    holding_awake: AtomicBool,
 }
 
 impl Waiting for Live {
@@ -450,6 +471,9 @@ impl Manager {
         let (Some(adapter), true) = (live.adapter, live.conversation) else {
             return Err(SessionError::NoConversation(id.into()));
         };
+        if adapter.live_conversation() {
+            return self.reply_live(live, text).await;
+        }
         let resume = lock(&live.resume)
             .clone()
             .ok_or_else(|| SessionError::NoConversation(id.into()))?;
@@ -486,6 +510,49 @@ impl Manager {
                 Err(e)
             }
         }
+    }
+
+    /// A reply to a conversation whose agent is still running: the next prompt goes to it.
+    async fn reply_live(&self, live: Arc<Live>, text: &str) -> Result<Arc<Live>, SessionError> {
+        let id = live.id.clone();
+        // Claim the turn so two replies at once cannot both send one.
+        if live.state() != SessionState::WaitingInput
+            || lock(&live.machine).to(SessionState::Running).is_err()
+        {
+            return Err(SessionError::NotWaiting(id));
+        }
+        let user = EventKind::Message {
+            role: rook_protocol::Role::User,
+            text: text.chars().take(MESSAGE_MAX).collect(),
+        };
+        Self::publish(&self.bus, &id, live.agent, user).await;
+        Self::publish(
+            &self.bus,
+            &id,
+            live.agent,
+            EventKind::State {
+                state: SessionState::Running,
+            },
+        )
+        .await;
+        if !live.holding_awake.swap(true, Ordering::SeqCst) {
+            self.awake.session_started();
+        }
+        let sent = lock(&live.prompt_tx)
+            .clone()
+            .is_some_and(|tx| tx.send(text.to_string()).is_ok());
+        if !sent {
+            // The agent is gone or not listening: it is waiting for a reply it cannot take.
+            let back = lock(&live.machine).to(SessionState::WaitingInput);
+            if let Ok(state) = back {
+                Self::publish(&self.bus, &id, live.agent, EventKind::State { state }).await;
+            }
+            if live.holding_awake.swap(false, Ordering::SeqCst) {
+                self.awake.session_ended();
+            }
+            return Err(SessionError::NotWaiting(id));
+        }
+        Ok(live)
     }
 
     async fn launch(
@@ -560,6 +627,8 @@ impl Manager {
                 Launch::Conversation { resume } => resume.clone(),
                 Launch::Single => None,
             }),
+            prompt_tx: Mutex::new(None),
+            holding_awake: AtomicBool::new(true),
         });
         lock(&self.sessions).insert(id.clone(), live.clone());
         self.awake.session_started();
@@ -593,7 +662,12 @@ impl Manager {
                     bus: self.bus.clone(),
                     agent: req.agent,
                     adapter,
-                    parser: adapter.parser(ctx, req.prompt.as_deref().unwrap_or_default(), servers),
+                    parser: adapter.parser(
+                        ctx,
+                        req.prompt.as_deref().unwrap_or_default(),
+                        servers,
+                        !matches!(mode, Launch::Single),
+                    ),
                     stdout,
                     stdin: agent_stdin,
                     env: log_env.unwrap_or_default(),
@@ -601,6 +675,7 @@ impl Manager {
                     approvals: self.approvals.clone(),
                     policy: self.policy.clone(),
                     continuing,
+                    awake: self.awake.clone(),
                 }))
             }
             _ => None,
@@ -669,7 +744,9 @@ impl Manager {
             }
             // send_replace: stores the value even when nobody is subscribed yet.
             live.exited.send_replace(Some(live.state()));
-            awake.session_ended();
+            if live.holding_awake.swap(false, Ordering::SeqCst) {
+                awake.session_ended();
+            }
             tracing::info!(session = %live.id, state = ?live.state(), "session ended");
         });
     }
@@ -701,6 +778,10 @@ impl Manager {
     /// End a conversation that is waiting for a reply: there is no process to stop, so it just
     /// becomes Stopped. Returns whether that was the case.
     async fn end_waiting(&self, live: &Live) -> bool {
+        // An agent that is still running (a live conversation) is stopped like any other session.
+        if live.exited.borrow().is_none() {
+            return false;
+        }
         let moved = {
             let mut m = lock(&live.machine);
             if m.state() != SessionState::WaitingInput {
@@ -733,6 +814,8 @@ impl Manager {
         let mut exited = live.exited.subscribe();
         let _ =
             tokio::time::timeout(Duration::from_secs(5), exited.wait_for(Option::is_some)).await;
+        // A conversation that was between turns as the process ended is stopped for good too.
+        self.end_waiting(&live).await;
         Ok(level)
     }
 
@@ -896,6 +979,7 @@ struct Wiring {
     policy: PolicyHandle,
     /// A later turn of a conversation: the card already exists, so a second `Started` is dropped.
     continuing: bool,
+    awake: Arc<KeepAwake>,
 }
 
 type SharedStdin = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
@@ -980,10 +1064,12 @@ fn spawn_parser(mut w: Wiring) -> std::thread::JoinHandle<()> {
             }
         };
         let stdin: SharedStdin = Arc::new(Mutex::new(w.stdin.take()));
-        let mut parser = std::mem::replace(&mut w.parser, Box::new(NoParser));
+        let mut first = std::mem::replace(&mut w.parser, Box::new(NoParser));
         if continuing {
-            parser.set_continuation();
+            first.set_continuation();
         }
+        // Shared so a live conversation's next prompt can be queued while this thread reads.
+        let shared: Arc<Mutex<Box<dyn StreamParser>>> = Arc::new(Mutex::new(first));
         let stdout = std::mem::replace(&mut w.stdout, Box::new(std::io::empty()));
         let mut closed = false;
         let mut talk = |parser: &mut Box<dyn StreamParser>| {
@@ -1006,11 +1092,66 @@ fn spawn_parser(mut w: Wiring) -> std::thread::JoinHandle<()> {
                 });
             }
         };
-        talk(&mut parser);
+        // A live conversation takes its next prompts here: each is queued on the parser and the
+        // request it produces is written to the agent.
+        if w.live.conversation && w.adapter.live_conversation() {
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            *lock(&w.live.prompt_tx) = Some(tx);
+            let (shared, stdin, live) = (shared.clone(), stdin.clone(), w.live.clone());
+            let (bus, rt) = (w.bus.clone(), rt.clone());
+            std::thread::spawn(move || {
+                for text in rx {
+                    let lines = {
+                        let mut p = lock(&shared);
+                        if p.send_prompt(&text) {
+                            p.outgoing()
+                        } else {
+                            Vec::new()
+                        }
+                    };
+                    if lines.is_empty() {
+                        // The agent could not take it: the conversation is waiting again.
+                        let back = lock(&live.machine).to(SessionState::WaitingInput);
+                        if let Ok(state) = back {
+                            rt.block_on(Manager::publish(
+                                &bus,
+                                &live.id,
+                                live.agent,
+                                EventKind::State { state },
+                            ));
+                        }
+                    }
+                    for line in lines {
+                        write_line(&stdin, &line);
+                    }
+                }
+            });
+        }
+        talk(&mut lock(&shared));
         for_each_line(stdout, |line| {
+            let mut parser = lock(&shared);
             publish(parser.feed(line));
             talk(&mut parser);
+            if parser.turn_done() {
+                // The turn ended and the agent waits for the next prompt: it is waiting for the
+                // person, and holds nothing awake meanwhile.
+                let moved = lock(&w.live.machine).to(SessionState::WaitingInput);
+                if let Ok(state) = moved {
+                    rt.block_on(Manager::publish(
+                        &bus,
+                        &w.live.id,
+                        agent,
+                        EventKind::State { state },
+                    ));
+                    if w.live.holding_awake.swap(false, Ordering::SeqCst) {
+                        w.awake.session_ended();
+                    }
+                }
+            }
         });
+        // The process is gone: no more prompts, so the queue's thread can end.
+        *lock(&w.live.prompt_tx) = None;
+        let mut parser = lock(&shared);
         if let Some(path) = parser
             .log_key()
             .and_then(|key| w.adapter.session_log(&w.env, &key))
