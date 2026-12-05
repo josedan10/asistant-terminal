@@ -1,15 +1,29 @@
 import { Board } from "./board.js";
 import { Viewer } from "./client.js";
-import { approvalsList, boardTable, computersList, killSwitch, signInForm } from "./view.js";
+import {
+  approvalsList,
+  boardTable,
+  codeForm,
+  computersList,
+  killSwitch,
+  signInForm,
+} from "./view.js";
 
 /** @typedef {import("@rook/protocol").ComputerInfo} ComputerInfo */
 /** @typedef {import("@rook/protocol").RemoteCommand} RemoteCommand */
 
 /**
  * Wire the page. Everything the browser provides is passed in so a test can supply its own.
- * @param {{ doc: Document, url: string, WebSocketImpl?: typeof WebSocket, now?: () => number }} env
+ * `auth` is present when the relay has GitHub sign-in configured; `page` is the browser's address
+ * bar (its `location` and `history`).
+ * @param {{ doc: Document, url: string, WebSocketImpl?: typeof WebSocket, now?: () => number,
+ *   auth?: import("./auth.js").Auth | null,
+ *   page?: { origin: string, pathname: string, search: string, assign: (u: string) => void,
+ *     replace: (u: string) => void } }} env
  */
-export function start({ doc, url, WebSocketImpl, now = Date.now }) {
+export function start({ doc, url, WebSocketImpl, now = Date.now, auth = null, page }) {
+  /** @type {import("./auth.js").Session | null} */
+  let session = null;
   const app = /** @type {HTMLElement} */ (doc.getElementById("app"));
   const status = /** @type {HTMLElement} */ (doc.getElementById("status"));
   /** @type {Viewer | null} */
@@ -72,12 +86,81 @@ export function start({ doc, url, WebSocketImpl, now = Date.now }) {
     );
   };
 
+  /** @param {unknown} e */
+  const why = (e) => (e instanceof Error ? e.message : String(e));
+
   const signedOut = () => {
     viewer = null;
     computers = [];
     selected = null;
     board = new Board();
-    app.replaceChildren(signInForm(doc, connect));
+    /** @type {{ onGithub?: () => void, onReconnect?: () => void }} */
+    const options = {};
+    if (auth && page) {
+      options.onGithub = async () => {
+        try {
+          say("Going to GitHub…");
+          page.assign(await auth.githubUrl(`${page.origin}/`));
+        } catch (e) {
+          say(`Could not start sign-in: ${why(e)}`);
+        }
+      };
+    }
+    if (auth && session) {
+      options.onReconnect = async () => {
+        try {
+          say("Reconnecting…");
+          session = await auth.refresh(session?.refreshToken ?? "");
+          connect(session.accessToken);
+        } catch (e) {
+          session = null;
+          say(`Please sign in again: ${why(e)}`);
+          signedOut();
+        }
+      };
+    }
+    app.replaceChildren(signInForm(doc, connect, options));
+  };
+
+  /** The second step: an authenticator code, after GitHub. */
+  const secondFactor = async () => {
+    if (!auth || !session) return;
+    /** @type {{ secret: string, uri: string } | null} */
+    let enrollment = null;
+    let factor = await auth.verifiedTotp(session.accessToken);
+    if (!factor) {
+      const e = await auth.enroll(session.accessToken);
+      factor = e.factorId;
+      enrollment = { secret: e.secret, uri: e.uri };
+    }
+    const factorId = factor;
+    say("Enter the code from your authenticator app.");
+    app.replaceChildren(
+      codeForm(doc, enrollment, async (code) => {
+        try {
+          session = await auth.verify(session?.accessToken ?? "", factorId, code);
+          connect(session.accessToken);
+        } catch (e) {
+          say(`That did not work: ${why(e)}`);
+        }
+      }),
+    );
+  };
+
+  /** GitHub sent the browser back with a one-time code. @param {string} code */
+  const finishGithub = async (code) => {
+    if (!auth || !page) return;
+    // Take the code out of the address bar before anything else.
+    page.replace(page.pathname);
+    say("Finishing sign-in…");
+    try {
+      session = await auth.finish(code);
+      await secondFactor();
+    } catch (e) {
+      session = null;
+      say(`Sign-in failed: ${why(e)}`);
+      signedOut();
+    }
   };
 
   /** @param {string} token */
@@ -106,5 +189,14 @@ export function start({ doc, url, WebSocketImpl, now = Date.now }) {
     });
   };
 
-  signedOut();
+  const params = new URLSearchParams(page?.search ?? "");
+  const code = params.get("code");
+  if (auth && page && code) {
+    finishGithub(code);
+  } else {
+    if (page && params.get("error_description")) {
+      say(`GitHub sign-in did not finish: ${params.get("error_description")?.slice(0, 160)}`);
+    }
+    signedOut();
+  }
 }
