@@ -82,7 +82,7 @@ impl Adapter {
     }
 
     /// The command line for the next turn of a conversation, or `None` for an agent that cannot
-    /// be resumed yet (only Claude Code can).
+    /// be resumed yet (Claude Code and Codex can).
     pub fn resume_argv(
         self,
         argv: &[String],
@@ -91,7 +91,8 @@ impl Adapter {
     ) -> Option<Vec<String>> {
         match self {
             Adapter::Claude => claude::resume_argv(argv, session_id, prompt),
-            Adapter::Codex | Adapter::Grok => None,
+            Adapter::Codex => codex::resume_argv(argv, session_id, prompt),
+            Adapter::Grok => None,
         }
     }
 
@@ -980,6 +981,9 @@ fn spawn_parser(mut w: Wiring) -> std::thread::JoinHandle<()> {
         };
         let stdin: SharedStdin = Arc::new(Mutex::new(w.stdin.take()));
         let mut parser = std::mem::replace(&mut w.parser, Box::new(NoParser));
+        if continuing {
+            parser.set_continuation();
+        }
         let stdout = std::mem::replace(&mut w.stdout, Box::new(std::io::empty()));
         let mut closed = false;
         let mut talk = |parser: &mut Box<dyn StreamParser>| {
