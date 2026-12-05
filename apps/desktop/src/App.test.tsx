@@ -231,7 +231,11 @@ describe("App", () => {
 
   it("opens the command bar with Ctrl+K and runs a command", async () => {
     let store: BoardStore | undefined;
-    const controls = { stop: vi.fn(async () => undefined), restart: vi.fn(async () => "s2") };
+    const controls = {
+      stop: vi.fn(async () => undefined),
+      restart: vi.fn(async () => "s2"),
+      reply: vi.fn(async () => undefined),
+    };
     render(
       <App
         start={async (s) => {
