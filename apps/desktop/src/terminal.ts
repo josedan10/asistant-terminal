@@ -49,6 +49,24 @@ export interface TermHandle {
   dispose(): void;
 }
 
+type XtermModule = { createXterm(): TermHandle };
+
+/**
+ * A loader that imports xterm.js on first use and shares that one import from then on. In development
+ * React mounts the view twice at once (StrictMode), and two overlapping `import()` calls of the same
+ * module can make a webview report "Cannot access ... before initialization". A failed import is
+ * forgotten, so the next try starts again.
+ */
+export function makeXtermLoader(importer: () => Promise<XtermModule>): () => Promise<TermHandle> {
+  let loading: Promise<XtermModule> | undefined;
+  return async () => {
+    loading ??= importer().catch((e) => {
+      loading = undefined;
+      throw e;
+    });
+    return (await loading).createXterm();
+  };
+}
+
 /** Load xterm.js only when a terminal is opened, so it is not in the main bundle. */
-export const loadXterm = async (): Promise<TermHandle> =>
-  (await import("./xterm.ts")).createXterm();
+export const loadXterm = makeXtermLoader(() => import("./xterm.ts"));
