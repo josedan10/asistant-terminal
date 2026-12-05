@@ -165,3 +165,112 @@ fn a_plain_database_connection_to_another_host_is_refused() {
                 .and(predicate::str::contains("hunter2").not()),
         );
 }
+
+fn serve_keys(body: &'static str) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut s) = conn else { return };
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("{}127.0.0.1:{port}/jwks.json", "http://")
+}
+
+const KEY: &str = r#"{"keys":[{"kty":"EC","crv":"P-256","kid":"k","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]}"#;
+
+#[test]
+fn starts_with_keys_fetched_from_an_address_and_serves_health() {
+    use std::io::{Read, Write};
+    let url = serve_keys(KEY);
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("devices.json");
+    std::fs::write(&d, "[]").unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("rook-relay"))
+        .args(["--bind", &format!("127.0.0.1:{port}"), "--jwks-url", &url])
+        .arg("--devices-file")
+        .arg(&d)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut body = String::new();
+    for _ in 0..50 {
+        if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            write!(
+                s,
+                "GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let _ = s.read_to_string(&mut body);
+            if body.ends_with("ok") {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(body.starts_with("HTTP/1.1 200"), "{body}");
+}
+
+#[test]
+fn refuses_to_start_when_the_address_serves_no_usable_key() {
+    let url = serve_keys(r#"{"keys":[]}"#);
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("devices.json");
+    std::fs::write(&d, "[]").unwrap();
+    Command::cargo_bin("rook-relay")
+        .unwrap()
+        .args(["--bind", "127.0.0.1:0", "--jwks-url", &url])
+        .arg("--devices-file")
+        .arg(&d)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no usable signing key"));
+}
+
+#[test]
+fn refuses_a_plain_http_keys_address_that_is_not_this_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("devices.json");
+    std::fs::write(&d, "[]").unwrap();
+    Command::cargo_bin("rook-relay")
+        .unwrap()
+        .args([
+            "--jwks-url",
+            &format!("{}keys.example.com/jwks.json", "http://"),
+        ])
+        .arg("--devices-file")
+        .arg(&d)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("https"));
+}
+
+#[test]
+fn needs_exactly_one_source_of_keys() {
+    Command::cargo_bin("rook-relay")
+        .unwrap()
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--jwks-file or --jwks-url"));
+    Command::cargo_bin("rook-relay")
+        .unwrap()
+        .args(["--jwks-file", "a.json", "--jwks-url", "https://x.example/j"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
+}

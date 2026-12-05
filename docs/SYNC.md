@@ -156,11 +156,12 @@ The relay talks to that schema as the service role (`rook-relay --database-url`)
 ## Running the relay
 
 ```sh
-rook-relay --bind 127.0.0.1:8080 --jwks-file jwks.json --devices-file devices.json \
+rook-relay --bind 127.0.0.1:8080 --devices-file devices.json \
+  --jwks-url https://<project>.supabase.co/auth/v1/.well-known/jwks.json \
   --audience authenticated --issuer https://<project>.supabase.co/auth/v1
 ```
 
-Flags can also come from `ROOK_RELAY_BIND`, `ROOK_RELAY_JWKS_FILE`, `ROOK_RELAY_AUDIENCE`,
+Flags can also come from `ROOK_RELAY_BIND`, `ROOK_RELAY_JWKS_URL` (or `ROOK_RELAY_JWKS_FILE`), `ROOK_RELAY_AUDIENCE`,
 `ROOK_RELAY_ISSUER`, `ROOK_RELAY_DEVICES_FILE`, `ROOK_RELAY_DATABASE_URL`,
 `ROOK_RELAY_DATABASE_CA_FILE`, `ROOK_RELAY_CLIENT_IP_HEADER`. Give the database URL through the
 environment (it holds a password); `--database-url` and `--devices-file` are alternatives. TLS is terminated in front of it (the hosting
@@ -169,8 +170,11 @@ web viewer (below).
 
 `devices.json` is the development store: `[{"tokenHash": "<sha256 hex of the token>", "id", "userId",
 "name"}]`. The relay refuses to start with an unusable signing key, a malformed devices file, or a
-database it cannot reach or that lacks the schema. The signing keys are read from a file (they are
-public keys) and re-read every five minutes; fetching them from a URL is a later change.
+database it cannot reach or that lacks the schema. The signing keys (public keys) come from
+`--jwks-url` (Supabase publishes them at `/auth/v1/.well-known/jwks.json`) or from `--jwks-file`, one
+of the two, and are re-read every five minutes, so rotating a key needs no restart. The address must be
+https (plain http only to this computer); the fetch has a 10 second timeout, follows no redirects and
+accepts at most 64 KB; a fetch that fails or returns nothing usable keeps the keys already held.
 
 ### Memory with sync on
 
@@ -188,12 +192,11 @@ code path being measured) and is removed afterwards. On a headless Linux box wra
 `fly secrets`, and only you handle the values.
 
 ```sh
-# once: pick a unique app name and fill both <project-ref> placeholders in deploy/relay/fly.toml
+# once: pick a unique app name and fill the <project-ref> placeholders in deploy/relay/fly.toml
 fly apps create <your-app-name>
 fly secrets set --app <your-app-name> \
   ROOK_RELAY_DATABASE_URL='<service connection string, from your password manager>' \
-  ROOK_RELAY_WEB_SUPABASE_ANON_KEY='<anon public key>' \
-  ROOK_JWKS_JSON="$(base64 < jwks.json)"
+  ROOK_RELAY_WEB_SUPABASE_ANON_KEY='<anon public key>'
 # every deploy, from the repository root
 fly deploy . --config deploy/relay/fly.toml --dockerfile deploy/relay/Dockerfile
 ```
@@ -202,13 +205,13 @@ fly deploy . --config deploy/relay/fly.toml --dockerfile deploy/relay/Dockerfile
   (no shell) that runs as a non-root user. Both base images are pinned by digest.
 - **Machine:** one always-on `shared-cpu-1x` with 256 MB (computers hold WebSockets open, so it is
   never stopped for being idle); HTTPS is forced; `/healthz` is the health check.
-- **Keys:** the JWKS is mounted as a file from a secret and re-read every five minutes, so rotating a
-  signing key is `fly secrets set ROOK_JWKS_JSON=...` with the new file.
+- **Keys:** the relay fetches the signing keys from Supabase's JWKS address (`ROOK_RELAY_JWKS_URL`)
+  every five minutes, so there is no key file to copy and rotating a signing key needs no redeploy.
 - **Client addresses:** `fly-client-ip` is trusted because Fly's proxy sets it and strips copies.
 - **Supabase dashboard:** add `https://<your-app-name>.fly.dev/` to the redirect URLs for the web page.
 
 `tools/checks/test/deploy.test.ts` keeps these files honest: digests pinned, non-root, no secrets in
-the file, only real relay settings, the port and key path agreeing between the image and the app.
+the file, only real relay settings, the port agreeing between the image and the app, and the keys coming from an https address.
 
 ## The terminal viewer (`rook-remote`)
 

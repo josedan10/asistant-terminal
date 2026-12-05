@@ -11,6 +11,7 @@ use clap::Parser;
 use rook_relay::auth::{Auth, MemoryDevices};
 use rook_relay::config::load_devices;
 use rook_relay::jwt::JwtVerifier;
+use rook_relay::keys::KeySource;
 use rook_relay::pg::Postgres;
 use rook_relay::server::{Config, Relay};
 
@@ -22,8 +23,12 @@ struct Cli {
     #[arg(long, env = "ROOK_RELAY_BIND", default_value = "127.0.0.1:8080")]
     bind: std::net::SocketAddr,
     /// JWKS file with the token-signing public keys (ES256), re-read every 5 minutes.
-    #[arg(long, env = "ROOK_RELAY_JWKS_FILE")]
-    jwks_file: PathBuf,
+    #[arg(long, env = "ROOK_RELAY_JWKS_FILE", conflicts_with = "jwks_url")]
+    jwks_file: Option<PathBuf>,
+    /// Or fetch the keys from this address (for Supabase:
+    /// `https://<project>.supabase.co/auth/v1/.well-known/jwks.json`), every 5 minutes. https only.
+    #[arg(long, env = "ROOK_RELAY_JWKS_URL")]
+    jwks_url: Option<String>,
     /// Expected `aud` claim of viewer tokens.
     #[arg(long, env = "ROOK_RELAY_AUDIENCE", default_value = "authenticated")]
     audience: String,
@@ -62,15 +67,20 @@ struct Cli {
     web_supabase_anon_key: Option<String>,
 }
 
-async fn refresh_jwks(auth: Arc<Auth>, path: PathBuf) {
+/// Read the keys without holding up the async runtime.
+async fn load_keys(source: KeySource) -> anyhow::Result<String> {
+    Ok(tokio::task::spawn_blocking(move || source.load()).await??)
+}
+
+async fn refresh_jwks(auth: Arc<Auth>, source: KeySource) {
     let mut tick = tokio::time::interval(Duration::from_secs(300));
     tick.tick().await; // the first tick is immediate and the keys were just loaded
     loop {
         tick.tick().await;
-        match std::fs::read_to_string(&path).map(|j| auth.set_jwks(&j)) {
+        match load_keys(source.clone()).await.map(|j| auth.set_jwks(&j)) {
             Ok(Ok(n)) => tracing::info!(keys = n, "jwks refreshed"),
             Ok(Err(e)) => tracing::warn!(error = %e, "jwks not usable; keeping the old keys"),
-            Err(e) => tracing::warn!(error = %e, "jwks file unreadable; keeping the old keys"),
+            Err(e) => tracing::warn!(error = %e, "jwks not readable; keeping the old keys"),
         }
     }
 }
@@ -96,11 +106,17 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let mut jwt = JwtVerifier::new(cli.audience, cli.issuer);
-    let jwks = std::fs::read_to_string(&cli.jwks_file)
-        .with_context(|| format!("reading {}", cli.jwks_file.display()))?;
+    let key_source = match (cli.jwks_file, cli.jwks_url) {
+        (Some(f), None) => KeySource::File(f),
+        (None, Some(u)) => KeySource::url(&u)?,
+        _ => anyhow::bail!("give --jwks-file or --jwks-url"),
+    };
+    let jwks = load_keys(key_source.clone())
+        .await
+        .with_context(|| format!("reading the signing keys from {}", key_source.describe()))?;
     let keys = jwt
         .set_jwks(&jwks)
-        .with_context(|| format!("no usable signing key in {}", cli.jwks_file.display()))?;
+        .with_context(|| format!("no usable signing key in {}", key_source.describe()))?;
     let web_auth = match (&cli.web_supabase_url, &cli.web_supabase_anon_key) {
         (Some(u), Some(k)) => {
             Some(rook_relay::web::WebAuth::new(u, k).map_err(|e| anyhow::anyhow!(e))?)
@@ -135,7 +151,7 @@ async fn main() -> anyhow::Result<()> {
         relay = Relay::new(auth.clone(), cfg);
     }
 
-    tokio::spawn(refresh_jwks(auth, cli.jwks_file));
+    tokio::spawn(refresh_jwks(auth, key_source));
     let listener = tokio::net::TcpListener::bind(cli.bind)
         .await
         .with_context(|| format!("binding {}", cli.bind))?;

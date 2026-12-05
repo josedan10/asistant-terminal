@@ -1,5 +1,5 @@
 # Rook relay on Fly.io. Nothing secret lives in this file: secrets are set with `fly secrets set`
-# (see docs/SYNC.md, "Deploying the relay"). Replace the two <placeholders> before the first deploy.
+# (see docs/SYNC.md, "Deploying the relay"). Replace the <project-ref> placeholders before the first deploy.
 
 app = "rook-relay"          # must be unique on Fly.io; change it
 primary_region = "iad"
@@ -9,6 +9,8 @@ primary_region = "iad"
   # per real client address.
   ROOK_RELAY_CLIENT_IP_HEADER = "fly-client-ip"
   ROOK_RELAY_ISSUER = "https://<project-ref>.supabase.co/auth/v1"
+  # The token-signing public keys, fetched every five minutes: rotating a key needs no redeploy.
+  ROOK_RELAY_JWKS_URL = "https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json"
   # Public values: they turn on "Sign in with GitHub" on the web page. The anon key is set as a secret
   # below only to keep it out of the repository.
   ROOK_RELAY_WEB_SUPABASE_URL = "https://<project-ref>.supabase.co"
@@ -27,13 +29,6 @@ primary_region = "iad"
     interval = "15s"
     timeout = "3s"
     grace_period = "10s"
-
-# The token-signing public keys. Set the secret with the file base64-encoded:
-#   fly secrets set ROOK_JWKS_JSON="$(base64 < jwks.json)"
-# The relay re-reads the file every five minutes.
-[[files]]
-  guest_path = "/etc/rook/jwks.json"
-  secret_name = "ROOK_JWKS_JSON"
 
 [[vm]]
   size = "shared-cpu-1x"

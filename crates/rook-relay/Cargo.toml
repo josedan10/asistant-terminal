@@ -17,6 +17,7 @@ rook-protocol = { path = "../rook-protocol" }
 base64 = "=0.23.1"
 getrandom = "=0.4.3"
 sha2 = "=0.11.1"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
