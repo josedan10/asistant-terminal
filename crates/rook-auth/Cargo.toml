@@ -1,0 +1,20 @@
+[package]
+name = "rook-auth"
+description = "Rook sign-in: PKCE, loopback callback and the Supabase auth API (GitHub, TOTP)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+base64 = "=0.23.1"
+getrandom = "=0.4.3"
+sha2 = "=0.11.1"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "json"] }
+
+[lints]
+workspace = true

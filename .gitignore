@@ -11,3 +11,6 @@ bench/out/
 apps/desktop/src-tauri/gen/
 *.tsbuildinfo
 .rook-review/
+
+# Supabase CLI link state
+supabase/.temp/
