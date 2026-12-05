@@ -12,6 +12,8 @@ function api(over: Partial<AccountApi> = {}): AccountApi {
     stage: vi.fn(async (): Promise<Stage> => "signed_out"),
     signIn: vi.fn(async () => ({ stage: "needs_code" as Stage })),
     verify: vi.fn(async (): Promise<Stage> => "signed_in"),
+    resume: vi.fn(async (): Promise<Stage> => "signed_out"),
+    remembered: vi.fn(async () => true),
     signOut: vi.fn(async () => {}),
     devices: vi.fn(async () => [mac, old]),
     revoke: vi.fn(async () => true),
@@ -46,6 +48,52 @@ describe("AccountPanel", () => {
     await show(api(), null);
     expect(screen.getByText(/VITE_SUPABASE_URL/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Sign in/ })).toBeNull();
+  });
+
+  it("picks up the session the last launch kept, without asking for GitHub or a code", async () => {
+    const a = api({ resume: vi.fn(async (): Promise<Stage> => "signed_in") });
+    await show(a);
+    expect(a.resume).toHaveBeenCalledWith(config);
+    expect(screen.getByText("Work Mac")).toBeTruthy();
+    expect(screen.getByText(/You stay signed in on this computer/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in with GitHub" })).toBeNull();
+  });
+
+  it("stays signed out when nothing valid was kept, and does not try without settings", async () => {
+    const a = api();
+    await show(a);
+    expect(a.resume).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Sign in with GitHub" })).toBeTruthy();
+    cleanup();
+    const b = api();
+    await show(b, null);
+    expect(b.resume).not.toHaveBeenCalled();
+  });
+
+  it("does not resume when the app is already signed in", async () => {
+    const a = api({ stage: vi.fn(async (): Promise<Stage> => "signed_in") });
+    await show(a);
+    expect(a.resume).not.toHaveBeenCalled();
+  });
+
+  it("says plainly when the keychain would not keep the sign-in", async () => {
+    const a = api({
+      stage: vi.fn(async (): Promise<Stage> => "signed_in"),
+      remembered: vi.fn(async () => false),
+    });
+    await show(a);
+    expect(screen.getByText(/keychain would not keep the sign-in/)).toBeTruthy();
+  });
+
+  it("reports an unreachable server when resuming, and still offers sign-in", async () => {
+    const a = api({
+      resume: vi.fn(async () => {
+        throw new Error("could not reach the sign-in server");
+      }),
+    });
+    await show(a);
+    expect(screen.getByRole("alert").textContent).toContain("could not reach");
+    expect(screen.getByRole("button", { name: "Sign in with GitHub" })).toBeTruthy();
   });
 
   it("signs in with GitHub, then asks for the authenticator code", async () => {
