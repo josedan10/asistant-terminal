@@ -113,8 +113,8 @@ parts that do not exist yet (sign-in with GitHub or Google on the desktop and we
 
 ## Known gaps, in order of how much they matter
 
-1. **Desktop sign-in** is not built yet (the terminal viewer has `rook-remote login`); until then a
-   computer pairs with a code from a signed-in session.
+1. **Desktop sign-in** keeps its session in memory only, so it is asked again after each launch; a
+   keychain-held refresh token and a QR code for pairing are not built.
 2. **Web viewer sign-in** works when the relay is given the Supabase URL and anon key (GitHub, then
    TOTP). Google is not offered, and the page keeps the pasted-token form as a fallback. The relay
    does not check the WebSocket's `Origin`; that is safe because the token travels in the first
