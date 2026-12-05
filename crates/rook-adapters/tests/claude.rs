@@ -304,3 +304,61 @@ fn garbage_lines_report_once_and_parsing_continues() {
     );
     assert_eq!(p.version(), Some("9.9.9"));
 }
+
+#[test]
+fn the_next_turn_resumes_the_conversation_with_the_new_prompt_after_p() {
+    use rook_adapters::claude::{argv, resume_argv};
+    let first = argv("claude", "write a test", Some("claude-sonnet-5-5"));
+    let next = resume_argv(&first, "f3b09ab3-deb8-4697-bfee-2005ce950bdb", "now fix it").unwrap();
+    let p = next.iter().position(|a| a == "-p").unwrap();
+    assert_eq!(next[p + 1], "now fix it");
+    assert_eq!(next[p + 2], "--resume");
+    assert_eq!(next[p + 3], "f3b09ab3-deb8-4697-bfee-2005ce950bdb");
+    // Everything else is as it was, and the old prompt is gone.
+    assert!(!next.contains(&"write a test".to_string()));
+    assert!(next.contains(&"--output-format".to_string()));
+    assert!(
+        next.windows(2)
+            .any(|w| w == ["--model", "claude-sonnet-5-5"])
+    );
+    assert_eq!(next.len(), first.len() + 2);
+    // No `-p`, nothing to put the prompt in.
+    assert!(resume_argv(&["claude".to_string()], "id", "x").is_none());
+    assert!(resume_argv(&["claude".into(), "-p".into()], "id", "x").is_none());
+}
+
+#[test]
+fn the_parser_remembers_claudes_conversation_id_but_only_a_sane_one() {
+    use rook_adapters::{Context, StreamParser, claude::ClaudeParser};
+    let parser = |line: &str| {
+        let mut p = ClaudeParser::new(Context {
+            session_id: "s1".into(),
+            cwd: "/w".into(),
+            task: None,
+            now_ms: || 0,
+        });
+        assert_eq!(p.resume_id(), None, "nothing before init");
+        p.feed(line);
+        p.resume_id()
+    };
+    let init = |id: &str| {
+        format!(r#"{{"type":"system","subtype":"init","session_id":"{id}","model":"m"}}"#)
+    };
+    assert_eq!(
+        parser(&init("f3b09ab3-deb8-4697-bfee-2005ce950bdb")).as_deref(),
+        Some("f3b09ab3-deb8-4697-bfee-2005ce950bdb")
+    );
+    // An id that could be read as a flag or smuggle an argument is never kept.
+    for bad in [
+        "--dangerously-skip-permissions",
+        "-f3b09ab3-deb8-4697-bfee-2005ce950bd",
+        "f3b09ab3-deb8-4697-bfee-2005ce950bdbX",
+        "f3b09ab3deb84697bfee2005ce950bdb",
+        "g3b09ab3-deb8-4697-bfee-2005ce950bdb",
+        "a b",
+        "x;y",
+        "",
+    ] {
+        assert_eq!(parser(&init(bad)), None, "{bad:?}");
+    }
+}
