@@ -174,7 +174,20 @@ struct StartParams {
     rows: Option<u16>,
     cols: Option<u16>,
     isolate: Option<bool>,
+    /// A structured Claude Code session that continues across turns (`sessions.reply`).
+    #[serde(default)]
+    conversation: bool,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReplyParams {
+    session_id: String,
+    text: String,
+}
+
+/// Longest message accepted in one reply.
+const REPLY_MAX: usize = 20_000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -342,7 +355,10 @@ fn session_error(e: SessionError) -> RpcError {
         SessionError::Denied(_) => POLICY_DENIED,
         SessionError::NeedsApproval(_) => NEEDS_APPROVAL,
         SessionError::Unknown(_) => UNKNOWN_SESSION,
-        SessionError::NotRunning(_) | SessionError::NoInput(_) => NOT_RUNNING,
+        SessionError::NotRunning(_)
+        | SessionError::NoInput(_)
+        | SessionError::NoConversation(_)
+        | SessionError::NotWaiting(_) => NOT_RUNNING,
         SessionError::StillRunning(_) => INVALID_PARAMS,
         SessionError::Env(_) => INVALID_PARAMS,
         SessionError::Spawn(_) | SessionError::Io(_) | SessionError::Process(_) => INTERNAL_ERROR,
@@ -596,8 +612,21 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
             Ok(serde_json::to_value(page).unwrap_or_default())
         }
         "sessions.start" => {
-            let req = start_params(params(p)?)?;
-            let live = ctx.sessions.start(req).await.map_err(session_error)?;
+            let sp: StartParams = params(p)?;
+            let conversation = sp.conversation;
+            if conversation && sp.adapter != Some(Adapter::Claude) {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "conversation is only available for the claude adapter",
+                ));
+            }
+            let req = start_params(sp)?;
+            let live = if conversation {
+                ctx.sessions.start_conversation(req).await
+            } else {
+                ctx.sessions.start(req).await
+            }
+            .map_err(session_error)?;
             Ok(json!({
                 "sessionId": live.id,
                 "pid": live.pid,
@@ -784,6 +813,27 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                     }
                 })?;
             Ok(json!({ "changed": changed }))
+        }
+        "sessions.reply" => {
+            let ReplyParams { session_id, text } = params(p)?;
+            if text.trim().is_empty() || text.chars().count() > REPLY_MAX || text.contains('\0') {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    format!("text must be 1..={REPLY_MAX} characters without NUL bytes"),
+                ));
+            }
+            if text.trim_start().starts_with('-') {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "text must not start with '-'",
+                ));
+            }
+            let live = ctx
+                .sessions
+                .reply(&session_id, &text)
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "sessionId": live.id }))
         }
         "sessions.stop" => {
             let StopParams { session_id, force } = params(p)?;
