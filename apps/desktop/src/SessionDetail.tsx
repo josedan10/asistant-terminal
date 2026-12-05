@@ -39,10 +39,10 @@ export function SessionDetail({
   const card = useBoard(store, (s) => s.cards.get(id));
   const [tab, setTab] = useState<Tab>("timeline");
   const live = card ? !ended(card.state) : false;
-  // A Claude Code or Codex conversation between turns: the next message goes here.
+  // A conversation between turns (Claude Code, Codex or Grok): the next message goes here.
   const waiting =
     card?.state === "waiting_input" &&
-    (card.agent === "claude" || card.agent === "codex") &&
+    (card.agent === "claude" || card.agent === "codex" || card.agent === "grok") &&
     !card.parentId;
   const tabButton = (t: Tab, label: string) => (
     <button

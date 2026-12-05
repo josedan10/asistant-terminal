@@ -21,12 +21,12 @@ describe("what the app sends to the daemon", () => {
     invoke.mockResolvedValue({ sessionId: "s1" });
   });
 
-  it("keeps a Claude Code or Codex session open between turns, and no other agent", async () => {
+  it("keeps every launched session open between turns so it can be replied to", async () => {
     await tauriLauncher.launch(input("claude"));
     await tauriLauncher.launch(input("codex"));
     await tauriLauncher.launch(input("grok"));
     const flags = invoke.mock.calls.map((c) => c[1].launch.conversation);
-    expect(flags).toEqual([true, true, false]);
+    expect(flags).toEqual([true, true, true]);
   });
 
   it("sends a reply to its own session", async () => {
