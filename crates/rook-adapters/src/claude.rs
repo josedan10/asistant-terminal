@@ -111,14 +111,8 @@ fn summary(input: &Value) -> String {
     truncate(&text, SUMMARY_MAX)
 }
 
-/// Ids Claude hands out are UUIDs (8-4-4-4-12 hex digits). The id comes from the agent's own
-/// output and ends up on a command line, so anything else, a flag included, is never passed on.
 fn valid_resume_id(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
+    crate::is_uuid(id)
 }
 
 impl ClaudeParser {
