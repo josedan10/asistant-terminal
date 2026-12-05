@@ -4225,6 +4225,7 @@ dependencies = [
  "predicates",
  "rook-protocol",
  "rook-relay",
+ "rookd",
  "serde",
  "serde_json",
  "tempfile",
