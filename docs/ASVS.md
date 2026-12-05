@@ -121,5 +121,5 @@ parts that do not exist yet (sign-in with GitHub or Google on the desktop and we
    frame, never in a cookie, so another site cannot ride a signed-in browser.
 3. **JWKS from a URL** is not implemented; the file is re-read every five minutes.
 4. **Audit retention** on the relay has no policy.
-5. **Memory with sync on** is not measured separately yet; the budget gate covers the desktop with sync
-   off.
+5. **Memory with sync on** is measured for the daemon (`rookd-bench --sync`, `[rookd_sync]` in
+   `bench/rookd.toml`, report-only until measured on CI); the desktop's gate still runs with sync off.

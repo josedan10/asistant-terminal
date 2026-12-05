@@ -9,5 +9,6 @@ pub mod daemon;
 pub mod frames;
 pub mod gate;
 pub mod harness;
+pub mod relay;
 pub mod report;
 pub mod sampler;

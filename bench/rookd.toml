@@ -6,3 +6,11 @@ idle_mb = 15
 per_session_mb = 2
 gate = true
 reason = "Phase 1 exit budget. Measured on macOS release 2026-11-30: 8.9 MB idle RSS (2.4 MB footprint), ~0.3 MB per idle PTY session."
+
+# The same daemon with sync turned on and connected to a relay (Phase 5 carry-forward). Report-only
+# until it has been measured on the CI runner; then set from the measurement plus headroom.
+[rookd_sync]
+idle_mb = 20
+per_session_mb = 2.5
+gate = false
+reason = "Provisional: the plain budget plus room for the sync client (rustls, WebSocket, keychain). Report-only until measured on CI (docs/ROADMAP.md, Phase 5 carry-forward)."
