@@ -46,6 +46,15 @@ struct Cli {
     /// Extra CA certificates (PEM) to trust for the database, if the provider's is not a system root.
     #[arg(long, env = "ROOK_RELAY_DATABASE_CA_FILE", requires = "database_url")]
     database_ca_file: Option<PathBuf>,
+    /// Delete audit rows older than this many days, once a day (at least 7; 0 keeps them forever).
+    /// Only applies with `--database-url`.
+    #[arg(
+        long,
+        env = "ROOK_RELAY_AUDIT_RETENTION_DAYS",
+        default_value_t = 90,
+        value_parser = retention_days
+    )]
+    audit_retention_days: u32,
     /// Take the client address (for pairing limits) from this header, for example
     /// `fly-client-ip`. Only behind a proxy that sets it and strips any copy from the client.
     #[arg(long, env = "ROOK_RELAY_CLIENT_IP_HEADER")]
@@ -81,6 +90,31 @@ async fn refresh_jwks(auth: Arc<Auth>, source: KeySource) {
             Ok(Ok(n)) => tracing::info!(keys = n, "jwks refreshed"),
             Ok(Err(e)) => tracing::warn!(error = %e, "jwks not usable; keeping the old keys"),
             Err(e) => tracing::warn!(error = %e, "jwks not readable; keeping the old keys"),
+        }
+    }
+}
+
+/// 0 (keep forever) or at least 7 days: a small number is almost certainly a mistake.
+fn retention_days(s: &str) -> Result<u32, String> {
+    let n: u32 = s
+        .parse()
+        .map_err(|_| "a whole number of days".to_string())?;
+    if n == 0 || n >= 7 {
+        Ok(n)
+    } else {
+        Err("0 (keep forever) or at least 7 days".into())
+    }
+}
+
+/// Once a day: forget ended pairings and audit rows past the retention. Counts only in the log.
+async fn maintain(pg: Arc<Postgres>, audit_days: u32) {
+    let mut tick = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
+    loop {
+        tick.tick().await; // the first tick is immediate: clean up at startup too
+        let days = (audit_days > 0).then_some(audit_days);
+        match pg.purge(days).await {
+            Ok((pairings, audit)) => tracing::info!(pairings, audit, "housekeeping done"),
+            Err(e) => tracing::warn!(error = %e, "housekeeping failed; will try again tomorrow"),
         }
     }
 }
@@ -137,8 +171,9 @@ async fn main() -> anyhow::Result<()> {
             .context("the database is not reachable or lacks the Rook schema")?;
         devices_known = "database".to_string();
         auth = Arc::new(Auth::new(jwt, pg.clone()));
-        relay = Relay::with_parts(auth.clone(), Some(pg.clone()), Some(pg), cfg);
+        relay = Relay::with_parts(auth.clone(), Some(pg.clone()), Some(pg.clone()), cfg);
         tokio::spawn(relay.clone().sweep_revoked_forever(Duration::from_secs(60)));
+        tokio::spawn(maintain(pg, cli.audit_retention_days));
     } else {
         let path = cli
             .devices_file

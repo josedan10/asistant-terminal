@@ -118,6 +118,38 @@ impl Postgres {
         Ok(c)
     }
 
+    /// Housekeeping: forget pairings that ended long ago and, when `audit_days` is given, audit rows
+    /// older than that. Returns (pairings, audit rows) removed.
+    pub async fn purge(&self, audit_days: Option<u32>) -> Result<(i64, i64), StoreError> {
+        let c = self.client().await?;
+        let ask = |what: &'static str, sql: &'static str, days: Option<i32>| {
+            let c = c.clone();
+            async move {
+                let row = match days {
+                    Some(d) => tokio::time::timeout(TIMEOUT, c.query_one(sql, &[&d])).await,
+                    None => tokio::time::timeout(TIMEOUT, c.query_one(sql, &[])).await,
+                }
+                .map_err(|_| StoreError("the database timed out".into()))?
+                .map_err(|e| store_err(what, &e))?;
+                Ok::<i64, StoreError>(row.get(0))
+            }
+        };
+        let pairings = ask("purging pairings", "select public.purge_pairings()", None).await?;
+        let audit = match audit_days {
+            Some(d) => {
+                let d = i32::try_from(d).map_err(|_| StoreError("too many days".into()))?;
+                ask(
+                    "purging the audit log",
+                    "select public.purge_audit($1)",
+                    Some(d),
+                )
+                .await?
+            }
+            None => 0,
+        };
+        Ok((pairings, audit))
+    }
+
     /// Can the database be reached and does it have the schema? (`/readyz`, startup check.)
     pub async fn check(&self) -> Result<(), StoreError> {
         let c = self.client().await?;

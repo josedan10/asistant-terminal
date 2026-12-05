@@ -274,3 +274,24 @@ fn needs_exactly_one_source_of_keys() {
         .failure()
         .stderr(predicate::str::contains("cannot be used with"));
 }
+
+#[test]
+fn audit_retention_is_zero_or_at_least_a_week() {
+    for bad in ["1", "6", "-3", "soon"] {
+        Command::cargo_bin("rook-relay")
+            .unwrap()
+            .arg(format!("--audit-retention-days={bad}"))
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("audit-retention-days"));
+    }
+    // Valid values get past argument parsing and fail later, for the missing keys.
+    for ok in ["0", "7", "90"] {
+        Command::cargo_bin("rook-relay")
+            .unwrap()
+            .arg(format!("--audit-retention-days={ok}"))
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("--jwks-file or --jwks-url"));
+    }
+}

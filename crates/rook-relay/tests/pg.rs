@@ -323,3 +323,57 @@ async fn an_unreachable_database_is_an_error_not_a_hang_or_a_leak() {
     assert!(!err.0.contains("hunter2"), "{err:?}");
     assert!(pg.check().await.is_err());
 }
+
+#[tokio::test]
+async fn housekeeping_forgets_old_audit_rows_and_ended_pairings_and_nothing_else() {
+    let Some(db) = db().await else { return };
+    let user = db.seed("rkp_housekeeping_code", 5).await;
+    // One old and one recent audit row, and one pairing that ended long ago.
+    db.admin
+        .execute(
+            "insert into public.audit_log (user_id, command_id, kind, ok, ts) values \
+             ($1::text::uuid, 'hk-old', 'stop', true, now() - interval '120 days'), \
+             ($1::text::uuid, 'hk-new', 'stop', true, now())",
+            &[&user],
+        )
+        .await
+        .unwrap();
+    db.admin
+        .execute(
+            "insert into public.pairings (user_id, device_name, expires_at) \
+             values ($1::text::uuid, 'Long gone', now() - interval '3 days')",
+            &[&user],
+        )
+        .await
+        .unwrap();
+    let pg = Postgres::new(&db.relay_url, None).unwrap();
+
+    // Without a retention setting the audit log is left alone.
+    let (pairings, audit) = pg.purge(None).await.unwrap();
+    assert!(pairings >= 1);
+    assert_eq!(audit, 0);
+    let count = |id: &'static str| {
+        let admin = &db.admin;
+        async move {
+            let n: i64 = admin
+                .query_one(
+                    "select count(*) from public.audit_log where command_id = $1",
+                    &[&id],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            n
+        }
+    };
+    assert_eq!(count("hk-old").await, 1);
+
+    let (_, audit) = pg.purge(Some(90)).await.unwrap();
+    assert!(audit >= 1);
+    assert_eq!(count("hk-old").await, 0, "older than the retention: gone");
+    assert_eq!(count("hk-new").await, 1, "recent: kept");
+
+    // The database refuses a dangerous setting even if the relay were misconfigured.
+    assert!(pg.purge(Some(3)).await.is_err());
+    assert_eq!(count("hk-new").await, 1);
+}
