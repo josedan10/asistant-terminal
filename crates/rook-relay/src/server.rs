@@ -42,6 +42,8 @@ pub struct Config {
     /// Take the client address from this request header instead of the socket. Only set it
     /// behind a proxy that overwrites the header (for example `fly-client-ip` on Fly.io).
     pub client_ip_header: Option<String>,
+    /// Sign-in for the web page (Supabase URL and anon key). Without it the page asks for a token.
+    pub web_auth: Option<crate::web::WebAuth>,
 }
 
 impl Default for Config {
@@ -56,6 +58,7 @@ impl Default for Config {
             pair_burst: 5,
             pair_refill: Duration::from_secs(60),
             client_ip_header: None,
+            web_auth: None,
         }
     }
 }
@@ -161,7 +164,7 @@ impl Relay {
         Router::new()
             .route("/ws", get(upgrade))
             .route("/healthz", get(|| async { "ok" }))
-            .merge(crate::web::routes())
+            .merge(crate::web::routes(self.cfg.web_auth.as_ref()))
             .with_state(self.clone())
     }
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rook_relay::auth::{Auth, MemoryDevices};
 use rook_relay::jwt::testing::verifier;
 use rook_relay::server::{Config, Relay};
-use rook_relay::web::{ASSETS, CSP};
+use rook_relay::web::{ASSETS, CSP, WebAuth};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -26,12 +26,16 @@ impl Reply {
 }
 
 async fn serve() -> std::net::SocketAddr {
+    serve_with(Config::default()).await
+}
+
+async fn serve_with(cfg: Config) -> std::net::SocketAddr {
     let relay = Relay::new(
         Arc::new(Auth::new(
             verifier(1, "k1"),
             Arc::new(MemoryDevices::default()),
         )),
-        Config::default(),
+        cfg,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -163,10 +167,17 @@ async fn the_page_never_writes_html_or_runs_strings_as_code() {
             "eval(",
             "new Function",
             "localStorage",
-            "sessionStorage",
             "document.cookie",
         ] {
             assert!(!body.contains(banned), "{path} uses {banned}");
+        }
+        // The sign-in's one-time PKCE verifier has to survive the trip to GitHub and back, so
+        // auth.js may keep it in sessionStorage. No tokens, and no other file, touch storage.
+        if *path != "/auth.js" {
+            assert!(
+                !body.contains("sessionStorage"),
+                "{path} uses sessionStorage"
+            );
         }
         assert!(
             !body.contains("http://") && !body.contains("https://"),
@@ -211,4 +222,88 @@ async fn only_get_works_and_other_paths_are_not_served() {
     let head = request(addr, "HEAD", "/").await;
     assert_eq!(head.status, 200);
     assert!(head.body.is_empty());
+}
+
+const ANON: &str = "anon-public-key";
+
+fn configured() -> Config {
+    Config {
+        web_auth: Some(WebAuth::new("https://abc.supabase.co/", ANON).unwrap()),
+        ..Config::default()
+    }
+}
+
+#[tokio::test]
+async fn without_sign_in_configured_there_is_no_config_and_the_policy_is_unchanged() {
+    let addr = serve().await;
+    assert_eq!(request(addr, "GET", "/config.json").await.status, 404);
+    let r = request(addr, "GET", "/").await;
+    assert_eq!(r.header("content-security-policy"), Some(CSP));
+}
+
+#[tokio::test]
+async fn with_sign_in_the_page_may_talk_to_that_one_origin_and_nothing_else_changes() {
+    let addr = serve_with(configured()).await;
+    let want = CSP.replace(
+        "connect-src 'self'",
+        "connect-src 'self' https://abc.supabase.co",
+    );
+    for (path, _, _) in ASSETS {
+        let r = request(addr, "GET", path).await;
+        assert_eq!(
+            r.header("content-security-policy"),
+            Some(want.as_str()),
+            "{path}"
+        );
+        assert!(r.header("x-frame-options").is_some(), "{path}");
+    }
+    let r = request(addr, "GET", "/config.json").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("content-type"), Some("application/json"));
+    assert_eq!(
+        r.header("content-security-policy"),
+        Some(want.as_str()),
+        "config.json carries the policy too"
+    );
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({"supabaseUrl":"https://abc.supabase.co","anonKey":ANON})
+    );
+    // Only the origin was added: every other directive is as it was.
+    assert_eq!(want.replace(" https://abc.supabase.co", ""), CSP);
+}
+
+#[tokio::test]
+async fn the_anon_key_is_in_the_config_only_never_baked_into_a_file() {
+    for (path, _, body) in ASSETS {
+        assert!(!body.contains(ANON), "{path}");
+    }
+}
+
+#[test]
+fn the_sign_in_origin_must_be_a_bare_https_origin() {
+    assert!(WebAuth::new("https://abc.supabase.co", "k").is_ok());
+    assert!(WebAuth::new("http://localhost:54321", "k").is_ok());
+    for bad in [
+        "http://abc.supabase.co",
+        "http://localhost.evil.com",
+        "https://abc.supabase.co/auth/v1",
+        "https://abc.supabase.co; script-src *",
+        "https://user@abc.supabase.co",
+        "https://a b.co",
+        "https://*.supabase.co",
+        "https://",
+        "ftp://x.co",
+        "",
+    ] {
+        assert!(WebAuth::new(bad, "k").is_err(), "{bad}");
+    }
+    for bad_key in ["", "has space", "new\nline"] {
+        assert!(
+            WebAuth::new("https://abc.supabase.co", bad_key).is_err(),
+            "{bad_key:?}"
+        );
+    }
 }

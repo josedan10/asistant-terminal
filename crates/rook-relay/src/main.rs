@@ -45,6 +45,21 @@ struct Cli {
     /// `fly-client-ip`. Only behind a proxy that sets it and strips any copy from the client.
     #[arg(long, env = "ROOK_RELAY_CLIENT_IP_HEADER")]
     client_ip_header: Option<String>,
+    /// Supabase project URL for the web page's sign-in (public). Together with the anon key it
+    /// turns on "Sign in with GitHub" on the page and lets the page talk to that one origin.
+    #[arg(
+        long,
+        env = "ROOK_RELAY_WEB_SUPABASE_URL",
+        requires = "web_supabase_anon_key"
+    )]
+    web_supabase_url: Option<String>,
+    /// The project's anon key (public by design; never the service_role key).
+    #[arg(
+        long,
+        env = "ROOK_RELAY_WEB_SUPABASE_ANON_KEY",
+        requires = "web_supabase_url"
+    )]
+    web_supabase_anon_key: Option<String>,
 }
 
 async fn refresh_jwks(auth: Arc<Auth>, path: PathBuf) {
@@ -86,8 +101,15 @@ async fn main() -> anyhow::Result<()> {
     let keys = jwt
         .set_jwks(&jwks)
         .with_context(|| format!("no usable signing key in {}", cli.jwks_file.display()))?;
+    let web_auth = match (&cli.web_supabase_url, &cli.web_supabase_anon_key) {
+        (Some(u), Some(k)) => {
+            Some(rook_relay::web::WebAuth::new(u, k).map_err(|e| anyhow::anyhow!(e))?)
+        }
+        _ => None,
+    };
     let cfg = Config {
         client_ip_header: cli.client_ip_header,
+        web_auth,
         ..Config::default()
     };
     let (auth, relay, devices_known);
