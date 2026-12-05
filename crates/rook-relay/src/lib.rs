@@ -11,3 +11,4 @@ pub mod jwt;
 pub mod pairing;
 pub mod pg;
 pub mod server;
+pub mod web;
