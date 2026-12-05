@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use desktop_lib::account::{Account, AccountError, Stage};
+use desktop_lib::account::{Account, AccountError, SessionStore, Stage};
 use rook_auth::gotrue::AuthError;
 use serde_json::{Value, json};
 
@@ -373,4 +373,244 @@ fn a_plain_http_project_url_is_refused() {
         panic!("must not open a browser")
     });
     assert!(matches!(r, Err(AccountError::Auth(AuthError::Insecure))));
+}
+
+// ---- Staying signed in across launches ----
+
+/// A keychain stand-in. `broken` makes every write fail, like a locked or missing keychain.
+#[derive(Default)]
+struct Memory {
+    token: Mutex<Option<String>>,
+    broken: bool,
+}
+
+impl SessionStore for Memory {
+    fn get(&self) -> Result<Option<String>, String> {
+        Ok(self.token.lock().unwrap().clone())
+    }
+    fn set(&self, t: &str) -> Result<(), String> {
+        if self.broken {
+            return Err("the keychain is locked".into());
+        }
+        *self.token.lock().unwrap() = Some(t.to_string());
+        Ok(())
+    }
+    fn delete(&self) -> Result<(), String> {
+        *self.token.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+fn kept(m: &Memory) -> Option<String> {
+    m.token.lock().unwrap().clone()
+}
+
+/// An access token that claims this assurance level.
+fn jwt(aal: &str) -> String {
+    use base64::Engine as _;
+    let b = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+    format!(
+        "{}.{}.sig",
+        b(r#"{"alg":"ES256"}"#),
+        b(&format!(r#"{{"aal":"{aal}"}}"#))
+    )
+}
+
+/// A server whose refresh answers with a session of this assurance level.
+fn refreshing(aal: &'static str) -> Auth {
+    let inner = server(FAR);
+    auth(Arc::new(move |m, p, b| {
+        if p.contains("grant_type=refresh_token") {
+            let t = jwt(aal);
+            (
+                200,
+                json!({"access_token": t, "refresh_token": "rotated-refresh", "expires_at": FAR}),
+            )
+        } else {
+            inner(m, p, b)
+        }
+    }))
+}
+
+fn account_with(store: Arc<Memory>) -> Account {
+    Account::with_store(store)
+}
+
+#[test]
+fn signing_in_keeps_the_refresh_token_in_the_keychain() {
+    let a = auth(server(FAR));
+    let store = Arc::new(Memory::default());
+    let account = Arc::new(account_with(store.clone()));
+    assert!(!account.remembered());
+    let (h, redirect) = begin(&account, &a, Duration::from_secs(5));
+    browser_returns(&redirect, "c");
+    h.join().unwrap().unwrap();
+    assert_eq!(
+        kept(&store),
+        None,
+        "nothing is kept before the authenticator step is done"
+    );
+    account.verify("123456").unwrap();
+    assert_eq!(kept(&store).as_deref(), Some("aal2-token-refresh"));
+    assert!(account.remembered());
+}
+
+#[test]
+fn the_next_launch_resumes_a_two_factor_session_and_keeps_the_rotated_token() {
+    let a = refreshing("aal2");
+    let store = Arc::new(Memory::default());
+    store.set("saved-refresh").unwrap();
+    let account = account_with(store.clone());
+    assert_eq!(
+        account.resume(&a.url, "anon-public").unwrap(),
+        Stage::SignedIn
+    );
+    assert_eq!(
+        kept(&store).as_deref(),
+        Some("rotated-refresh"),
+        "the new token replaced the old one"
+    );
+    assert!(account.remembered());
+    assert_eq!(account.devices().unwrap()[0].name, "Work Mac");
+    let seen = a.seen.lock().unwrap();
+    let refresh = seen
+        .iter()
+        .find(|(h, _)| h.contains("grant_type=refresh_token"))
+        .unwrap();
+    assert_eq!(refresh.1["refresh_token"], "saved-refresh");
+}
+
+#[test]
+fn a_saved_session_that_is_not_two_factor_is_dropped_and_ended() {
+    let a = refreshing("aal1");
+    let store = Arc::new(Memory::default());
+    store.set("saved-refresh").unwrap();
+    let account = account_with(store.clone());
+    assert_eq!(account.resume(&a.url, "k").unwrap(), Stage::SignedOut);
+    assert_eq!(kept(&store), None);
+    assert!(!account.remembered());
+    assert!(matches!(account.devices(), Err(AccountError::NotSignedIn)));
+    assert!(
+        a.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(h, _)| h.starts_with("POST /auth/v1/logout"))
+    );
+}
+
+#[test]
+fn a_refused_saved_session_is_forgotten_quietly() {
+    let a = auth(Arc::new(|_, _, _| {
+        (400, json!({"msg":"Invalid Refresh Token: Already Used"}))
+    }));
+    let store = Arc::new(Memory::default());
+    store.set("old").unwrap();
+    let account = account_with(store.clone());
+    assert_eq!(account.resume(&a.url, "k").unwrap(), Stage::SignedOut);
+    assert_eq!(kept(&store), None);
+}
+
+#[test]
+fn an_unreachable_server_keeps_the_saved_session_for_next_time() {
+    let store = Arc::new(Memory::default());
+    store.set("saved").unwrap();
+    let account = account_with(store.clone());
+    let down = format!("{}127.0.0.1:1", "http://");
+    assert!(account.resume(&down, "k").is_err());
+    assert_eq!(kept(&store).as_deref(), Some("saved"));
+    assert_eq!(account.stage(), Stage::SignedOut);
+}
+
+#[test]
+fn with_nothing_saved_resume_does_not_touch_the_network() {
+    let a = auth(server(FAR));
+    let account = account_with(Arc::new(Memory::default()));
+    assert_eq!(account.resume(&a.url, "k").unwrap(), Stage::SignedOut);
+    assert!(a.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn signing_out_removes_the_saved_session() {
+    let a = auth(server(FAR));
+    let store = Arc::new(Memory::default());
+    let account = Arc::new(account_with(store.clone()));
+    let (h, redirect) = begin(&account, &a, Duration::from_secs(5));
+    browser_returns(&redirect, "c");
+    h.join().unwrap().unwrap();
+    account.verify("123456").unwrap();
+    assert!(kept(&store).is_some());
+    account.sign_out();
+    assert_eq!(kept(&store), None);
+    assert!(!account.remembered());
+}
+
+#[test]
+fn a_refresh_during_use_replaces_the_saved_token_and_a_refusal_removes_it() {
+    let soon = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 10;
+    let a = auth(server(soon));
+    let store = Arc::new(Memory::default());
+    let account = Arc::new(account_with(store.clone()));
+    let (h, redirect) = begin(&account, &a, Duration::from_secs(5));
+    browser_returns(&redirect, "c");
+    h.join().unwrap().unwrap();
+    account.verify("123456").unwrap();
+    assert_eq!(kept(&store).as_deref(), Some("aal2-token-refresh"));
+    account.devices().unwrap(); // about to expire: refreshed
+    assert_eq!(kept(&store).as_deref(), Some("refreshed-token-refresh"));
+
+    let inner = server(soon);
+    let refused = auth(Arc::new(move |m, p, b| {
+        if p.contains("grant_type=refresh_token") {
+            (400, json!({"msg":"Invalid Refresh Token"}))
+        } else {
+            inner(m, p, b)
+        }
+    }));
+    let store = Arc::new(Memory::default());
+    let account = Arc::new(account_with(store.clone()));
+    let (h, redirect) = begin(&account, &refused, Duration::from_secs(5));
+    browser_returns(&redirect, "c");
+    h.join().unwrap().unwrap();
+    account.verify("123456").unwrap();
+    assert!(account.devices().is_err());
+    assert_eq!(
+        kept(&store),
+        None,
+        "a refused refresh removes the saved session"
+    );
+}
+
+#[test]
+fn a_keychain_that_refuses_still_lets_you_sign_in_and_says_it_will_not_be_kept() {
+    let a = auth(server(FAR));
+    let store = Arc::new(Memory {
+        broken: true,
+        ..Memory::default()
+    });
+    let account = Arc::new(account_with(store.clone()));
+    let (h, redirect) = begin(&account, &a, Duration::from_secs(5));
+    browser_returns(&redirect, "c");
+    h.join().unwrap().unwrap();
+    assert_eq!(account.verify("123456").unwrap(), Stage::SignedIn);
+    assert!(!account.remembered());
+    assert!(account.devices().is_ok());
+}
+
+#[test]
+fn resuming_when_already_signed_in_changes_nothing() {
+    let a = refreshing("aal2");
+    let store = Arc::new(Memory::default());
+    let account = Arc::new(account_with(store.clone()));
+    let (h, redirect) = begin(&account, &a, Duration::from_secs(5));
+    browser_returns(&redirect, "c");
+    h.join().unwrap().unwrap();
+    account.verify("123456").unwrap();
+    let before = a.seen.lock().unwrap().len();
+    assert_eq!(account.resume(&a.url, "k").unwrap(), Stage::SignedIn);
+    assert_eq!(a.seen.lock().unwrap().len(), before);
 }

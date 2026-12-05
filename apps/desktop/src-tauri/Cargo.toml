@@ -17,6 +17,7 @@ tauri-build = { version = "=2.7.6", features = [] }
 [dependencies]
 rook-client = { path = "../../../crates/rook-client" }
 rook-auth = { path = "../../../crates/rook-auth" }
+keyring = "=4.2.0"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -24,6 +25,7 @@ tauri = { version = "=2.12.7", features = [] }
 tauri-plugin-notification = "=2.8.1"
 
 [dev-dependencies]
+base64 = "=0.23.1"
 tempfile = "=3.27.0"
 
 [lints]

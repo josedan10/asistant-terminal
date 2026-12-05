@@ -290,9 +290,15 @@ the section says so and offers nothing.
   computer off at once (see "Accounts, pairing and revocation").
 - **Sign out** forgets the session here and ends it on the server.
 
-The signed-in session lives in the Rust side's memory only: the page sees stages and results, never a
-token, and quitting the app signs out. Keeping a refresh token in the keychain, and showing a pairing
-as a QR code, are later steps. Add `http://127.0.0.1:*/callback` to Supabase's redirect URLs.
+The access token lives in the Rust side's memory only. The **refresh token** is kept in the operating
+system's keychain (service `dev.rook.desktop`) and nowhere else, never in a file: the next launch picks
+the session up without GitHub or a code, so long as the refreshed session is still two-factor (`aal2`).
+Supabase rotates the refresh token on every refresh and each new one replaces the old; **Sign out**, a
+refusal from the server, or a session that is not `aal2` deletes it. A server that cannot be reached
+keeps it for next time. If the keychain refuses to store it, you stay signed in for this launch and the
+menu says you will sign in again next time. The page sees stages and results, never a token. A QR code
+for pairing is not built (the text code works). Add `http://127.0.0.1:*/callback` to Supabase's redirect
+URLs.
 
 ## The web viewer
 

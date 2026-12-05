@@ -42,6 +42,13 @@ export interface AccountApi {
   /** Opens the browser and resolves when it comes back; then the authenticator code is next. */
   signIn(config: AccountConfig): Promise<Step>;
   verify(code: string): Promise<Stage>;
+  /**
+   * Pick up the session the last launch kept in the keychain. Resolves signed out when there is
+   * none (or it is no longer valid); rejects only when the server cannot be reached.
+   */
+  resume(config: AccountConfig): Promise<Stage>;
+  /** Whether the next launch will pick this session up (the keychain accepted it). */
+  remembered(): Promise<boolean>;
   signOut(): Promise<void>;
   devices(): Promise<Device[]>;
   revoke(deviceId: string): Promise<boolean>;
@@ -117,6 +124,17 @@ export const tauriAccount: AccountApi = {
   },
   async verify(code) {
     return parseStage(await invoke("account_verify", { code }));
+  },
+  async resume(config) {
+    return parseStage(
+      await invoke("account_resume", {
+        supabaseUrl: config.supabaseUrl,
+        anonKey: config.anonKey,
+      }),
+    );
+  },
+  async remembered() {
+    return (await invoke("account_remembered")) === true;
   },
   async signOut() {
     await invoke("account_sign_out");

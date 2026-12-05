@@ -33,6 +33,7 @@ export function AccountPanel({
   const [name, setName] = useState("");
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [kept, setKept] = useState(false);
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,21 +46,28 @@ export function AccountPanel({
     }
   }, [api]);
 
-  // The app may already be signed in (the page was reloaded); ask once.
+  // The app may already be signed in (the page was reloaded), or the last launch may have left a
+  // session in the keychain: ask once, and pick it up if it is still good.
   useEffect(() => {
     let live = true;
-    api
-      .stage()
-      .then((s) => {
+    (async () => {
+      try {
+        let s = await api.stage();
+        if (s === "signed_out" && config) s = await api.resume(config);
         if (!live) return;
         setStage(s);
-        if (s === "signed_in") void loadDevices();
-      })
-      .catch((e) => live && setError(String(e)));
+        if (s === "signed_in") {
+          setKept(await api.remembered());
+          await loadDevices();
+        }
+      } catch (e) {
+        if (live) setError(String(e));
+      }
+    })();
     return () => {
       live = false;
     };
-  }, [api, loadDevices]);
+  }, [api, config, loadDevices]);
 
   const guard = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -93,6 +101,7 @@ export function AccountPanel({
       setStage(s);
       if (s === "signed_in") {
         setEnrollment(undefined);
+        setKept(await api.remembered());
         await loadDevices();
       }
     });
@@ -102,6 +111,7 @@ export function AccountPanel({
     guard(async () => {
       await api.signOut();
       setStage("signed_out");
+      setKept(false);
       setDevices([]);
       setPairing(null);
       setEnrollment(undefined);
@@ -183,6 +193,11 @@ export function AccountPanel({
       )}
       {stage === "signed_in" && (
         <div className="flex flex-col gap-2">
+          <p className="text-xs text-neutral-500">
+            {kept
+              ? "You stay signed in on this computer (kept in your system keychain). Sign out to forget it."
+              : "The system keychain would not keep the sign-in, so you will sign in again next time."}
+          </p>
           <label className="flex flex-col gap-1 text-xs text-neutral-400">
             Name for the computer to pair
             <input
