@@ -164,7 +164,8 @@ Flags can also come from `ROOK_RELAY_BIND`, `ROOK_RELAY_JWKS_FILE`, `ROOK_RELAY_
 `ROOK_RELAY_ISSUER`, `ROOK_RELAY_DEVICES_FILE`, `ROOK_RELAY_DATABASE_URL`,
 `ROOK_RELAY_DATABASE_CA_FILE`, `ROOK_RELAY_CLIENT_IP_HEADER`. Give the database URL through the
 environment (it holds a password); `--database-url` and `--devices-file` are alternatives. TLS is terminated in front of it (the hosting
-platform); the relay itself speaks plain WebSocket. `GET /healthz` returns `ok`.
+platform); the relay itself speaks plain WebSocket. `GET /healthz` returns `ok`, and `GET /` serves the
+web viewer (below).
 
 `devices.json` is the development store: `[{"tokenHash": "<sha256 hex of the token>", "id", "userId",
 "name"}]`. The relay refuses to start with an unusable signing key, a malformed devices file, or a
@@ -220,6 +221,29 @@ refusals marked. It reads the same `sync.status` / `sync.audit` the daemon alrea
   password fields, handed to the daemon once and cleared from the page at once; neither is shown
   again.
 - Still to come: signing in.
+
+## The web viewer
+
+The relay serves a small page at `/` (files in `apps/web/site`, compiled into the relay, nothing read
+from disk at run time). It opens the relay's own WebSocket on the same origin, signs in as a viewer,
+lists the user's computers, and shows one computer's approvals and sessions live, with the same five
+commands as the terminal viewer: **Approve once** (disabled when the request can only be denied),
+**Deny**, **Stop**, **Kill** and **Stop everything** (which asks twice).
+
+- **Sign-in.** For now the page takes an access token you paste (a password field; the page's memory
+  only, cleared as it is used, never in the URL, `localStorage` or a cookie). Reloading forgets it.
+  Signing in with GitHub or Google comes with the Supabase project's URL and key; the page does not
+  need to change shape for it.
+- **Strict CSP on every file:** `default-src 'none'; script-src 'self'; style-src 'self'; connect-src
+  'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src
+  'none'`, plus `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS,
+  `Cross-Origin-Opener-Policy: same-origin`, a locked-down `Permissions-Policy` and
+  `Cache-Control: no-store`. No inline script or style, no `eval`, no third-party content.
+- **Text from agents is never markup.** Every string is put on the page with `textContent` after
+  control and bidirectional-override characters are replaced.
+- **Checked by tests:** `crates/rook-relay/tests/web.rs` (headers, the policy, no inline script, no
+  `innerHTML`/`eval`/storage in the scripts, every referenced file is served) and `apps/web/test`
+  (board folding, the connection, rendering hostile text, commands and refusals).
 
 ## Which folders viewers may see (the project registry)
 
