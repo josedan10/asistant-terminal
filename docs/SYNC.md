@@ -258,3 +258,19 @@ This is a visibility control for your own remote viewers, not a boundary against
 switch (`stop_all`) always works, and commands name ids a viewer can only learn from what it is
 shown. The list lives in `<ROOK_HOME>/projects.json` (mode 0600); a damaged file stops the daemon
 from starting instead of silently sharing everything.
+
+## Sign-in (`rook-auth`)
+
+Clients sign in with GitHub through Supabase, then answer a TOTP code to reach `aal2` (the relay
+refuses anything lower). The `rook-auth` crate holds the shared parts:
+
+- **PKCE** (S256): the verifier never leaves the process, so a code injected by someone else cannot be
+  exchanged. That is why there is no separate `state` check on the callback.
+- **Loopback callback**: binds `127.0.0.1` on a random port, accepts `GET /callback?code=` once and
+  stops; other requests get a 404; it gives up after a timeout.
+- **Auth client**: code exchange, refresh, TOTP enroll/verify against `<project>/auth/v1`. The URL must be
+  `https` (plain http only for localhost). Tokens and TOTP secrets are redacted in `Debug` and never put
+  in an error message. Calls block, so async callers use `spawn_blocking`.
+
+The project URL and anon key go in a gitignored `.env.local` (see `.env.example`). Both are public by
+design; the `service_role` key never goes in a client or in this repository.
