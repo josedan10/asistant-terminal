@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AccountApi } from "./account.ts";
 import { SyncSettings } from "./SyncSettings.tsx";
 import type { AuditEntry, SyncApi, SyncStatus } from "./sync.ts";
 
@@ -44,6 +45,43 @@ async function open(a: SyncApi) {
     details.dispatchEvent(new Event("toggle"));
   });
 }
+
+describe("SyncSettings account section", () => {
+  beforeEach(() => vi.useFakeTimers({ now: NOW }));
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  const account: AccountApi = {
+    stage: vi.fn(async () => "signed_out" as const),
+    signIn: vi.fn(async () => ({ stage: "needs_code" as const })),
+    verify: vi.fn(async () => "signed_in" as const),
+    signOut: vi.fn(async () => {}),
+    devices: vi.fn(async () => []),
+    revoke: vi.fn(async () => true),
+    createPairing: vi.fn(async () => ({ code: "rkp_x", expiresAt: "t" })),
+    pairThisComputer: vi.fn(async () => {}),
+  };
+
+  it("appears only when an account is given, and only once the menu is open", async () => {
+    render(<SyncSettings api={api()} account={account} accountConfig={null} />);
+    await act(async () => {});
+    expect(account.stage).not.toHaveBeenCalled();
+    const details = screen.getByText("Remote access").closest("details") as HTMLDetailsElement;
+    await act(async () => {
+      details.open = true;
+      details.dispatchEvent(new Event("toggle"));
+    });
+    expect(screen.getByRole("region", { name: "Account" })).toBeTruthy();
+    expect(account.stage).toHaveBeenCalled();
+  });
+
+  it("is absent without an account", async () => {
+    await open(api());
+    expect(screen.queryByRole("region", { name: "Account" })).toBeNull();
+  });
+});
 
 describe("SyncSettings", () => {
   beforeEach(() => vi.useFakeTimers({ now: NOW }));

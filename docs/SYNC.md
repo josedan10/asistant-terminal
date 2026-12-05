@@ -222,6 +222,26 @@ refusals marked. It reads the same `sync.status` / `sync.audit` the daemon alrea
   again.
 - Still to come: signing in.
 
+### Desktop sign-in and your computers
+
+The **Remote access** menu has an **Account** section. Set `VITE_SUPABASE_URL` and
+`VITE_SUPABASE_ANON_KEY` (both public) in a gitignored `.env.local` and restart the app; without them
+the section says so and offers nothing.
+
+- **Sign in with GitHub** opens the browser (PKCE, loopback redirect, like `rook-remote login`), then
+  asks for the authenticator code; a first sign-in shows the secret to add to the app, as text.
+- **Pair this computer** makes a one-time pairing and hands it to the local daemon in one step
+  (`account_pair_this_computer`); the code goes from the server to the daemon inside the app and never
+  reaches the page. It needs the relay address filled in above it.
+- **Pair another computer** shows a one-time code (five minutes, one use) for a name you choose.
+- **Your computers** lists them (last seen, revoked), with **Revoke** asking twice. Revoking cuts the
+  computer off at once (see "Accounts, pairing and revocation").
+- **Sign out** forgets the session here and ends it on the server.
+
+The signed-in session lives in the Rust side's memory only: the page sees stages and results, never a
+token, and quitting the app signs out. Keeping a refresh token in the keychain, and showing a pairing
+as a QR code, are later steps. Add `http://127.0.0.1:*/callback` to Supabase's redirect URLs.
+
 ## The web viewer
 
 The relay serves a small page at `/` (files in `apps/web/site`, compiled into the relay, nothing read

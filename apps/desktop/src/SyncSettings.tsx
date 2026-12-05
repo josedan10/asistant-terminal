@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { AccountPanel } from "./AccountPanel.tsx";
+import type { AccountApi, AccountConfig } from "./account.ts";
 import { useNow } from "./clock.ts";
 import { duration } from "./format.ts";
 import {
@@ -23,7 +25,16 @@ function Ago({ at }: { at: number }) {
 }
 
 /** Remote access: turn syncing to the relay on or off, and see what remote commands did. */
-export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
+export function SyncSettings({
+  api = tauriSync,
+  account,
+  accountConfig = null,
+}: {
+  api?: SyncApi;
+  /** Sign-in and computers. Left out, the menu has no account section. */
+  account?: AccountApi;
+  accountConfig?: AccountConfig | null;
+}) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [entries, setEntries] = useState<AuditEntry[]>([]);
@@ -205,6 +216,14 @@ export function SyncSettings({ api = tauriSync }: { api?: SyncApi }) {
           <p role="alert" className="text-xs text-red-400">
             {error}
           </p>
+        )}
+        {account && open && (
+          <AccountPanel
+            api={account}
+            config={accountConfig}
+            relayUrl={relay}
+            onPaired={() => void load()}
+          />
         )}
         <section aria-label="Shared folders">
           <h3 className="mb-1 text-xs font-medium tracking-wide text-neutral-400 uppercase">

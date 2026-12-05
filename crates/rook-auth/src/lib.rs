@@ -4,8 +4,10 @@
 //! process, so a code injected by someone else cannot be exchanged. Tokens are never logged; the
 //! `Debug` of a [`Session`] is redacted.
 
+pub mod browser;
 pub mod callback;
 pub mod gotrue;
 pub mod pkce;
+pub mod rest;
 
 pub use gotrue::{Client, Enrollment, Session};

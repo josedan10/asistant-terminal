@@ -1,3 +1,4 @@
+pub mod account;
 mod board;
 mod oneshot;
 mod ready;
@@ -288,6 +289,101 @@ fn terminal_detach(terminals: tauri::State<'_, Terminals>, session_id: String) {
     }
 }
 
+// ---- The signed-in person (memory only; no token ever reaches the page) ----
+
+type Shared = std::sync::Arc<account::Account>;
+
+/// Run one blocking account call off the async runtime.
+async fn account_call<T: Send + 'static>(
+    acct: &Shared,
+    f: impl FnOnce(&account::Account) -> Result<T, account::AccountError> + Send + 'static,
+) -> Result<T, String> {
+    let acct = acct.clone();
+    tauri::async_runtime::spawn_blocking(move || f(&acct))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Where the person is: signed out, waiting for an authenticator code, or signed in.
+#[tauri::command]
+fn account_stage(acct: tauri::State<'_, Shared>) -> account::Stage {
+    acct.stage()
+}
+
+/// Send the browser to GitHub and wait for it to come back (up to five minutes), then ask for the
+/// authenticator code. The Supabase URL and anon key are public settings from the build.
+#[tauri::command]
+async fn account_sign_in(
+    acct: tauri::State<'_, Shared>,
+    supabase_url: String,
+    anon_key: String,
+) -> Result<account::Step, String> {
+    account_call(&acct, move |a| {
+        a.sign_in(
+            &supabase_url,
+            &anon_key,
+            std::time::Duration::from_secs(300),
+            &rook_auth::browser::open,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_verify(
+    acct: tauri::State<'_, Shared>,
+    code: String,
+) -> Result<account::Stage, String> {
+    account_call(&acct, move |a| a.verify(&code)).await
+}
+
+#[tauri::command]
+async fn account_sign_out(acct: tauri::State<'_, Shared>) -> Result<(), String> {
+    account_call(&acct, |a| {
+        a.sign_out();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_devices(
+    acct: tauri::State<'_, Shared>,
+) -> Result<Vec<rook_auth::rest::Device>, String> {
+    account_call(&acct, |a| a.devices()).await
+}
+
+#[tauri::command]
+async fn account_revoke(acct: tauri::State<'_, Shared>, device_id: String) -> Result<bool, String> {
+    account_call(&acct, move |a| a.revoke(&device_id)).await
+}
+
+/// A one-time code for another computer. Shown once; valid five minutes.
+#[tauri::command]
+async fn account_create_pairing(
+    acct: tauri::State<'_, Shared>,
+    name: String,
+) -> Result<rook_auth::rest::Pairing, String> {
+    account_call(&acct, move |a| a.create_pairing(&name)).await
+}
+
+/// Pair this computer in one step: make a pairing, hand it to the local daemon and forget it. The
+/// code goes from the server to the daemon here and never reaches the page.
+#[tauri::command]
+async fn account_pair_this_computer(
+    acct: tauri::State<'_, Shared>,
+    relay_url: String,
+    name: String,
+) -> Result<serde_json::Value, String> {
+    let pairing = account_call(&acct, move |a| a.create_pairing(&name)).await?;
+    oneshot(
+        "sync.pair",
+        serde_json::json!({ "relayUrl": relay_url, "code": pairing.code }),
+    )
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let started = std::time::Instant::now();
@@ -295,6 +391,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(Watcher::default())
         .manage(Terminals::default())
+        .manage(Shared::default())
         .setup(move |_app| {
             if bench_mode() {
                 eprintln!("{}", ready::setup_line(started.elapsed().as_millis()));
@@ -321,6 +418,14 @@ pub fn run() {
             sync_pair,
             sync_disable,
             sync_audit,
+            account_stage,
+            account_sign_in,
+            account_verify,
+            account_sign_out,
+            account_devices,
+            account_revoke,
+            account_create_pairing,
+            account_pair_this_computer,
             projects_list,
             projects_add,
             projects_remove,
