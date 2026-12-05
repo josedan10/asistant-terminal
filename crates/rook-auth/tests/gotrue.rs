@@ -210,3 +210,27 @@ fn the_authorize_url_carries_the_challenge_and_escapes_the_redirect() {
     assert!(u.starts_with("https://abc.supabase.co/auth/v1/authorize?provider=github&redirect_to=http%3A%2F%2F127.0.0.1%3A9%2Fcallback"));
     assert!(u.ends_with("code_challenge=CH-llenge_1&code_challenge_method=s256"));
 }
+
+#[test]
+fn a_session_reports_the_assurance_level_its_token_claims() {
+    use base64::Engine as _;
+    let token = |claims: &str| {
+        let b = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+        format!("{}.{}.sig", b(r#"{"alg":"ES256"}"#), b(claims))
+    };
+    let session = |t: String| {
+        let json = format!(r#"{{"access_token":"{t}","refresh_token":"r","expires_at":1}}"#);
+        serde_json::from_str::<rook_auth::Session>(&json).unwrap()
+    };
+    assert_eq!(
+        session(token(r#"{"aal":"aal2"}"#)).aal().as_deref(),
+        Some("aal2")
+    );
+    assert_eq!(
+        session(token(r#"{"aal":"aal1"}"#)).aal().as_deref(),
+        Some("aal1")
+    );
+    assert_eq!(session(token(r#"{"sub":"u"}"#)).aal(), None);
+    assert_eq!(session("not-a-jwt".into()).aal(), None);
+    assert_eq!(session("a.!!!.c".into()).aal(), None);
+}

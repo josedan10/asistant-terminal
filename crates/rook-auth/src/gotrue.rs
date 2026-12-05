@@ -31,6 +31,20 @@ pub struct Session {
     pub expires_at: u64,
 }
 
+impl Session {
+    /// The assurance level the access token claims (`aal1`, or `aal2` after the authenticator
+    /// code). Read without verifying: it only decides what to show, and the relay verifies.
+    pub fn aal(&self) -> Option<String> {
+        use base64::Engine as _;
+        let payload = self.access_token.split('.').nth(1)?;
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload)
+            .ok()?;
+        let claims: Value = serde_json::from_slice(&bytes).ok()?;
+        claims["aal"].as_str().map(str::to_string)
+    }
+}
+
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Session")
