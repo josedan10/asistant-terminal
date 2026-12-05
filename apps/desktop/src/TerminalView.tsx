@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { describeError } from "./errors.ts";
 import { decode, loadXterm, type TermHandle, type TerminalApi, tauriTerminal } from "./terminal.ts";
 
 const LAGGED = "\r\n\x1b[33m[rook: some output was skipped]\x1b[0m\r\n";
@@ -71,7 +72,7 @@ export function TerminalView({
         }
       });
     })().catch((e) => {
-      if (!gone) setError(String(e));
+      if (!gone) setError(describeError(e));
     });
     return () => {
       gone = true;
@@ -95,7 +96,7 @@ export function TerminalView({
       {note && (
         <p
           role={error ? "alert" : "note"}
-          className={`text-xs ${error ? "text-red-400" : "text-neutral-500"}`}
+          className={`text-xs ${error ? "break-all whitespace-pre-wrap text-red-400" : "text-neutral-500"}`}
         >
           {note}
         </p>
