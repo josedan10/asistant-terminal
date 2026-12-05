@@ -4270,6 +4270,7 @@ dependencies = [
  "clap",
  "futures-util",
  "predicates",
+ "rook-auth",
  "rook-protocol",
  "rook-relay",
  "rookd",
