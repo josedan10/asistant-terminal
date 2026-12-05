@@ -118,7 +118,7 @@ describe("SessionDetail", () => {
     expect(onOpen).toHaveBeenCalledWith("s9");
   });
 
-  it("offers a reply box only to a Claude conversation that is waiting for one", async () => {
+  it("offers a reply box only to a Claude or Codex conversation that is waiting for one", async () => {
     const reply = vi.fn(async () => undefined);
     const show = async (c: ReturnType<typeof card>) => {
       cleanup();
@@ -141,11 +141,14 @@ describe("SessionDetail", () => {
     };
     await show(card("s1", { state: "waiting_input" }));
     expect(screen.getByRole("form", { name: "Reply" })).toBeTruthy();
+    await show(card("s6", { state: "waiting_input", agent: "codex" }));
+    expect(screen.getByRole("form", { name: "Reply" })).toBeTruthy();
 
     for (const c of [
       card("s2", { state: "running" }),
       card("s3", { state: "done" }),
-      card("s4", { state: "waiting_input", agent: "codex" }),
+      card("s4", { state: "waiting_input", agent: "grok" }),
+      card("s5", { state: "waiting_input", agent: "claude", parentId: "s1" }),
     ]) {
       await show(c);
       expect(screen.queryByRole("form", { name: "Reply" })).toBeNull();
