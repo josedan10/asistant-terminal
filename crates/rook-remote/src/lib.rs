@@ -4,7 +4,9 @@
 //! could see it.
 
 pub mod board;
+pub mod login;
 pub mod render;
+pub mod session;
 pub mod token;
 pub mod url;
 pub mod viewer;

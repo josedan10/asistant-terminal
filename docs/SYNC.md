@@ -274,3 +274,22 @@ refuses anything lower). The `rook-auth` crate holds the shared parts:
 
 The project URL and anon key go in a gitignored `.env.local` (see `.env.example`). Both are public by
 design; the `service_role` key never goes in a client or in this repository.
+
+### `rook-remote login`
+
+```sh
+export ROOK_REMOTE_SUPABASE_URL=https://<project-ref>.supabase.co   # or --supabase-url
+export ROOK_REMOTE_SUPABASE_ANON_KEY=<anon public key>               # or --anon-key
+rook-remote login          # GitHub in the browser, then the code from your authenticator app
+rook-remote computers      # uses the saved session, refreshing it when it is about to expire
+rook-remote logout         # forgets the session on this computer
+```
+
+The first login also enrolls the authenticator app (it prints the secret and an `otpauth://` address
+once). Three wrong codes end the attempt and save nothing. The session is a private file
+(`~/.config/rook/remote-session.json`, mode 600, written atomically); `ROOK_REMOTE_TOKEN` and
+`--token-file` still win when given. `logout` only forgets the local copy; to end other sessions, sign
+out of GitHub/Supabase.
+
+In the Supabase dashboard (Authentication → URL Configuration), add `http://127.0.0.1:*/callback` to
+the redirect URLs: the login listens on a random loopback port.

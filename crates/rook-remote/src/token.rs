@@ -5,7 +5,9 @@ use std::path::Path;
 
 #[derive(thiserror::Error, Debug, PartialEq, Eq)]
 pub enum TokenError {
-    #[error("no token: set ROOK_REMOTE_TOKEN or pass --token-file")]
+    #[error(
+        "not signed in: run `rook-remote login` (or set ROOK_REMOTE_TOKEN, or pass --token-file)"
+    )]
     Missing,
     #[error("the token is not valid")]
     Invalid,
