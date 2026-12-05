@@ -73,12 +73,12 @@ parts that do not exist yet (sign-in with GitHub or Google on the desktop and we
 
 ## V7 Error handling and logging
 
-| Control                                          | Status | How                                                                                                                                                                                                                                                                    |
-| ------------------------------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No secrets or message contents in logs or errors | Met    | Logs carry events, ids and counts; errors name the SQLSTATE, never the connection string; RPC replies never contain a token. Tests above plus `sync_pair_refuses_bad_input_without_echoing_it`.                                                                        |
-| Security events are recorded                     | Met    | Every remote command ends in one audit row on the relay (`audit_log`) and one on the computer (`remote_audit`), refused ones included (`the_relay_writes_each_command_and_its_outcome_to_the_audit_sink`, `approve_from_the_terminal_tells_the_agent_and_is_audited`). |
-| Failures are safe                                | Met    | A database outage closes daemons with 4503 and never admits anyone; the sweep disconnects nobody on a store outage (`a_database_outage_is_told_apart_from_bad_credentials_and_viewers_carry_on`, `a_store_outage_during_the_sweep_disconnects_nobody`).                |
-| Log retention and tamper protection              | Open   | Users can only read their own audit rows and only the relay writes them, but there is no retention, export or tamper-evidence policy yet.                                                                                                                              |
+| Control                                          | Status     | How                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No secrets or message contents in logs or errors | Met        | Logs carry events, ids and counts; errors name the SQLSTATE, never the connection string; RPC replies never contain a token. Tests above plus `sync_pair_refuses_bad_input_without_echoing_it`.                                                                                                           |
+| Security events are recorded                     | Met        | Every remote command ends in one audit row on the relay (`audit_log`) and one on the computer (`remote_audit`), refused ones included (`the_relay_writes_each_command_and_its_outcome_to_the_audit_sink`, `approve_from_the_terminal_tells_the_agent_and_is_audited`).                                    |
+| Failures are safe                                | Met        | A database outage closes daemons with 4503 and never admits anyone; the sweep disconnects nobody on a store outage (`a_database_outage_is_told_apart_from_bad_credentials_and_viewers_carry_on`, `a_store_outage_during_the_sweep_disconnects_nobody`).                                                   |
+| Log retention and tamper protection              | Met / Open | Users can only read their own audit rows and only the relay writes them. Rows older than 90 days (configurable, never under 7) are deleted daily (`supabase/tests/60_retention.sql`, `housekeeping_forgets_old_audit_rows_and_ended_pairings_and_nothing_else`). Export and tamper-evidence are **Open**. |
 
 ## V8 Data protection
 
@@ -119,6 +119,5 @@ parts that do not exist yet (sign-in with GitHub or Google on the desktop and we
    TOTP). Google is not offered, and the page keeps the pasted-token form as a fallback. The relay
    does not check the WebSocket's `Origin`; that is safe because the token travels in the first
    frame, never in a cookie, so another site cannot ride a signed-in browser.
-3. **Audit retention** on the relay has no policy.
-4. **Memory with sync on** is measured for the daemon (`rookd-bench --sync`, `[rookd_sync]` in
+3. **Memory with sync on** is measured for the daemon (`rookd-bench --sync`, `[rookd_sync]` in
    `bench/rookd.toml`, report-only until measured on CI); the desktop's gate still runs with sync off.

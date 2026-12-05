@@ -165,7 +165,7 @@ rook-relay --bind 127.0.0.1:8080 --devices-file devices.json \
 
 Flags can also come from `ROOK_RELAY_BIND`, `ROOK_RELAY_JWKS_URL` (or `ROOK_RELAY_JWKS_FILE`), `ROOK_RELAY_AUDIENCE`,
 `ROOK_RELAY_ISSUER`, `ROOK_RELAY_DEVICES_FILE`, `ROOK_RELAY_DATABASE_URL`,
-`ROOK_RELAY_DATABASE_CA_FILE`, `ROOK_RELAY_CLIENT_IP_HEADER`. Give the database URL through the
+`ROOK_RELAY_DATABASE_CA_FILE`, `ROOK_RELAY_AUDIT_RETENTION_DAYS`, `ROOK_RELAY_CLIENT_IP_HEADER`. Give the database URL through the
 environment (it holds a password); `--database-url` and `--devices-file` are alternatives. TLS is terminated in front of it (the hosting
 platform); the relay itself speaks plain WebSocket. `GET /healthz` returns `ok`, and `GET /` serves the
 web viewer (below).
@@ -177,6 +177,15 @@ database it cannot reach or that lacks the schema. The signing keys (public keys
 of the two, and are re-read every five minutes, so rotating a key needs no restart. The address must be
 https (plain http only to this computer); the fetch has a 10 second timeout, follows no redirects and
 accepts at most 64 KB; a fetch that fails or returns nothing usable keeps the keys already held.
+
+### Housekeeping and audit retention
+
+With a database, the relay does housekeeping once a day (and at startup): it forgets pairings that ended
+more than a day ago, and deletes audit rows older than `--audit-retention-days` (default **90**). The
+setting is `0` (keep forever) or at least 7, and the database function `purge_audit` refuses fewer than
+7 days itself, so a typo cannot wipe the log. Only the relay's role can run it. The log carries counts
+only (`housekeeping done`, with `pairings` and `audit`); a failed run is a warning and is tried again the
+next day. The migration `20261205000000_audit_retention.sql` must be applied to the project first.
 
 ### Memory with sync on
 

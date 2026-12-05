@@ -51,9 +51,9 @@ select t.ok(
 select t.ok(
   not exists (
     select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-     where n.nspname = 'public' and p.proname in ('redeem_pairing', 'find_device', 'purge_pairings')
+     where n.nspname = 'public' and p.proname in ('redeem_pairing', 'find_device', 'purge_pairings', 'purge_audit')
        and has_function_privilege('authenticated', p.oid, 'execute')),
-  'only the relay can redeem a pairing, look a device up, or purge');
+  'only the relay can redeem a pairing, look a device up, or purge pairings and the audit log');
 
 select t.ok(
   (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
