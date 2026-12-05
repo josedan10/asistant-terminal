@@ -17,6 +17,6 @@ COPY --from=build /rook-relay /usr/local/bin/rook-relay
 USER nonroot
 EXPOSE 8080
 # The platform terminates TLS; the relay speaks plain WebSocket behind it.
-ENV ROOK_RELAY_BIND=0.0.0.0:8080 \
-    ROOK_RELAY_JWKS_FILE=/etc/rook/jwks.json
+# The signing keys come from ROOK_RELAY_JWKS_URL (set in fly.toml), so there is no key file to ship.
+ENV ROOK_RELAY_BIND=0.0.0.0:8080
 ENTRYPOINT ["/usr/local/bin/rook-relay"]
