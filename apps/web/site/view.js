@@ -39,8 +39,17 @@ function button(doc, label, onClick, o = {}) {
  * The sign-in form: the token is read once and the field is emptied at once.
  * @param {Document} doc
  * @param {(token: string) => void} onSubmit
+ * @param {{ onGithub?: () => void, onReconnect?: () => void }} [options] GitHub sign-in, when the
+ *   relay has it configured; reconnect, when a session is still held in memory.
  */
-export function signInForm(doc, onSubmit) {
+export function signInForm(doc, onSubmit, options = {}) {
+  const wrap = el(doc, "div");
+  if (options.onReconnect) {
+    wrap.append(button(doc, "Reconnect", options.onReconnect));
+  }
+  if (options.onGithub) {
+    wrap.append(button(doc, "Sign in with GitHub", options.onGithub));
+  }
   const form = el(doc, "form");
   const label = el(doc, "label", "Access token");
   const input = /** @type {HTMLInputElement} */ (el(doc, "input"));
@@ -66,6 +75,49 @@ export function signInForm(doc, onSubmit) {
     const t = input.value.trim();
     input.value = "";
     if (t !== "") onSubmit(t);
+  });
+  if (options.onGithub) {
+    const more = el(doc, "details");
+    more.append(el(doc, "summary", "Have an access token instead?"), form);
+    wrap.append(more);
+  } else {
+    wrap.append(form);
+  }
+  return wrap;
+}
+
+/**
+ * The authenticator step. On a first sign-in `enrollment` shows the secret to add to the app.
+ * @param {Document} doc
+ * @param {{ secret: string, uri: string } | null} enrollment
+ * @param {(code: string) => void} onSubmit
+ */
+export function codeForm(doc, enrollment, onSubmit) {
+  const form = el(doc, "form");
+  if (enrollment) {
+    form.append(
+      el(doc, "p", "Add Rook to your authenticator app (one time only):"),
+      el(doc, "p", `Secret: ${enrollment.secret}`, "secret"),
+      el(doc, "p", `Or open: ${enrollment.uri}`, "hint"),
+    );
+  }
+  const label = el(doc, "label", "Six-digit code");
+  const input = /** @type {HTMLInputElement} */ (el(doc, "input"));
+  input.type = "text";
+  input.inputMode = "numeric";
+  input.autocomplete = "one-time-code";
+  input.pattern = "[0-9]{6}";
+  input.maxLength = 6;
+  input.required = true;
+  label.append(input);
+  const go = /** @type {HTMLButtonElement} */ (el(doc, "button", "Verify"));
+  go.type = "submit";
+  form.append(label, go);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const c = input.value.trim();
+    input.value = "";
+    if (c !== "") onSubmit(c);
   });
   return form;
 }
