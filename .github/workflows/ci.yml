@@ -154,7 +154,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux system deps
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev patchelf xvfb dbus dbus-x11
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev patchelf xvfb dbus dbus-x11 gnome-keyring
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -189,6 +189,9 @@ jobs:
         run: |
           cargo build -p rookd -p rook-bench --release
           target/release/rookd-bench --rookd target/release/rookd
+      - name: rookd memory benchmark with sync on (gated by [rookd_sync] in bench/rookd.toml)
+        run: |
+          bench/sync-bench.sh target/release/rookd-bench --rookd target/release/rookd --sync
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
