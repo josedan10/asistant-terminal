@@ -121,6 +121,27 @@ async fn final_state(m: &Manager, id: &str) -> SessionState {
     }
 }
 
+/// The session has ended AND its events are in the store. The in-memory state flips a moment before
+/// the writer has stored the last events, so a test that reads the store at once can miss them.
+async fn settled(e: &Env, id: &str) -> SessionState {
+    let state = final_state(&e.m, id).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let events = e.bus.store().tail(Some(id), 500).unwrap();
+        let stored = events.iter().any(|s| {
+            matches!(&s.event.kind, EventKind::State { state } if rookd::state::is_terminal(*state))
+        });
+        if stored {
+            return state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the end of the session was never stored"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 fn argv(e: &Env) -> Vec<String> {
     std::fs::read_to_string(e.root.join("argv"))
         .unwrap()
@@ -146,7 +167,7 @@ async fn a_codex_run_is_parsed_with_its_session_log() {
         .await
         .unwrap();
     assert!(live.isolated, "codex exec runs with --ignore-user-config");
-    assert_eq!(final_state(&e.m, &live.id).await, SessionState::Done);
+    assert_eq!(settled(&e, &live.id).await, SessionState::Done);
     assert_eq!(
         argv(&e),
         [
@@ -213,7 +234,7 @@ async fn workspace_write_is_passed_through() {
         ))
         .await
         .unwrap();
-    assert_eq!(final_state(&e.m, &live.id).await, SessionState::Done);
+    assert_eq!(settled(&e, &live.id).await, SessionState::Done);
     let a = argv(&e);
     let i = a.iter().position(|x| x == "--sandbox").unwrap();
     assert_eq!(a[i + 1], "workspace-write");
@@ -242,7 +263,7 @@ async fn a_cancelled_codex_turn_records_usage_from_the_log() {
         ))
         .await
         .unwrap();
-    assert_eq!(final_state(&e.m, &live.id).await, SessionState::Failed);
+    assert_eq!(settled(&e, &live.id).await, SessionState::Failed);
     let store = e.bus.store();
     let rollup = store.rollups(Scope::Session, Some(&live.id), 10).unwrap();
     assert_eq!(rollup.len(), 1, "{rollup:?}");
