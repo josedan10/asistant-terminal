@@ -102,4 +102,28 @@ describe("TerminalView", () => {
     act(() => api.send({ type: "error", message: "rpc error -32012: unknown session" }));
     expect(screen.getByRole("alert").textContent).toContain("unknown session");
   });
+
+  it("says where an unexpected failure happened, not only what it was", async () => {
+    const api: TerminalApi = {
+      attach: vi.fn(async () => undefined),
+      input: vi.fn(async () => undefined),
+      detach: vi.fn(async () => undefined),
+    };
+    const failure = new TypeError("Attempted to assign to readonly property.");
+    failure.stack = "open@/src/xterm.ts:30:12\nloadXterm@/src/terminal.ts:60:3";
+    render(
+      <TerminalView
+        sessionId="s1"
+        api={api}
+        create={async () => {
+          throw failure;
+        }}
+      />,
+    );
+    await act(async () => {});
+    const text = screen.getByRole("alert").textContent ?? "";
+    expect(text).toContain("Attempted to assign to readonly property.");
+    expect(text).toContain("open@/src/xterm.ts:30:12");
+    expect(text).toContain("loadXterm@/src/terminal.ts:60:3");
+  });
 });
