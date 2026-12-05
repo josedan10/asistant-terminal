@@ -330,6 +330,22 @@ async fn account_sign_in(
     .await
 }
 
+/// Pick up the session the last launch kept in the keychain, if it is still a two-factor session.
+#[tauri::command]
+async fn account_resume(
+    acct: tauri::State<'_, Shared>,
+    supabase_url: String,
+    anon_key: String,
+) -> Result<account::Stage, String> {
+    account_call(&acct, move |a| a.resume(&supabase_url, &anon_key)).await
+}
+
+/// Whether the next launch will pick this session up (the keychain accepted it).
+#[tauri::command]
+fn account_remembered(acct: tauri::State<'_, Shared>) -> bool {
+    acct.remembered()
+}
+
 #[tauri::command]
 async fn account_verify(
     acct: tauri::State<'_, Shared>,
@@ -391,7 +407,9 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(Watcher::default())
         .manage(Terminals::default())
-        .manage(Shared::default())
+        .manage(Shared::new(account::Account::with_store(
+            std::sync::Arc::new(account::Keychain),
+        )))
         .setup(move |_app| {
             if bench_mode() {
                 eprintln!("{}", ready::setup_line(started.elapsed().as_millis()));
@@ -420,6 +438,8 @@ pub fn run() {
             sync_audit,
             account_stage,
             account_sign_in,
+            account_resume,
+            account_remembered,
             account_verify,
             account_sign_out,
             account_devices,
