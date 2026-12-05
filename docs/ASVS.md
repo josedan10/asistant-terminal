@@ -65,11 +65,11 @@ parts that do not exist yet (sign-in with GitHub or Google on the desktop and we
 
 ## V6 Stored cryptography
 
-| Control                                       | Status | How                                                                                                                                                                                                                                                            |
-| --------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Standard algorithms only, no home-made crypto | Met    | ES256 verification (p256), sha256 hashes, rustls, the OS keychain.                                                                                                                                                                                             |
-| Random values are from a CSPRNG               | Met    | Tokens and codes come from the OS generator (`pairing.rs`, `new_token`).                                                                                                                                                                                       |
-| Key material                                  | Met    | Only public verification keys are held by the relay, loaded atomically from a JWKS file, re-read every five minutes, a bad document keeps the old keys (`jwks_replaces_keys_and_a_bad_document_keeps_the_old_ones`). Fetching the JWKS from a URL is **Open**. |
+| Control                                       | Status | How                                                                                                                                                                                                                                                                                                                     |
+| --------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Standard algorithms only, no home-made crypto | Met    | ES256 verification (p256), sha256 hashes, rustls, the OS keychain.                                                                                                                                                                                                                                                      |
+| Random values are from a CSPRNG               | Met    | Tokens and codes come from the OS generator (`pairing.rs`, `new_token`).                                                                                                                                                                                                                                                |
+| Key material                                  | Met    | Only public verification keys are held by the relay, loaded atomically from a JWKS file or an https address (no redirects, 10 s, 64 KB), re-read every five minutes, a bad document or failed fetch keeps the old keys (`jwks_replaces_keys_and_a_bad_document_keeps_the_old_ones`, `crates/rook-relay/tests/keys.rs`). |
 
 ## V7 Error handling and logging
 
@@ -119,7 +119,6 @@ parts that do not exist yet (sign-in with GitHub or Google on the desktop and we
    TOTP). Google is not offered, and the page keeps the pasted-token form as a fallback. The relay
    does not check the WebSocket's `Origin`; that is safe because the token travels in the first
    frame, never in a cookie, so another site cannot ride a signed-in browser.
-3. **JWKS from a URL** is not implemented; the file is re-read every five minutes.
-4. **Audit retention** on the relay has no policy.
-5. **Memory with sync on** is measured for the daemon (`rookd-bench --sync`, `[rookd_sync]` in
+3. **Audit retention** on the relay has no policy.
+4. **Memory with sync on** is measured for the daemon (`rookd-bench --sync`, `[rookd_sync]` in
    `bench/rookd.toml`, report-only until measured on CI); the desktop's gate still runs with sync off.

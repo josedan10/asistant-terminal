@@ -59,14 +59,20 @@ describe("relay deployment files", () => {
     expect(code(fly)).toMatch(/ROOK_RELAY_CLIENT_IP_HEADER\s*=\s*"fly-client-ip"/);
   });
 
-  it("agrees with itself about the port and the key file", () => {
+  it("agrees with itself about the port", () => {
     const port = /internal_port\s*=\s*(\d+)/.exec(fly)?.[1];
     expect(port).toBeDefined();
     expect(dockerfile).toContain(`EXPOSE ${port}`);
     expect(dockerfile).toContain(`ROOK_RELAY_BIND=0.0.0.0:${port}`);
-    const keyFile = /ROOK_RELAY_JWKS_FILE=(\S+)/.exec(dockerfile)?.[1];
-    expect(keyFile).toBeDefined();
-    expect(fly).toContain(`guest_path = "${keyFile}"`);
+  });
+
+  it("gets the signing keys from an https address, with no key file that could conflict", () => {
+    const url = /ROOK_RELAY_JWKS_URL\s*=\s*"([^"]+)"/.exec(code(fly))?.[1];
+    expect(url).toMatch(/^https:\/\//);
+    // The relay refuses to start when both a key file and a key address are given.
+    expect(code(dockerfile)).not.toContain("ROOK_RELAY_JWKS_FILE");
+    expect(code(fly)).not.toContain("ROOK_RELAY_JWKS_FILE");
+    expect(code(fly)).not.toMatch(/\[\[files\]\]/);
   });
 
   it("forces https, never idles the machine out, and checks a route the relay serves", () => {
