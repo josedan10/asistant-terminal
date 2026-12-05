@@ -206,10 +206,15 @@ fn login_with_an_enrolled_authenticator_saves_a_private_aal2_session() {
     let (ok, out, err) = finish(l, "123456");
     assert!(ok, "{out}\n{err}");
     assert!(out.contains("Signed in"), "{out}");
-    for secret in ["aal2-token", "aal1-token", "refresh"] {
+    // Name what leaked without printing it.
+    for (what, needle) in [
+        ("the final access token", "aal2-token"),
+        ("the first access token", "aal1-token"),
+        ("a refresh token", "refresh"),
+    ] {
         assert!(
-            !out.contains(secret) && !err.contains(secret),
-            "{secret} leaked"
+            !out.contains(needle) && !err.contains(needle),
+            "{what} reached the terminal"
         );
     }
 
