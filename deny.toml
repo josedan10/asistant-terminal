@@ -24,6 +24,9 @@ allow = [
   # Permissive, MIT-equivalent. Needed by rustls (rustls-webpki, untrusted) for the sync client's TLS
   # (reviewed 2026-12-02, Phase 5B).
   "ISC",
+  # The Mozilla CA root list that ureq's TLS uses (webpki-roots). A permissive data license, same
+  # terms as MIT for our purposes (reviewed 2026-12-05, sign-in).
+  "CDLA-Permissive-2.0",
 ]
 
 [licenses.private]
