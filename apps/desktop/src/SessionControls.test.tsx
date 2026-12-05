@@ -8,6 +8,7 @@ function fake(over: Partial<Controls> = {}): Controls {
   return {
     stop: vi.fn(async () => undefined),
     restart: vi.fn(async () => "s2"),
+    reply: vi.fn(async () => undefined),
     ...over,
   };
 }

@@ -81,6 +81,20 @@ impl Adapter {
         }
     }
 
+    /// The command line for the next turn of a conversation, or `None` for an agent that cannot
+    /// be resumed yet (only Claude Code can).
+    pub fn resume_argv(
+        self,
+        argv: &[String],
+        session_id: &str,
+        prompt: &str,
+    ) -> Option<Vec<String>> {
+        match self {
+            Adapter::Claude => claude::resume_argv(argv, session_id, prompt),
+            Adapter::Codex | Adapter::Grok => None,
+        }
+    }
+
     /// `servers` reach ACP agents through the protocol; the others got them on the command line.
     fn parser(self, ctx: Context, prompt: &str, servers: Vec<McpServer>) -> Box<dyn StreamParser> {
         match self {
@@ -125,6 +139,10 @@ pub enum SessionError {
     StillRunning(String),
     #[error("session {0} does not take input (structured output mode)")]
     NoInput(String),
+    #[error("session {0} is not a conversation that can be continued")]
+    NoConversation(String),
+    #[error("session {0} is not waiting for a reply")]
+    NotWaiting(String),
     #[error(transparent)]
     Env(#[from] env::EnvError),
     #[error("spawn failed: {0}")]
@@ -134,6 +152,17 @@ pub enum SessionError {
     #[error("process inspection failed: {0}")]
     Process(String),
 }
+
+/// How a session is being launched.
+enum Launch {
+    /// One run: it finishes when the agent does.
+    Single,
+    /// A conversation. `resume` is set for a later turn (the agent's id to resume).
+    Conversation { resume: Option<String> },
+}
+
+/// Longest user message kept in the timeline (the agent still gets all of it).
+const MESSAGE_MAX: usize = 4_000;
 
 #[derive(Clone)]
 pub struct StartRequest {
@@ -172,6 +201,10 @@ pub struct Live {
     stopping: AtomicBool,
     exited: watch::Sender<Option<SessionState>>,
     usage: Mutex<TreeUsage>,
+    /// A conversation: when a turn ends well the session waits for a reply instead of finishing.
+    conversation: bool,
+    /// The agent's own id for the conversation, which the next turn resumes.
+    resume: Mutex<Option<String>>,
 }
 
 impl Waiting for Live {
@@ -397,6 +430,69 @@ impl Manager {
     }
 
     pub async fn start(&self, req: StartRequest) -> Result<Arc<Live>, SessionError> {
+        let id = self.new_id();
+        self.launch(id, req, Launch::Single).await
+    }
+
+    /// Start a structured session that continues across turns: when a turn ends well it waits for a
+    /// reply ([`Manager::reply`]) instead of finishing, until it is stopped.
+    pub async fn start_conversation(&self, req: StartRequest) -> Result<Arc<Live>, SessionError> {
+        let id = self.new_id();
+        self.launch(id, req, Launch::Conversation { resume: None })
+            .await
+    }
+
+    /// Send the next message of a conversation that is waiting for one: the agent resumes its
+    /// conversation in a new process, on the same session (same card, timeline and totals).
+    pub async fn reply(&self, id: &str, text: &str) -> Result<Arc<Live>, SessionError> {
+        let live = self.get(id)?;
+        let (Some(adapter), true) = (live.adapter, live.conversation) else {
+            return Err(SessionError::NoConversation(id.into()));
+        };
+        let resume = lock(&live.resume)
+            .clone()
+            .ok_or_else(|| SessionError::NoConversation(id.into()))?;
+        let argv = adapter
+            .resume_argv(&live.request.argv, &resume, text)
+            .ok_or_else(|| SessionError::NoConversation(id.into()))?;
+        // Claim the turn so two replies at once cannot both start one.
+        if live.state() != SessionState::WaitingInput
+            || lock(&live.machine).to(SessionState::Running).is_err()
+        {
+            return Err(SessionError::NotWaiting(id.into()));
+        }
+        let mut req = live.request.clone();
+        req.argv = argv;
+        let user = EventKind::Message {
+            role: rook_protocol::Role::User,
+            text: text.chars().take(MESSAGE_MAX).collect(),
+        };
+        Self::publish(&self.bus, id, live.agent, user).await;
+        match self
+            .launch(
+                id.to_string(),
+                req,
+                Launch::Conversation {
+                    resume: Some(resume),
+                },
+            )
+            .await
+        {
+            Ok(next) => Ok(next),
+            Err(e) => {
+                // Nothing started: it is still waiting for a reply.
+                let _ = lock(&live.machine).to(SessionState::WaitingInput);
+                Err(e)
+            }
+        }
+    }
+
+    async fn launch(
+        &self,
+        id: String,
+        req: StartRequest,
+        mode: Launch,
+    ) -> Result<Arc<Live>, SessionError> {
         let worktree = req.worktree.clone().unwrap_or_else(|| req.cwd.clone());
         let verdict = self.policy.read().decide(&req.argv, &req.cwd, &worktree);
         match verdict.decision {
@@ -404,7 +500,6 @@ impl Manager {
             Decision::Deny => return Err(SessionError::Denied(verdict.reason)),
             Decision::Ask => return Err(SessionError::NeedsApproval(verdict.reason)),
         }
-        let id = self.new_id();
         let child_env = env::build(self.parent_env.clone(), &id, &req.env)?;
         // Isolated agents get Rook's MCP servers instead of the user's (R11/R12).
         let servers = if req.isolate {
@@ -459,12 +554,18 @@ impl Manager {
             stopping: AtomicBool::new(false),
             exited,
             usage: Mutex::default(),
+            conversation: !matches!(mode, Launch::Single),
+            resume: Mutex::new(match &mode {
+                Launch::Conversation { resume } => resume.clone(),
+                Launch::Single => None,
+            }),
         });
         lock(&self.sessions).insert(id.clone(), live.clone());
         self.awake.session_started();
         tracing::info!(session = %id, pid = live.pid, "session started");
 
         let cwd = req.cwd.display().to_string();
+        let continuing = matches!(&mode, Launch::Conversation { resume: Some(_) });
         if req.adapter.is_none() {
             let started = EventKind::Started {
                 cwd: cwd.clone(),
@@ -498,6 +599,7 @@ impl Manager {
                     live: live.clone(),
                     approvals: self.approvals.clone(),
                     policy: self.policy.clone(),
+                    continuing,
                 }))
             }
             _ => None,
@@ -542,9 +644,15 @@ impl Manager {
             // Nothing can answer the agent any more: deny what it still waits on (this also
             // takes the session out of NeedsApproval).
             rt.block_on(approvals.end_session(&live.id));
+            let ended_well =
+                !live.stopping.load(Ordering::SeqCst) && status.as_ref().is_ok_and(|ok| *ok);
+            let can_continue = live.conversation && lock(&live.resume).is_some();
             let final_state = if live.stopping.load(Ordering::SeqCst) {
                 SessionState::Stopped
-            } else if status.as_ref().is_ok_and(|ok| *ok) {
+            } else if ended_well && can_continue {
+                // The turn is over, the conversation is not: wait for the person's reply.
+                SessionState::WaitingInput
+            } else if ended_well {
                 SessionState::Done
             } else {
                 SessionState::Failed
@@ -589,9 +697,29 @@ impl Manager {
         Ok(())
     }
 
+    /// End a conversation that is waiting for a reply: there is no process to stop, so it just
+    /// becomes Stopped. Returns whether that was the case.
+    async fn end_waiting(&self, live: &Live) -> bool {
+        let moved = {
+            let mut m = lock(&live.machine);
+            if m.state() != SessionState::WaitingInput {
+                return false;
+            }
+            m.to(SessionState::Stopped)
+        };
+        if let Ok(state) = moved {
+            Self::publish(&self.bus, &live.id, live.agent, EventKind::State { state }).await;
+            live.exited.send_replace(Some(state));
+        }
+        true
+    }
+
     /// Stop a session (SIGINT → SIGTERM → SIGKILL on its tree) and wait for it to be recorded.
     pub async fn stop(&self, id: &str) -> Result<StopLevel, SessionError> {
         let live = self.get(id)?;
+        if self.end_waiting(&live).await {
+            return Ok(StopLevel::AlreadyExited);
+        }
         if live.exited.borrow().is_some() {
             return Ok(StopLevel::AlreadyExited);
         }
@@ -611,6 +739,9 @@ impl Manager {
     /// session that ignored a graceful stop.
     pub async fn kill(&self, id: &str) -> Result<StopLevel, SessionError> {
         let live = self.get(id)?;
+        if self.end_waiting(&live).await {
+            return Ok(StopLevel::AlreadyExited);
+        }
         if live.exited.borrow().is_some() {
             return Ok(StopLevel::AlreadyExited);
         }
@@ -762,6 +893,8 @@ struct Wiring {
     live: Arc<Live>,
     approvals: Arc<Approvals>,
     policy: PolicyHandle,
+    /// A later turn of a conversation: the card already exists, so a second `Started` is dropped.
+    continuing: bool,
 }
 
 type SharedStdin = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
@@ -827,8 +960,12 @@ fn spawn_parser(mut w: Wiring) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let bus = w.bus.clone();
         let agent = w.agent;
+        let continuing = w.continuing;
         let publish = |outs: Vec<Out>| {
             for out in outs {
+                if continuing && matches!(out.kind, EventKind::Started { .. }) {
+                    continue;
+                }
                 let event = AgentEvent {
                     session_id: out.session_id,
                     parent_id: out.parent_id,
@@ -880,6 +1017,9 @@ fn spawn_parser(mut w: Wiring) -> std::thread::JoinHandle<()> {
             }
         }
         publish(parser.finish());
+        if let Some(id) = parser.resume_id() {
+            *lock(&w.live.resume) = Some(id);
+        }
     })
 }
 

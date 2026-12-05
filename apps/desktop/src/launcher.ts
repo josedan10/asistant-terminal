@@ -109,6 +109,8 @@ export const tauriLauncher: LauncherApi = {
         model: input.model || null,
         worktree: input.worktree,
         base: input.base || null,
+        // Claude Code stays open between turns so it can be replied to.
+        conversation: input.adapter === "claude",
       },
     });
     if (typeof r?.sessionId !== "string") throw new Error("the daemon did not return a session id");

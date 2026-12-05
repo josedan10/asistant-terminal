@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { StateBadge } from "./AgentCard.tsx";
 import { type BoardStore, useBoard } from "./board.ts";
-import type { Controls } from "./controls.ts";
+import { type Controls, tauriControls } from "./controls.ts";
 import { ended } from "./format.ts";
+import { ReplyBox } from "./ReplyBox.tsx";
 import { SessionControls } from "./SessionControls.tsx";
 import { TerminalView } from "./TerminalView.tsx";
 import { Timeline } from "./Timeline.tsx";
@@ -38,6 +39,8 @@ export function SessionDetail({
   const card = useBoard(store, (s) => s.cards.get(id));
   const [tab, setTab] = useState<Tab>("timeline");
   const live = card ? !ended(card.state) : false;
+  // A Claude Code conversation between turns: the next message goes here.
+  const waiting = card?.state === "waiting_input" && card.agent === "claude" && !card.parentId;
   const tabButton = (t: Tab, label: string) => (
     <button
       type="button"
@@ -79,6 +82,9 @@ export function SessionDetail({
           <TerminalView sessionId={id} api={terminalApi} create={createTerminal} />
         )}
       </div>
+      {card && waiting && (
+        <ReplyBox onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
+      )}
     </section>
   );
 }

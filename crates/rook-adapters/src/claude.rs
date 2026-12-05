@@ -42,6 +42,19 @@ pub fn argv(program: &str, prompt: &str, model: Option<&str>) -> Vec<String> {
     v
 }
 
+/// The argv for the next turn of a conversation: the same command with the new prompt after `-p`
+/// and `--resume <session_id>` after it. `None` when `argv` has no `-p` to put the prompt in.
+pub fn resume_argv(argv: &[String], session_id: &str, prompt: &str) -> Option<Vec<String>> {
+    let at = argv.iter().position(|a| a == "-p")?;
+    let mut v = argv.to_vec();
+    *v.get_mut(at + 1)? = prompt.to_string();
+    v.splice(
+        at + 2..at + 2,
+        ["--resume".to_string(), session_id.to_string()],
+    );
+    Some(v)
+}
+
 #[derive(Default, Clone, Copy)]
 struct Tokens {
     input: u64,
@@ -65,6 +78,8 @@ pub struct ClaudeParser {
     /// Fallback: latest usage per assistant `message.id` (repeated on each content line).
     messages: HashMap<String, (String, Tokens)>,
     model: Option<String>,
+    /// Claude's own id for the conversation, from `system/init`, so a later turn can resume it.
+    session_id: Option<String>,
     reported_garbage: bool,
 }
 
@@ -96,6 +111,16 @@ fn summary(input: &Value) -> String {
     truncate(&text, SUMMARY_MAX)
 }
 
+/// Ids Claude hands out are UUIDs (8-4-4-4-12 hex digits). The id comes from the agent's own
+/// output and ends up on a command line, so anything else, a flag included, is never passed on.
+fn valid_resume_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
 impl ClaudeParser {
     pub fn new(ctx: Context) -> Self {
         Self {
@@ -109,6 +134,7 @@ impl ClaudeParser {
             result_text: None,
             messages: HashMap::new(),
             model: None,
+            session_id: None,
             reported_garbage: false,
         }
     }
@@ -144,6 +170,9 @@ impl ClaudeParser {
 
     fn init(&mut self, v: &Value) -> Vec<Out> {
         let mut out = Vec::new();
+        if let Some(id) = s(v, "session_id").filter(|id| valid_resume_id(id)) {
+            self.session_id = Some(id.to_string());
+        }
         if let Some(ver) = s(v, "claude_code_version") {
             if self.version.is_none() && ver != TESTED_VERSION {
                 // Drift is not an error: the parser is tolerant, but the mappings were not
@@ -425,6 +454,10 @@ impl ClaudeParser {
 }
 
 impl StreamParser for ClaudeParser {
+    fn resume_id(&self) -> Option<String> {
+        self.session_id.clone()
+    }
+
     fn feed(&mut self, line: &str) -> Vec<Out> {
         let line = line.trim();
         if line.is_empty() {

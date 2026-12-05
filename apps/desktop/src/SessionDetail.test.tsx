@@ -109,12 +109,77 @@ describe("SessionDetail", () => {
         id="s1"
         onClose={vi.fn()}
         onOpen={onOpen}
-        controls={{ stop: vi.fn(), restart: vi.fn(async () => "s9") }}
+        controls={{ stop: vi.fn(), restart: vi.fn(async () => "s9"), reply: vi.fn() }}
         fetcher={async () => ({ events: [], nextBefore: null })}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Restart" }));
     await act(async () => {});
     expect(onOpen).toHaveBeenCalledWith("s9");
+  });
+
+  it("offers a reply box only to a Claude conversation that is waiting for one", async () => {
+    const reply = vi.fn(async () => undefined);
+    const show = async (c: ReturnType<typeof card>) => {
+      cleanup();
+      const store = new BoardStore();
+      act(() => {
+        store.push({ type: "snapshot", cards: [c], seq: 1, version: null });
+        store.flush();
+      });
+      render(
+        <SessionDetail
+          store={store}
+          id={c.id}
+          onClose={vi.fn()}
+          onOpen={vi.fn()}
+          controls={{ stop: vi.fn(), restart: vi.fn(), reply }}
+          fetcher={async () => ({ events: [], nextBefore: null })}
+        />,
+      );
+      await act(async () => {});
+    };
+    await show(card("s1", { state: "waiting_input" }));
+    expect(screen.getByRole("form", { name: "Reply" })).toBeTruthy();
+
+    for (const c of [
+      card("s2", { state: "running" }),
+      card("s3", { state: "done" }),
+      card("s4", { state: "waiting_input", agent: "codex" }),
+    ]) {
+      await show(c);
+      expect(screen.queryByRole("form", { name: "Reply" })).toBeNull();
+    }
+  });
+
+  it("sends the reply for this session through the controls", async () => {
+    const reply = vi.fn(async () => undefined);
+    const store = new BoardStore();
+    act(() => {
+      store.push({
+        type: "snapshot",
+        cards: [card("s1", { state: "waiting_input" })],
+        seq: 1,
+        version: null,
+      });
+      store.flush();
+    });
+    render(
+      <SessionDetail
+        store={store}
+        id="s1"
+        onClose={vi.fn()}
+        onOpen={vi.fn()}
+        controls={{ stop: vi.fn(), restart: vi.fn(), reply }}
+        fetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Waiting for your reply"), {
+      target: { value: "go on" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    expect(reply).toHaveBeenCalledWith("s1", "go on");
   });
 });

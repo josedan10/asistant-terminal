@@ -865,3 +865,79 @@ async fn sync_pair_refuses_bad_input_without_echoing_it() {
     );
     h.ctx.bus.store().close().await;
 }
+
+// Conversations over RPC: replies are validated before anything runs, and only Claude Code can
+// start a conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn replies_and_conversations_are_validated() {
+    let mut h = harness();
+    h.hello().await;
+    let dir = h._dir.path().to_path_buf();
+
+    // Bad text is refused before the session is even looked up.
+    for text in [
+        "",
+        "   ",
+        "has\u{0}nul",
+        "-looks like a flag",
+        &"x".repeat(20_001),
+    ] {
+        let r = h
+            .call("sessions.reply", json!({ "sessionId": "s1", "text": text }))
+            .await;
+        assert_eq!(code(&r), INVALID_PARAMS, "{text:?}");
+    }
+    assert_eq!(
+        code(&h.call("sessions.reply", json!({ "sessionId": "s1" })).await),
+        INVALID_PARAMS,
+        "text is required"
+    );
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.reply",
+                json!({ "sessionId": "s1", "text": "hi", "x": 1 })
+            )
+            .await
+        ),
+        INVALID_PARAMS,
+        "unknown fields are refused"
+    );
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.reply",
+                json!({ "sessionId": "nope", "text": "hello" })
+            )
+            .await
+        ),
+        UNKNOWN_SESSION
+    );
+
+    // A PTY session is not a conversation.
+    let r = h
+        .call("sessions.start", start_params(&dir, "sleep 30"))
+        .await;
+    let id = r["result"]["sessionId"].as_str().unwrap().to_string();
+    let r = h
+        .call(
+            "sessions.reply",
+            json!({ "sessionId": id, "text": "hello" }),
+        )
+        .await;
+    assert!(r["error"].is_object(), "{r}");
+    h.call("sessions.stop", json!({ "sessionId": id })).await;
+
+    // Only the claude adapter can start one for now.
+    let mut p = json!({ "adapter": "codex", "prompt": "hi", "cwd": dir, "conversation": true });
+    assert_eq!(
+        code(&h.call("sessions.start", p.clone()).await),
+        INVALID_PARAMS
+    );
+    p["conversation"] = json!(true);
+    p["adapter"] = serde_json::Value::Null;
+    p["command"] = json!(["sleep", "30"]);
+    p["agent"] = json!("generic");
+    assert_eq!(code(&h.call("sessions.start", p).await), INVALID_PARAMS);
+    h.ctx.bus.store().close().await;
+}

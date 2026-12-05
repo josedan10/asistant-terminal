@@ -6,9 +6,14 @@ export interface Controls {
   stop(id: string, force: boolean): Promise<void>;
   /** Start an ended session again; resolves to the new session's id. */
   restart(id: string): Promise<string>;
+  /** The next message of a conversation that is waiting for one. */
+  reply(id: string, text: string): Promise<void>;
 }
 
 export const tauriControls: Controls = {
+  async reply(id, text) {
+    await invoke("session_reply", { sessionId: id, text });
+  },
   async stop(id, force) {
     await invoke("session_stop", { sessionId: id, force });
   },

@@ -1,0 +1,79 @@
+import { useState } from "react";
+
+/** Longest reply the daemon accepts. */
+export const REPLY_MAX = 20_000;
+
+/**
+ * The next message of a conversation, shown while the agent waits for one. Enter sends; Shift+Enter
+ * adds a line. The text stays until the daemon has accepted it, so a refusal loses nothing.
+ */
+export function ReplyBox({ onSend }: { onSend: (text: string) => Promise<void> }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const trimmed = text.trim();
+  const problem = trimmed.startsWith("-")
+    ? "A reply must not start with '-'."
+    : text.length > REPLY_MAX
+      ? `A reply can be at most ${REPLY_MAX.toLocaleString()} characters.`
+      : null;
+
+  const send = async () => {
+    if (busy || trimmed === "" || problem) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSend(trimmed);
+      setText("");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      aria-label="Reply"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+      className="flex flex-col gap-1 border-t border-neutral-800 pt-2"
+    >
+      <label className="text-xs text-neutral-400" htmlFor="reply-text">
+        Waiting for your reply
+      </label>
+      <textarea
+        id="reply-text"
+        value={text}
+        rows={3}
+        disabled={busy}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void send();
+          }
+        }}
+        placeholder="Write your next message…"
+        className="resize-none rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-100"
+      />
+      <div className="flex items-center gap-2">
+        <button
+          type="submit"
+          disabled={busy || trimmed === "" || problem !== null}
+          className="rounded bg-emerald-600 px-3 py-1 text-sm text-white hover:bg-emerald-500 disabled:opacity-50"
+        >
+          Send
+        </button>
+        <span className="text-xs text-neutral-500">Enter to send, Shift+Enter for a new line</span>
+      </div>
+      {(problem || error) && (
+        <p role="alert" className="text-xs text-red-400">
+          {problem ?? error}
+        </p>
+      )}
+    </form>
+  );
+}

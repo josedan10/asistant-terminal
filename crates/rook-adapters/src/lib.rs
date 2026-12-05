@@ -71,6 +71,12 @@ pub trait StreamParser: Send {
         Vec::new()
     }
 
+    /// The id the agent itself gave this conversation, which a later process can resume
+    /// (Claude Code: `--resume <session_id>`). `None` when the agent cannot be resumed.
+    fn resume_id(&self) -> Option<String> {
+        None
+    }
+
     /// The conversation is over: `rookd` closes stdin so the agent can exit.
     fn input_done(&self) -> bool {
         false

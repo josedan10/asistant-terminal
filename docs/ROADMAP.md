@@ -92,9 +92,10 @@ exact-name rule to `policy.json` (user-only `policy.allow`, atomic 0600 write, a
 Requests an agent can't be allowed to continue can only be denied.
 **4B done**: session controls in the detail view: Stop (graceful), Kill (asks twice; skips the grace steps) and Restart
 (a new session from how the ended one started; available for sessions this daemon ran, since the start request, which
-may carry env values, is never written to disk). Replying to a structured session (claude/codex/grok) is deferred:
-those agents run one turn per process, so a reply needs a multi-turn session model; PTY sessions already take input in
-the terminal tab.
+may carry env values, is never written to disk). Replying to a structured session was deferred (those agents run one turn per process). **Conversations (2026-12-06)**:
+Claude Code sessions started from the launcher now wait in `waiting_input` after each turn and take a reply from the
+session detail (`sessions.reply`, resuming the agent's own conversation on the same session); Codex and Grok follow in
+separate changes. PTY sessions already take input in the terminal tab.
 **4C done**: the launcher. "New session" starts Claude Code, Codex or Grok in a project directory, by default in its
 own git worktree (`<ROOK_HOME>/worktrees/<id>` on a `rook/<id>` branch, made by rookd with a scrubbed `git`, hooks off).
 A failed start removes the worktree it just made; removing one later refuses uncommitted changes without an explicit
