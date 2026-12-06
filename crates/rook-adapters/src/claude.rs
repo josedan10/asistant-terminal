@@ -42,6 +42,35 @@ pub fn argv(program: &str, prompt: &str, model: Option<&str>) -> Vec<String> {
     v
 }
 
+/// The MCP server Rook gives Claude Code so a permission prompt reaches the approvals inbox.
+pub const PERMISSION_SERVER: &str = "rook-permissions";
+/// The tool on that server Claude asks, as `--permission-prompt-tool` names it.
+pub const PERMISSION_TOOL: &str = "mcp__rook-permissions__approve";
+
+/// `argv` with `--permission-prompt-tool` right after the program, so a tool that needs a
+/// permission asks Rook (through the server above) instead of being refused. Already there: no-op.
+pub fn with_permission_prompt(argv: &[String]) -> Vec<String> {
+    if argv.iter().any(|a| a == "--permission-prompt-tool") {
+        return argv.to_vec();
+    }
+    let mut v = argv.to_vec();
+    let at = usize::from(!v.is_empty());
+    v.splice(
+        at..at,
+        [
+            "--permission-prompt-tool".to_string(),
+            PERMISSION_TOOL.to_string(),
+        ],
+    );
+    v
+}
+
+/// A one-line description of a tool call for the inbox: the path, command or pattern, never file
+/// contents.
+pub fn describe_input(input: &Value) -> String {
+    summary(input)
+}
+
 /// The argv for the next turn of a conversation: the same command with the new prompt after `-p`
 /// and `--resume <session_id>` after it. `None` when `argv` has no `-p` to put the prompt in.
 pub fn resume_argv(argv: &[String], session_id: &str, prompt: &str) -> Option<Vec<String>> {
