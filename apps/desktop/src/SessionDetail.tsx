@@ -21,7 +21,7 @@ import { Timeline } from "./Timeline.tsx";
 import type { TermHandle, TerminalApi } from "./terminal.ts";
 import type { FetchPage } from "./timeline.ts";
 
-type Tab = "timeline" | "terminal" | "changes";
+export type Tab = "timeline" | "terminal" | "changes";
 
 /**
  * One session up close: its timeline, its raw terminal, or what it changed in its folder. Only the open tab is mounted, so a
@@ -32,6 +32,7 @@ export function SessionDetail({
   id,
   onClose,
   onOpen,
+  onTab,
   controls,
   fetcher,
   terminalApi,
@@ -45,6 +46,8 @@ export function SessionDetail({
   onClose: () => void;
   /** Open another session (the new one after a restart). */
   onOpen: (id: string) => void;
+  /** Tells the window which tab is up (null once closed), so the keys know where they are. */
+  onTab?: (tab: Tab | null) => void;
   controls?: Controls;
   fetcher?: FetchPage;
   terminalApi?: TerminalApi;
@@ -58,6 +61,11 @@ export function SessionDetail({
   const targets = useMemo(() => conversationTargets(cards), [cards]);
   // An assisted session is worked in its terminal, so that is where it opens.
   const [tab, setTab] = useState<Tab>(card?.assisted ? "terminal" : "timeline");
+  useEffect(() => {
+    onTab?.(tab);
+    return () => onTab?.(null);
+  }, [tab, onTab]);
+  const parent = useBoard(store, (s) => (card?.parentId ? s.cards.get(card.parentId) : undefined));
   const live = card ? !ended(card.state) : false;
   // A conversation between turns (Claude Code, Codex or Grok): the next message goes here.
   const waiting =
@@ -143,6 +151,11 @@ export function SessionDetail({
           ×
         </button>
       </header>
+      {parent && (
+        <p className="font-hud text-xs text-hud-dim">
+          Subagent of {parent.agent} · {parent.task ?? parent.id}. Ctrl-w &lt; goes back up.
+        </p>
+      )}
       {loadDirectories && card && (
         <SessionDirectory cwd={card.cwd} card={card} load={loadDirectories} />
       )}

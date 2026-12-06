@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BoardStore } from "./board.ts";
 import { ChangesView } from "./ChangesView.tsx";
 import type { Changes, ChangesApi } from "./changes.ts";
+import { MainFocusContext, type MainKeyHandler } from "./mainFocus.ts";
 import { SessionDetail } from "./SessionDetail.tsx";
 import { card, stubLayout } from "./testing.ts";
 
@@ -148,5 +149,35 @@ describe("ChangesView", () => {
     await act(async () => {});
     expect(api.load).toHaveBeenCalledWith("s1");
     expect(screen.getByRole("region", { name: "diff of src/a.rs" })).toBeTruthy();
+  });
+
+  it("picks files and scrolls the diff from the keyboard", async () => {
+    const bus: { current: MainKeyHandler | null } = { current: null };
+    render(
+      <MainFocusContext.Provider value={{ active: true, bus }}>
+        <ChangesView sessionId="s1" version="done" api={apiOf(ok())} />
+      </MainFocusContext.Provider>,
+    );
+    await act(async () => {});
+    const picked = () =>
+      screen.getByRole("navigation", { name: "changed files" }).querySelector("[aria-current]")
+        ?.textContent;
+    const send = (action: Parameters<MainKeyHandler>[0]) =>
+      act(() => {
+        bus.current?.(action);
+      });
+    expect(picked()).toContain("src/a.rs");
+    send({ type: "move", by: 1 });
+    expect(picked()).toContain("notes.md");
+    expect(screen.getByRole("region", { name: "diff of notes.md" })).toBeTruthy();
+    send({ type: "move", by: 5 });
+    expect(picked()).toContain("notes.md");
+    send({ type: "goto", where: "first" });
+    expect(picked()).toContain("src/a.rs");
+    const diff = screen.getByRole("region", { name: "diff of src/a.rs" });
+    send({ type: "page", by: 8 });
+    expect(diff.scrollTop).toBe(256);
+    send({ type: "move", by: 1 });
+    expect(screen.getByRole("region", { name: "diff of notes.md" }).scrollTop).toBe(0);
   });
 });
