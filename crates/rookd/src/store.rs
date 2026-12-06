@@ -14,7 +14,7 @@ use rook_protocol::{
     AgentEvent, AgentKind, CardTokens, EventKind, PlanUsageSnapshot, SessionCard, SessionState,
     UsageEvent, UsageSource,
 };
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -100,6 +100,9 @@ CREATE TABLE remote_audit (
   reason     TEXT
 );
 ",
+    // How a conversation continues (JSON, see `sessions::Continuation`), so a reply can resume it
+    // after the daemon restarts. NULL for sessions that cannot be resumed.
+    "ALTER TABLE sessions ADD COLUMN continuation TEXT;",
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -209,6 +212,7 @@ fn open_rw(path: &Path) -> Result<Connection, StoreError> {
 
 enum Cmd {
     Append(Box<AgentEvent>, oneshot::Sender<Result<i64, StoreError>>),
+    Continuation(String, String, oneshot::Sender<Result<(), StoreError>>),
     Audit(Box<AuditEntry>, oneshot::Sender<Result<i64, StoreError>>),
     Plan(
         Box<PlanUsageSnapshot>,
@@ -304,6 +308,42 @@ impl Store {
             .send(Cmd::Append(Box::new(event), reply))
             .map_err(|_| StoreError::Closed)?;
         rx.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// Store how a conversation continues (JSON) under its session id.
+    pub async fn set_continuation(
+        &self,
+        session_id: String,
+        json: String,
+    ) -> Result<(), StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Cmd::Continuation(session_id, json, reply))
+            .map_err(|_| StoreError::Closed)?;
+        rx.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// A session's state and stored continuation; `None` when the store has no such session.
+    pub fn continuation(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(String, Option<String>)>, StoreError> {
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare("SELECT state, continuation FROM sessions WHERE id = ?1")?;
+        let row = stmt
+            .query_row(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(row)
+    }
+
+    pub async fn continuation_async(
+        &self,
+        session_id: String,
+    ) -> Result<Option<(String, Option<String>)>, StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.continuation(&session_id))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
     }
 
     /// Record a remote command in the audit log; returns its row id.
@@ -819,6 +859,16 @@ fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, prices: PriceTable
         match cmd {
             Cmd::Append(event, reply) => {
                 let _ = reply.send(append_tx(&mut conn, &event, &prices));
+            }
+            Cmd::Continuation(session_id, json, reply) => {
+                let result = conn
+                    .execute(
+                        "UPDATE sessions SET continuation = ?2 WHERE id = ?1",
+                        params![session_id, json],
+                    )
+                    .map(|_| ())
+                    .map_err(StoreError::from);
+                let _ = reply.send(result);
             }
             Cmd::Audit(entry, reply) => {
                 let _ = reply.send(append_audit(&conn, &entry));

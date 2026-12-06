@@ -22,9 +22,9 @@ export function StateBadge({ card }: { card: SessionCard }) {
   );
 }
 
-/** Approvals waiting anywhere in a session's subagent tree. */
-function pendingInTree(cards: ReadonlyMap<string, SessionCard>, id: string): number {
-  let total = 0;
+/** The session and everything under it, each once (cycles are cut). */
+function treeOf(cards: ReadonlyMap<string, SessionCard>, id: string): SessionCard[] {
+  const out: SessionCard[] = [];
   const seen = new Set<string>();
   const stack = [id];
   while (stack.length > 0) {
@@ -33,10 +33,32 @@ function pendingInTree(cards: ReadonlyMap<string, SessionCard>, id: string): num
     seen.add(next);
     const c = cards.get(next);
     if (!c) continue;
-    total += c.pendingApprovals;
+    out.push(c);
     stack.push(...c.children);
   }
-  return total;
+  return out;
+}
+
+/** Approvals waiting anywhere in a session's subagent tree. */
+function pendingInTree(cards: ReadonlyMap<string, SessionCard>, id: string): number {
+  return treeOf(cards, id).reduce((total, c) => total + c.pendingApprovals, 0);
+}
+
+/**
+ * "3 subagents · 1 working · 1 waiting · 1 finished" for the subagents under `id` (empty when
+ * there are none). Working is running; waiting is anything not running that has not ended.
+ */
+export function subagentSummary(cards: ReadonlyMap<string, SessionCard>, id: string): string {
+  const subs = treeOf(cards, id).filter((c) => c.id !== id);
+  if (subs.length === 0) return "";
+  const working = subs.filter((c) => c.state === "running").length;
+  const finished = subs.filter((c) => ended(c.state)).length;
+  const waiting = subs.length - working - finished;
+  const parts = [`${subs.length} subagent${subs.length === 1 ? "" : "s"}`];
+  if (working > 0) parts.push(`${working} working`);
+  if (waiting > 0) parts.push(`${waiting} waiting`);
+  if (finished > 0) parts.push(`${finished} finished`);
+  return parts.join(" · ");
 }
 
 /** Opens a session's detail; a stable function (a state setter) so memoized views stay put. */
@@ -63,18 +85,24 @@ const TreeNode = memo(function TreeNode({
         {onSelect ? (
           <button
             type="button"
+            title={card.task ?? card.id}
             onClick={() => onSelect(id)}
-            className="truncate text-left text-neutral-300 hover:underline"
+            className="break-words text-left text-neutral-300 hover:underline"
           >
             {card.task ?? card.id}
           </button>
         ) : (
-          <span className="truncate text-neutral-300">{card.task ?? card.id}</span>
+          <span title={card.task ?? card.id} className="break-words text-neutral-300">
+            {card.task ?? card.id}
+          </span>
         )}
         {card.step && <span className="truncate text-neutral-500">{card.step}</span>}
         {card.pendingApprovals > 0 && (
           <span className="text-amber-300">{card.pendingApprovals} approval</span>
         )}
+      </div>
+      <div className="ml-1 text-[11px] text-neutral-500">
+        <Elapsed card={card} /> · {tokens(card.tokens.input)} in · {tokens(card.tokens.output)} out
       </div>
       {children.length > 0 && (
         <ul className="ml-3 border-l border-neutral-800 pl-2">
@@ -97,13 +125,17 @@ export function SubagentTree({
   root: SessionCard;
   onSelect?: Select;
 }) {
+  const summary = useBoard(store, (s) => subagentSummary(s.cards, root.id));
   if (root.children.length === 0) return null;
   return (
-    <ul aria-label="subagents" className="mt-2">
-      {root.children.map((c) => (
-        <TreeNode key={c} store={store} id={c} path={[root.id]} onSelect={onSelect} />
-      ))}
-    </ul>
+    <div className="mt-2">
+      <p className="text-[11px] text-neutral-400">{summary}</p>
+      <ul aria-label="subagents">
+        {root.children.map((c) => (
+          <TreeNode key={c} store={store} id={c} path={[root.id]} onSelect={onSelect} />
+        ))}
+      </ul>
+    </div>
   );
 }
 

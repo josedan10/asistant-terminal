@@ -51,6 +51,11 @@ impl Default for Machine {
 }
 
 impl Machine {
+    /// A machine that is already waiting for a reply (a conversation brought back from the store).
+    pub fn waiting() -> Self {
+        Self(WaitingInput)
+    }
+
     pub fn state(&self) -> SessionState {
         self.0
     }

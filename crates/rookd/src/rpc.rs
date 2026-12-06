@@ -376,7 +376,10 @@ fn session_error(e: SessionError) -> RpcError {
         | SessionError::NotWaiting(_) => NOT_RUNNING,
         SessionError::StillRunning(_) => INVALID_PARAMS,
         SessionError::Env(_) => INVALID_PARAMS,
-        SessionError::Spawn(_) | SessionError::Io(_) | SessionError::Process(_) => INTERNAL_ERROR,
+        SessionError::Spawn(_)
+        | SessionError::Io(_)
+        | SessionError::Process(_)
+        | SessionError::Store(_) => INTERNAL_ERROR,
     };
     RpcError::new(code, e.to_string())
 }
@@ -950,7 +953,8 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
             let SessionParams { session_id } = params(p)?;
             let state = ctx
                 .sessions
-                .get(&session_id)
+                .resolve(&session_id)
+                .await
                 .map_err(session_error)?
                 .state();
             let Some(outbox) = conn.outbox.clone() else {
