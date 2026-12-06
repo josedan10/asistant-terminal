@@ -34,7 +34,7 @@ import {
   saveInteraction,
   savePane,
 } from "./interaction.ts";
-import { type Action, EMPTY_KEYS, isTypingTarget, reduceKey } from "./keys.ts";
+import { type Action, EMPTY_KEYS, isActivatable, isTypingTarget, reduceKey } from "./keys.ts";
 import { Launcher } from "./Launcher.tsx";
 import type { LauncherApi } from "./launcher.ts";
 import { MainFocusContext, type MainKeyHandler, scrollFor } from "./mainFocus.ts";
@@ -227,7 +227,9 @@ export function App({
         keys.current = EMPTY_KEYS;
         return;
       }
-      if (launching || barOpen || isTypingTarget(e.target)) return;
+      if (launching || barOpen || isTypingTarget(e.target) || isActivatable(e.target, e.key)) {
+        return;
+      }
       const result = reduceKey(
         keys.current,
         { key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey },
