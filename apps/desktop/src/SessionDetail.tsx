@@ -1,6 +1,7 @@
 import type { SessionCard } from "@rook/protocol";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { StateBadge } from "./AgentCard.tsx";
+import { isAddToChatKey, pickSelection, pickTarget } from "./addToChat.ts";
 import { type BoardStore, useBoard } from "./board.ts";
 import { ConversationControls } from "./ConversationControls.tsx";
 import { type Controls, tauriControls } from "./controls.ts";
@@ -58,6 +59,53 @@ export function SessionDetail({
     card?.state === "waiting_input" &&
     (card.agent === "claude" || card.agent === "codex" || card.agent === "grok") &&
     !card.parentId;
+  const panel = useRef<HTMLElement>(null);
+  const terminalSelection = useRef<(() => string) | null>(null);
+  const [added, setAdded] = useState<{ text: string; error: boolean } | null>(null);
+  const [sharedVersion, setSharedVersion] = useState(0);
+
+  /** ⌘L: the highlighted text goes with a conversation's next message, as in Cursor. */
+  const addToChat = () => {
+    const page = window.getSelection();
+    const inPanel = page?.anchorNode ? (panel.current?.contains(page.anchorNode) ?? false) : false;
+    const picked = pickSelection(
+      terminalSelection.current?.() ?? "",
+      inPanel ? (page?.toString() ?? "") : "",
+    );
+    if (!picked) {
+      setAdded({ text: "Highlight some text first, then press ⌘L.", error: false });
+      return;
+    }
+    const to = pickTarget(id, waiting, targets);
+    if (!to) {
+      setAdded({ text: "No conversation is waiting for a message.", error: false });
+      return;
+    }
+    sharing
+      .share(to.id, `${picked.from} · ${card?.task ?? id}`, picked.text)
+      .then(() => {
+        setAdded({
+          text: `Added ${picked.text.length.toLocaleString()} characters to the next message of ${to.label}.`,
+          error: false,
+        });
+        setSharedVersion((v) => v + 1);
+        if (to.id === id) document.getElementById("reply-text")?.focus();
+      })
+      .catch((e) => setAdded({ text: String(e), error: true }));
+  };
+  const addToChatRef = useRef(addToChat);
+  addToChatRef.current = addToChat;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isAddToChatKey(e)) return;
+      e.preventDefault();
+      addToChatRef.current();
+    };
+    // Capture, so the terminal's own key handling cannot swallow it first.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
   const tabButton = (t: Tab, label: string) => (
     <button
       type="button"
@@ -69,7 +117,11 @@ export function SessionDetail({
     </button>
   );
   return (
-    <section aria-label={`session ${id}`} className="flex h-full min-h-0 flex-col gap-2">
+    <section
+      ref={panel}
+      aria-label={`session ${id}`}
+      className="flex h-full min-h-0 flex-col gap-2"
+    >
       <header className="flex items-center gap-2 border-b border-hud-line pb-2">
         <span className="font-hud text-sm uppercase tracking-[0.2em] text-hud-cyan">
           {card?.agent ?? "session"}
@@ -106,18 +158,29 @@ export function SessionDetail({
             api={terminalApi}
             create={createTerminal}
             shareTargets={targets}
+            selectionRef={terminalSelection}
             onShare={(to, text) =>
               sharing.share(to, `terminal · ${card?.task ?? id}`, text).then(() => undefined)
             }
           />
         )}
       </div>
+      {added &&
+        (added.error ? (
+          <p role="alert" aria-label="add to chat" className="text-xs text-hud-red">
+            {added.text}
+          </p>
+        ) : (
+          <p role="status" aria-label="add to chat" className="text-xs text-hud-dim">
+            {added.text}
+          </p>
+        ))}
       {card && waiting && (
         <div className="flex flex-col gap-2">
           <ConversationControls
             id={id}
             agent={card.agent}
-            version={card.updatedAt}
+            version={`${card.updatedAt}:${sharedVersion}`}
             sharing={sharing}
           />
           <ReplyBox onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
