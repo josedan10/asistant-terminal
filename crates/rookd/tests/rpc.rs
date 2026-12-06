@@ -47,12 +47,19 @@ fn harness_with(models_file: Option<std::path::PathBuf>) -> Harness {
         Some(path) => sessions.with_models_file(path),
         None => sessions,
     };
+    let sessions = Arc::new(sessions);
+    let teams = Arc::new(rookd::teams::Teams::new(
+        sessions.clone(),
+        bus.clone(),
+        rookd::teams::RolesSource::File(None),
+    ));
     let ctx = Ctx {
         bus,
         started: Instant::now(),
         shutdown: tx,
-        sessions: Arc::new(sessions),
+        sessions,
         sync: None,
+        teams,
     };
     Harness {
         _dir: dir,
@@ -960,6 +967,36 @@ async fn permission_asks_are_validated() {
     );
 }
 
+// Teams over RPC: the preview routes a task without starting anything, and bad input is refused
+// with the code that says why (-32602 invalid params, -32016 unknown team).
+#[tokio::test]
+async fn teams_plan_previews_the_routing_and_bad_input_is_refused() {
+    let mut h = harness();
+    h.hello().await;
+    let plan = h.call("teams.plan", json!({ "complexity": "high" })).await;
+    assert_eq!(plan["result"]["profile"], "balanced", "{plan}");
+    assert_eq!(
+        plan["result"]["roles"]["coder"]["picks"][0]["model"], "claude-opus-5-5",
+        "{plan}"
+    );
+    assert_eq!(
+        code(&h.call("teams.plan", json!({ "profile": "nope" })).await),
+        -32602
+    );
+    assert_eq!(
+        code(&h.call("teams.get", json!({ "teamId": "t1" })).await),
+        -32016
+    );
+    assert_eq!(
+        code(
+            &h.call("teams.start", json!({ "goal": "x", "cwd": "relative" }))
+                .await
+        ),
+        -32602
+    );
+    assert_eq!(h.call("teams.list", json!({})).await["result"], json!([]));
+}
+
 // Model choice and shared context over RPC: bad input is refused with -32602, an unknown session
 // with -32012, and a role choice on an unknown team with -32016.
 #[tokio::test]
@@ -1002,5 +1039,15 @@ async fn model_share_and_role_choices_are_checked_over_rpc() {
                 .await
         ),
         -32012
+    );
+    assert_eq!(
+        code(
+            &h.call(
+                "teams.setRole",
+                json!({ "teamId": "t1", "role": "coder", "agent": "claude", "model": null })
+            )
+            .await
+        ),
+        -32016
     );
 }

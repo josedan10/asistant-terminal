@@ -22,14 +22,16 @@ pub mod profiles;
 pub mod projects;
 pub mod pty;
 pub mod ring;
+pub mod routing;
 pub mod rpc;
-pub mod shared_context;
 pub mod server;
 pub mod service;
 pub mod sessions;
+pub mod shared_context;
 pub mod state;
 pub mod store;
 pub mod sync;
+pub mod teams;
 pub mod usage_refresh;
 pub mod worktrees;
 

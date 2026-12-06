@@ -1,0 +1,414 @@
+//! Teams: several agents in turn on one goal, in a worktree of a real git repository. The agents
+//! are fake `claude` and `codex` binaries that replay recorded fixtures (or wait, for the stop case).
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+mod common;
+
+use common::mgr::{grace, noop_awake};
+use rookd::bus::Bus;
+use rookd::policy::{Decision, Policy, Rule};
+use rookd::profiles::Profiles;
+use rookd::routing::{Role, RolesConfig};
+use rookd::sessions::Manager;
+use rookd::store::Store;
+use rookd::teams::{RolesSource, Team, TeamRequest, TeamStatus, Teams};
+use rookd::worktrees::Worktrees;
+
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn fake(bin: &Path, program: &str, script: &str) {
+    let p = bin.join(program);
+    std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn fixture(agent: &str, name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../rook-adapters/fixtures")
+        .join(agent)
+        .join(format!("{name}.jsonl"))
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string()
+}
+
+struct Env {
+    _dir: tempfile::TempDir,
+    repo: PathBuf,
+    bin: PathBuf,
+    root: PathBuf,
+    bus: Bus,
+    manager: Arc<Manager>,
+}
+
+fn env() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("math.txt"), "add\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let store = Store::open(root.join("rook.db")).unwrap();
+    let bus = Bus::new(store, 256);
+    let policy = Policy {
+        rules: ["claude", "codex"]
+            .iter()
+            .map(|c| Rule {
+                command: (*c).into(),
+                decision: Decision::Allow,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let parent = vec![
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", bin.display()),
+        ),
+        ("HOME".to_string(), root.display().to_string()),
+    ];
+    let manager = Manager::new(
+        bus.clone(),
+        policy,
+        noop_awake(),
+        grace(),
+        Profiles::default(),
+    )
+    .with_parent_env(parent)
+    .with_worktrees(Worktrees::open(root.join("worktrees")).unwrap())
+    .with_codex_home(Some(root.join("codex")));
+    Env {
+        _dir: dir,
+        repo,
+        bin,
+        root,
+        bus,
+        manager: Arc::new(manager),
+    }
+}
+
+/// Every role on Claude except the reviewer, which is Codex (another vendor, as the rules want).
+fn roles(reviewer: &str) -> RolesConfig {
+    let json = format!(
+        r#"{{
+          "version": 1,
+          "defaultProfile": "team",
+          "switchAtUtilization": 0.85,
+          "profiles": {{
+            "team": {{
+              "description": "test",
+              "roles": {{
+                "orchestrator": {{ "candidates": [{{ "agent": "claude" }}] }},
+                "planner": {{ "candidates": [{{ "agent": "claude", "model": "claude-haiku-5-5" }}] }},
+                "coder": {{ "candidates": [{{ "agent": "claude", "model": "claude-sonnet-5-5" }}] }},
+                "tester": {{ "candidates": [{{ "agent": "claude" }}] }},
+                "reviewer": {{ "candidates": [{{ "agent": "{reviewer}" }}] }}
+              }}
+            }}
+          }}
+        }}"#
+    );
+    serde_json::from_str(&json).unwrap()
+}
+
+fn teams(e: &Env, cfg: RolesConfig) -> Arc<Teams> {
+    Arc::new(Teams::new(
+        e.manager.clone(),
+        e.bus.clone(),
+        RolesSource::Fixed(Box::new(cfg)),
+    ))
+}
+
+fn request(e: &Env) -> TeamRequest {
+    TeamRequest {
+        goal: "add subtract".into(),
+        repo: e.repo.clone(),
+        tags: vec![],
+        complexity: None,
+        profile: None,
+    }
+}
+
+/// Wait until the team is no longer running (or the time runs out).
+async fn settled(teams: &Teams, id: &str) -> Team {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let team = teams.get(id).unwrap();
+        if team.status != TeamStatus::Running || Instant::now() > deadline {
+            return team;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+// The whole pipeline: planner, coder, tester and reviewer each run on the agent the roles name,
+// in one worktree, and the team ends done. The checkout the user has is not touched.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_team_runs_every_stage_in_its_own_worktree() {
+    let e = env();
+    fake(
+        &e.bin,
+        "claude",
+        &format!("cat {}", fixture("claude", "basic-tool-call")),
+    );
+    fake(
+        &e.bin,
+        "codex",
+        &format!("cat {}", fixture("codex", "basic-tool-call")),
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    assert_eq!(started.status, TeamStatus::Running);
+    assert_eq!(started.profile, "team");
+
+    let done = settled(&t, &started.id).await;
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    let roles: Vec<(String, String)> = done
+        .stages
+        .iter()
+        .map(|s| (s.role.name().to_string(), s.agent.clone()))
+        .collect();
+    assert_eq!(
+        roles,
+        vec![
+            ("planner".into(), "claude".into()),
+            ("coder".into(), "claude".into()),
+            ("tester".into(), "claude".into()),
+            ("reviewer".into(), "codex".into()),
+        ]
+    );
+    assert!(done.stages.iter().all(|s| s.session_id.is_some()));
+    assert!(
+        done.stages
+            .iter()
+            .all(|s| matches!(s.state, rookd::teams::StageState::Done))
+    );
+    assert!(done.worktree.starts_with(e.root.join("worktrees")));
+    assert_ne!(done.worktree, e.repo);
+    assert_eq!(git(&e.repo, &["status", "--porcelain"]), "");
+    assert_eq!(t.list().len(), 1);
+}
+
+// A role no candidate can take now ends the team as deferred, with the reason, and starts nothing
+// for that role. The reviewer here is Claude too: the coder's vendor, so it cannot review.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_team_is_deferred_when_no_candidate_can_take_a_role() {
+    let e = env();
+    fake(
+        &e.bin,
+        "claude",
+        &format!("cat {}", fixture("claude", "basic-tool-call")),
+    );
+    let t = teams(&e, roles("claude"));
+    let started = t.start(request(&e)).await.unwrap();
+    let done = settled(&t, &started.id).await;
+    assert_eq!(done.status, TeamStatus::Deferred, "{done:?}");
+    let detail = done.detail.unwrap();
+    assert!(
+        detail.starts_with("no reviewer candidate can take this now"),
+        "{detail}"
+    );
+    assert!(detail.contains("same vendor as the coder"), "{detail}");
+    assert!(
+        done.stages
+            .iter()
+            .all(|s| s.role != rookd::routing::Role::Reviewer),
+        "the reviewer never started"
+    );
+}
+
+// Stop: the running stage's session is stopped and no later stage starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_team_stops_its_running_stage() {
+    let e = env();
+    fake(&e.bin, "claude", "sleep 30");
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+
+    // Wait for the planner's session to exist before stopping.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline
+        && t.get(&started.id)
+            .unwrap()
+            .stages
+            .iter()
+            .all(|s| s.session_id.is_none())
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    t.stop(&started.id).await.unwrap();
+    let stopped = settled(&t, &started.id).await;
+    assert_eq!(stopped.status, TeamStatus::Stopped, "{stopped:?}");
+    assert_eq!(stopped.stages.len(), 1, "no later stage started");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_team_is_an_error_and_a_bad_profile_is_refused() {
+    let e = env();
+    let t = teams(&e, roles("codex"));
+    assert!(matches!(
+        t.get("nope"),
+        Err(rookd::teams::TeamError::Unknown(_))
+    ));
+    let mut req = request(&e);
+    req.profile = Some("missing".into());
+    assert!(matches!(
+        t.start(req).await,
+        Err(rookd::teams::TeamError::Invalid(_))
+    ));
+    // A refused start makes no team and no worktree.
+    assert!(t.list().is_empty());
+}
+
+fn wait_until(t: &Teams, id: &str, want: impl Fn(&Team) -> bool) -> Team {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let team = t.get(id).unwrap();
+        if want(&team) || Instant::now() > deadline {
+            return team;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// A role no candidate can take waits for a person to choose an agent. Choosing one resumes the
+// team, which then runs that role on the chosen agent and finishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn choosing_an_agent_for_a_deferred_role_lets_the_team_finish() {
+    let e = env();
+    fake(
+        &e.bin,
+        "claude",
+        &format!("cat {}", fixture("claude", "basic-tool-call")),
+    );
+    fake(
+        &e.bin,
+        "codex",
+        &format!("cat {}", fixture("codex", "basic-tool-call")),
+    );
+    let t = teams(&e, roles("claude"));
+    let started = t.start(request(&e)).await.unwrap();
+    let waiting = wait_until(&t, &started.id, |t| t.status == TeamStatus::Deferred);
+    assert_eq!(waiting.status, TeamStatus::Deferred, "{waiting:?}");
+    assert!(
+        waiting
+            .detail
+            .unwrap()
+            .starts_with("no reviewer candidate can take this now")
+    );
+
+    let team = t
+        .set_role(&started.id, Role::Reviewer, Some("codex".into()), None)
+        .unwrap();
+    assert!(team.roles.iter().any(|l| l.role == Role::Reviewer
+        && l.agent.as_deref() == Some("codex")
+        && l.source == rookd::teams::RoleSource::Chosen));
+
+    let done = wait_until(&t, &started.id, |t| {
+        matches!(
+            t.status,
+            TeamStatus::Done | TeamStatus::Failed | TeamStatus::Stopped
+        )
+    });
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    assert_eq!(done.stages.last().unwrap().agent, "codex");
+}
+
+// Choices are checked, a stage that has started cannot change, and an ended team takes none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_choice_is_checked_and_a_started_stage_cannot_change() {
+    let e = env();
+    fake(&e.bin, "claude", "sleep 30");
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let id = started.id.clone();
+    let running = wait_until(&t, &id, |t| !t.stages.is_empty());
+    assert_eq!(running.stages[0].role, Role::Planner);
+
+    let refused = |r: Result<Team, rookd::teams::TeamError>| r.err().map(|e| e.to_string());
+    assert!(
+        refused(t.set_role(&id, Role::Orchestrator, Some("claude".into()), None))
+            .unwrap()
+            .contains("only the planner")
+    );
+    assert!(
+        refused(t.set_role(&id, Role::Planner, Some("claude".into()), None))
+            .unwrap()
+            .contains("already started")
+    );
+    assert!(
+        refused(t.set_role(&id, Role::Tester, Some("cursor".into()), None))
+            .unwrap()
+            .contains("no structured adapter for cursor")
+    );
+    assert!(
+        refused(t.set_role(
+            &id,
+            Role::Tester,
+            Some("grok".into()),
+            Some("grok-4".into())
+        ))
+        .unwrap()
+        .contains("picks its own model")
+    );
+    assert!(
+        refused(t.set_role(&id, Role::Coder, Some("claude".into()), Some("-x".into())))
+            .unwrap()
+            .contains("model must be an id")
+    );
+
+    // A role that has not started can change, and the plan shows it as chosen.
+    let team = t
+        .set_role(&id, Role::Reviewer, Some("claude".into()), None)
+        .unwrap();
+    assert!(team.roles.iter().any(|l| l.role == Role::Reviewer
+        && l.agent.as_deref() == Some("claude")
+        && l.source == rookd::teams::RoleSource::Chosen));
+    // Clearing it goes back to the routed choice.
+    let back = t.set_role(&id, Role::Reviewer, None, None).unwrap();
+    assert!(back.roles.iter().any(|l| l.role == Role::Reviewer
+        && l.agent.as_deref() == Some("codex")
+        && l.source == rookd::teams::RoleSource::Routed));
+
+    t.stop(&id).await.unwrap();
+    settled(&t, &id).await;
+    assert!(
+        refused(t.set_role(&id, Role::Tester, Some("codex".into()), None))
+            .unwrap()
+            .contains("has ended")
+    );
+}

@@ -95,12 +95,18 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
             shutdown_rx.clone(),
         ));
     }
+    let teams = Arc::new(crate::teams::Teams::new(
+        manager.clone(),
+        bus.clone(),
+        crate::teams::RolesSource::File(Some(paths.home.join("agent-roles.json"))),
+    ));
     let ctx = Arc::new(Ctx {
         bus,
         started: Instant::now(),
         shutdown: shutdown_tx,
         sessions: manager.clone(),
         sync: Some(sync.clone()),
+        teams,
     });
     let (listener, owner) = server::bind(&paths.socket())?;
     tracing::info!(

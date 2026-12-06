@@ -283,12 +283,19 @@ async fn rpc(
 fn rpc_ctx(e: Env) -> (rookd::rpc::Ctx, Bus, tempfile::TempDir) {
     let (tx, _rx) = tokio::sync::watch::channel(false);
     let bus = e.bus.clone();
+    let sessions = std::sync::Arc::new(e.m);
+    let teams = std::sync::Arc::new(rookd::teams::Teams::new(
+        sessions.clone(),
+        e.bus.clone(),
+        rookd::teams::RolesSource::File(None),
+    ));
     let ctx = rookd::rpc::Ctx {
         bus: e.bus,
         started: Instant::now(),
         shutdown: tx,
-        sessions: std::sync::Arc::new(e.m),
+        sessions,
         sync: None,
+        teams,
     };
     (ctx, bus, e._dir)
 }
@@ -403,12 +410,19 @@ async fn a_refresh_that_cannot_start_is_reported_and_can_be_retried() {
     )])
     .with_refresh_dir(e.root.join("refresh"));
     let (tx, _rx) = tokio::sync::watch::channel(false);
+    let sessions = std::sync::Arc::new(m);
+    let teams = std::sync::Arc::new(rookd::teams::Teams::new(
+        sessions.clone(),
+        e.bus.clone(),
+        rookd::teams::RolesSource::File(None),
+    ));
     let ctx = rookd::rpc::Ctx {
         bus: e.bus.clone(),
         started: Instant::now(),
         shutdown: tx,
-        sessions: std::sync::Arc::new(m),
+        sessions,
         sync: None,
+        teams,
     };
     let mut conn = rookd::rpc::ConnState::default();
     rpc(

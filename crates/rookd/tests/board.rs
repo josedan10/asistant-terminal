@@ -41,12 +41,20 @@ fn harness(bus_capacity: usize, outbox: usize) -> Harness {
     let (shutdown, _) = watch::channel(false);
     Harness {
         _dir: dir,
-        ctx: Ctx {
-            bus,
-            started: Instant::now(),
-            shutdown,
-            sessions: Arc::new(sessions),
-            sync: None,
+        ctx: {
+            let sessions = Arc::new(sessions);
+            Ctx {
+                teams: Arc::new(rookd::teams::Teams::new(
+                    sessions.clone(),
+                    bus.clone(),
+                    rookd::teams::RolesSource::File(None),
+                )),
+                bus,
+                started: Instant::now(),
+                shutdown,
+                sessions,
+                sync: None,
+            }
         },
         conn: ConnState::with_outbox(tx),
         rx,

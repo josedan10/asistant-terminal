@@ -518,7 +518,7 @@ fn drain_shared(live: &Live, sent: usize) {
     held.drain(..n);
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -1305,6 +1305,17 @@ impl Manager {
         let _ =
             tokio::time::timeout(Duration::from_secs(5), exited.wait_for(Option::is_some)).await;
         Ok(level)
+    }
+
+    /// Wait until session `id` has ended, and return how it ended (`Done`, `Failed`, `Stopped`).
+    pub async fn wait_ended(&self, id: &str) -> Result<SessionState, SessionError> {
+        let live = self.get(id)?;
+        let mut exited = live.exited.subscribe();
+        let ended = *exited
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| SessionError::NotRunning(id.into()))?;
+        ended.ok_or_else(|| SessionError::NotRunning(id.into()))
     }
 
     /// Start a new session from how `id` was started, once it has ended. An ended session this
