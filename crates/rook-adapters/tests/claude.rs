@@ -362,3 +362,28 @@ fn the_parser_remembers_claudes_conversation_id_but_only_a_sane_one() {
         assert_eq!(parser(&init(bad)), None, "{bad:?}");
     }
 }
+
+#[test]
+fn a_permission_prompt_tool_is_added_once_and_the_prompt_stays_after_p() {
+    use rook_adapters::claude::{PERMISSION_TOOL, argv, resume_argv, with_permission_prompt};
+    let base = argv("claude", "fix it", None);
+    let v = with_permission_prompt(&base);
+    assert_eq!(
+        &v[..3],
+        ["claude", "--permission-prompt-tool", PERMISSION_TOOL]
+    );
+    assert_eq!(
+        with_permission_prompt(&v),
+        v,
+        "adding it twice changes nothing"
+    );
+    let p = v.iter().position(|a| a == "-p").unwrap();
+    assert_eq!(v[p + 1], "fix it");
+    // A later turn still finds `-p` and puts the new prompt there.
+    let next = resume_argv(&v, "f3b09ab3-deb8-4697-bfee-2005ce950bdb", "again").unwrap();
+    assert_eq!(
+        next[next.iter().position(|a| a == "-p").unwrap() + 1],
+        "again"
+    );
+    assert!(with_permission_prompt(&[]).len() == 2);
+}

@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rook_adapters::codex::Sandbox;
 use rook_adapters::mcp::McpServer;
 use rook_adapters::{Context, Out, PermissionAsk, StreamParser, acp, claude, codex};
-use rook_protocol::{AgentEvent, AgentKind, EventKind, SessionState};
+use rook_protocol::{AgentEvent, AgentKind, EventKind, Risk, SessionState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
@@ -227,6 +227,8 @@ pub struct Live {
     /// Whether this session currently holds the machine awake (a conversation waiting for a reply
     /// does not, so an idle one never keeps a laptop from sleeping).
     holding_awake: AtomicBool,
+    /// Made up at launch and handed only to this session's permission server (`approvals.ask`).
+    secret: String,
 }
 
 impl Waiting for Live {
@@ -282,6 +284,32 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 128 random bits as hex, for a session's permission secret.
+fn new_secret() -> String {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    // A failed read leaves zeros; the secret then only guards against a stray caller, not an
+    // attacker, so say so rather than hand out something that looks random.
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .is_err()
+    {
+        tracing::warn!("no random source; permission secret is weak");
+        let n = now_ms().to_le_bytes();
+        b[..8].copy_from_slice(&n);
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Equality that takes the same time wherever the strings differ.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -306,6 +334,8 @@ pub struct Manager {
     codex_home: Option<PathBuf>,
     refresh_throttle: crate::usage_refresh::Throttle,
     models_file: Option<PathBuf>,
+    /// The daemon's socket, so Claude Code's permission server can reach back (see `permission_ask`).
+    socket: Option<PathBuf>,
 }
 
 impl Manager {
@@ -330,6 +360,7 @@ impl Manager {
             worktrees: None,
             projects: Arc::new(crate::projects::Projects::in_memory()),
             refresh_dir: None,
+            socket: None,
             codex_home: None,
             refresh_throttle: Default::default(),
             models_file: None,
@@ -355,6 +386,13 @@ impl Manager {
     /// Let this manager create git worktrees for agents (the daemon's `worktrees.*` calls).
     pub fn with_worktrees(mut self, worktrees: Worktrees) -> Self {
         self.worktrees = Some(Arc::new(worktrees));
+        self
+    }
+
+    /// The socket this daemon listens on. With it, Claude Code sessions ask for permissions through
+    /// the approvals inbox instead of being refused.
+    pub fn with_socket(mut self, socket: PathBuf) -> Self {
+        self.socket = Some(socket);
         self
     }
 
@@ -555,6 +593,67 @@ impl Manager {
         Ok(live)
     }
 
+    /// A Claude Code tool call that needs a permission (from its `permission-mcp` server): a policy
+    /// rule answers at once, else it waits in the inbox (denied after the policy's timeout).
+    /// `true` means it may run once.
+    pub async fn permission_ask(
+        &self,
+        session_id: &str,
+        secret: &str,
+        tool: &str,
+        input: &serde_json::Value,
+    ) -> Result<bool, SessionError> {
+        let live = lock(&self.sessions)
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| SessionError::Unknown(session_id.to_string()))?;
+        // The secret was given only to this session's agent; without it anyone who can reach the
+        // socket could queue approvals in another session's name.
+        if live.adapter != Some(Adapter::Claude) || !same(secret, &live.secret) {
+            return Err(SessionError::Unknown(session_id.to_string()));
+        }
+        if !live.is_running() {
+            return Err(SessionError::NotRunning(session_id.to_string()));
+        }
+        let req = approvals::Request {
+            session_id: live.id.clone(),
+            parent_id: None,
+            root_id: live.id.clone(),
+            agent: live.agent,
+            tool: tool.to_string(),
+            action: format!("{tool}: {}", rook_adapters::claude::describe_input(input)),
+            risk: if matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+                Risk::Low
+            } else {
+                Risk::High
+            },
+            can_allow: true,
+        };
+        let (decision, timeout) = {
+            let p = self.policy.read();
+            (p.decide_tool(tool), p.approval_timeout())
+        };
+        match decision {
+            Decision::Allow => {
+                self.approvals.settled_by_policy(req, true).await;
+                Ok(true)
+            }
+            Decision::Deny => {
+                self.approvals.settled_by_policy(req, false).await;
+                Ok(false)
+            }
+            Decision::Ask => {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let reply: approvals::Reply = Box::new(move |ok| {
+                    let _ = tx.send(ok);
+                });
+                let root: Arc<dyn Waiting> = live;
+                self.approvals.open(req, reply, root, timeout).await;
+                Ok(rx.await.unwrap_or(false))
+            }
+        }
+    }
+
     async fn launch(
         &self,
         id: String,
@@ -576,12 +675,37 @@ impl Manager {
         } else {
             Vec::new()
         };
-        let (argv, isolated) = if req.isolate {
+        let secret = new_secret();
+        // A structured Claude Code run asks Rook, not nobody, when a tool needs a permission.
+        let permission = match (req.adapter, &self.socket) {
+            (Some(Adapter::Claude), Some(socket)) => {
+                self.profiles.permission_server(socket, &id, &secret)
+            }
+            _ => None,
+        };
+        let mut servers = servers;
+        if req.isolate {
+            servers.extend(permission.clone());
+        }
+        let (mut argv, isolated) = if req.isolate {
             let iso = self.profiles.isolate(&req.argv, &servers);
             (iso.argv, iso.isolated)
         } else {
             (req.argv.clone(), false)
         };
+        if let Some(server) = &permission {
+            if !isolated {
+                // Not isolated: the user's own MCP servers stay, Rook's is added in front.
+                let mut v = vec![
+                    argv[0].clone(),
+                    "--mcp-config".into(),
+                    rook_adapters::mcp::claude_config(std::slice::from_ref(server)),
+                ];
+                v.extend(argv.drain(1..));
+                argv = v;
+            }
+            argv = rook_adapters::claude::with_permission_prompt(&argv);
+        }
         if !isolated {
             tracing::warn!(session = %id, "agent runs without an isolated profile");
         }
@@ -629,6 +753,7 @@ impl Manager {
             }),
             prompt_tx: Mutex::new(None),
             holding_awake: AtomicBool::new(true),
+            secret,
         });
         lock(&self.sessions).insert(id.clone(), live.clone());
         self.awake.session_started();

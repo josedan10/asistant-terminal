@@ -62,6 +62,11 @@ impl Client {
         })
     }
 
+    /// How long a call waits for its reply (for a call that waits on a person, such as an approval).
+    pub fn set_reply_timeout(&mut self, wait: Duration) -> io::Result<()> {
+        self.writer.set_read_timeout(Some(wait))
+    }
+
     /// Connect and complete the `rook.hello` handshake.
     pub fn connect_hello(socket: &Path) -> Result<Self, ClientError> {
         let mut c = Self::connect(socket)?;

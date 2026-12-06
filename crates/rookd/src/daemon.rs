@@ -77,7 +77,8 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         .with_projects(crate::projects::Projects::open(paths.projects())?)
         .with_refresh_dir(paths.refresh())
         .with_codex_home(codex_home())
-        .with_models_file(paths.models()),
+        .with_models_file(paths.models())
+        .with_socket(paths.socket()),
     );
     let sync = SyncService::new(
         paths.sync(),

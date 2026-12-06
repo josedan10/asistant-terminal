@@ -35,6 +35,17 @@ enum Cmd {
         #[arg(long)]
         root: std::path::PathBuf,
     },
+    /// Carry one Claude Code session's permission prompts to the daemon's approvals inbox (MCP over
+    /// stdio). Claude starts this through `--permission-prompt-tool`.
+    PermissionMcp {
+        #[arg(long)]
+        socket: std::path::PathBuf,
+        #[arg(long)]
+        session: String,
+        /// Proves the caller is that session's agent; the daemon made it up at launch.
+        #[arg(long)]
+        secret: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -54,6 +65,20 @@ enum ServiceAction {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Cmd::PermissionMcp {
+        socket,
+        session,
+        secret,
+    } = &cli.cmd
+    {
+        return match rookd::permission_mcp::run(socket, session, secret) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("rookd: permission-mcp: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Cmd::ContextMcp { root } = &cli.cmd {
         return context_mcp(root);
     }
@@ -69,7 +94,9 @@ fn main() -> ExitCode {
         Cmd::Status => status(&paths),
         Cmd::Stop => stop(&paths),
         Cmd::Service { action } => service(&paths, action),
-        Cmd::ContextMcp { .. } => unreachable!("handled before resolving paths"),
+        Cmd::ContextMcp { .. } | Cmd::PermissionMcp { .. } => {
+            unreachable!("handled before resolving paths")
+        }
     }
 }
 
