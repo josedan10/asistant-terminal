@@ -194,6 +194,17 @@ async fn session_shared(session_id: String) -> Result<serde_json::Value, String>
     .await
 }
 
+/// What a session changed in its folder, as a read-only patch (`sessions.changes`). The daemon
+/// picks the folder from its own record of the session; nothing here names a path.
+#[tauri::command]
+async fn session_changes(session_id: String) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sessions.changes",
+        serde_json::json!({ "sessionId": session_id }),
+    )
+    .await
+}
+
 /// Drop the selections shared with a conversation that were not sent (`sessions.clearShared`).
 #[tauri::command]
 async fn session_clear_shared(session_id: String) -> Result<serde_json::Value, String> {
@@ -560,6 +571,7 @@ pub fn run() {
             session_set_model,
             session_share,
             session_shared,
+            session_changes,
             session_clear_shared,
             teams_list,
             teams_start,

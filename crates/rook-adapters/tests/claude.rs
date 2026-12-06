@@ -274,6 +274,34 @@ fn a_cancelled_run_still_records_its_usage() {
     ));
 }
 
+// A refused run (e.g. no usage credits) reports `is_error` with subtype `success`; the error
+// carries Claude's reason, not "finished with success".
+#[test]
+fn a_refused_run_reports_claudes_reason() {
+    let reason = "Model requires usage credits. Switch to another model to continue.";
+    let refused: Vec<String> = lines("basic-tool-call")
+        .into_iter()
+        .map(|l| {
+            if l.contains(r#""type":"result""#) {
+                l.replace(r#""is_error":false"#, r#""is_error":true"#)
+                    .replace("Sample project for Rook agent spikes.", reason)
+            } else {
+                l
+            }
+        })
+        .collect();
+    let out = run_lines(&refused);
+    let errors: Vec<&String> = kinds(&out, "s1")
+        .into_iter()
+        .filter_map(|e| match e {
+            EventKind::Error { message } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.last().map(|m| m.as_str()), Some(reason));
+    assert!(!errors.iter().any(|m| m.contains("finished with")));
+}
+
 // Fallback: the stream ends without a `result` → per-message usage, deduplicated by message id.
 #[test]
 fn without_a_result_per_message_usage_is_summed_once_per_message() {
