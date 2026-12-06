@@ -614,10 +614,10 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
         "sessions.start" => {
             let sp: StartParams = params(p)?;
             let conversation = sp.conversation;
-            if conversation && !matches!(sp.adapter, Some(Adapter::Claude | Adapter::Codex)) {
+            if conversation && sp.adapter.is_none() {
                 return Err(RpcError::new(
                     INVALID_PARAMS,
-                    "conversation is only available for the claude and codex adapters",
+                    "conversation needs a structured adapter (claude, codex or grok)",
                 ));
             }
             let req = start_params(sp)?;
