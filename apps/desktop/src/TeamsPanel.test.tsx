@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LauncherApi, Models } from "./launcher.ts";
 import { TeamsPanel } from "./TeamsPanel.tsx";
 import type { Team, TeamsApi } from "./teams.ts";
+import { card } from "./testing.ts";
 
 const models: Models = {
   claude: [{ id: "claude-opus-5-5", label: "Opus 5.5", source: "builtin" }],
@@ -60,7 +61,7 @@ describe("TeamsPanel", () => {
 
   it("starts a team on a goal in the current project", async () => {
     const a = api([]);
-    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} zoom={1} />);
     fireEvent.change(screen.getByLabelText("team goal"), { target: { value: "  add subtract " } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start team" })));
     expect(a.start).toHaveBeenCalledWith("add subtract", "/repo");
@@ -75,7 +76,7 @@ describe("TeamsPanel", () => {
 
   it("switches the agent and model of a role that has not started", async () => {
     const a = api();
-    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} zoom={1} />);
     const select = await screen.findByLabelText("reviewer agent");
     await act(async () => fireEvent.change(select, { target: { value: "claude" } }));
     expect(a.setRole).toHaveBeenCalledWith("t1", "reviewer", "claude", null);
@@ -92,7 +93,7 @@ describe("TeamsPanel", () => {
       ],
     });
     const a = api([started]);
-    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} zoom={1} />);
     expect(await screen.findByText("stage running")).toBeTruthy();
     expect(screen.queryByLabelText("planner agent")).toBeNull();
     expect(screen.getByLabelText("reviewer agent")).toBeTruthy();
@@ -108,11 +109,78 @@ describe("TeamsPanel", () => {
     a.setRole = vi.fn(async () => {
       throw new Error("the coder stage has already started");
     }) as never;
-    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} zoom={1} />);
     expect(await screen.findByText("no reviewer candidate can take this now")).toBeTruthy();
     await act(async () =>
       fireEvent.change(screen.getByLabelText("reviewer agent"), { target: { value: "claude" } }),
     );
     expect((await screen.findByRole("alert")).textContent).toContain("already started");
+  });
+
+  it("shows one row per team with every stage of a role, and no controls, at overview", async () => {
+    const two = team({
+      stages: [
+        { role: "reviewer", agent: "claude", model: null, sessionId: "r1", state: "running" },
+        { role: "reviewer", agent: "codex", model: null, sessionId: "r2", state: "done" },
+      ],
+    });
+    const other = team({ id: "t3", goal: "second goal" });
+    render(<TeamsPanel cwd="/repo" api={api([two, other])} launcher={launcher} every={60_000} />);
+    const pipeline = (await screen.findAllByLabelText("pipeline"))[0] as HTMLElement;
+    expect(pipeline.textContent).toContain("running");
+    expect(pipeline.textContent).toContain("done");
+    expect(screen.getByText("second goal")).toBeTruthy();
+    expect(screen.queryByLabelText("stages")).toBeNull();
+    expect(screen.queryByLabelText("reviewer agent")).toBeNull();
+  });
+
+  it("opens only the focused team at detail, joined to its live card", async () => {
+    const open = vi.fn();
+    const live = team({
+      stages: [{ role: "coder", agent: "claude", model: null, sessionId: "s9", state: "running" }],
+    });
+    const other = team({ id: "t3", goal: "second goal" });
+    const cards = new Map([
+      [
+        "s9",
+        card("s9", {
+          step: "editing math.rs",
+          pendingApprovals: 2,
+          tokens: { input: 12_300, output: 400, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+        }),
+      ],
+    ]);
+    render(
+      <TeamsPanel
+        cwd="/repo"
+        api={api([live, other])}
+        launcher={launcher}
+        every={60_000}
+        zoom={1}
+        cards={cards}
+        onOpenSession={open}
+      />,
+    );
+    expect(await screen.findByText("editing math.rs")).toBeTruthy();
+    expect(screen.getByText("12.3k in · 400 out")).toBeTruthy();
+    expect(screen.getByText("2 approvals")).toBeTruthy();
+    expect(screen.getAllByLabelText("stages")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Open coder session" }));
+    expect(open).toHaveBeenCalledWith("s9");
+    fireEvent.click(screen.getByRole("button", { name: "focus team t3" }));
+    expect(screen.queryByRole("button", { name: "Open coder session" })).toBeNull();
+    expect(screen.getAllByLabelText("stages")).toHaveLength(1);
+  });
+
+  it("asks to zoom and disables the buttons at the ends", async () => {
+    const zoom = vi.fn();
+    const { rerender } = render(
+      <TeamsPanel cwd="/repo" api={api([])} launcher={launcher} every={60_000} onZoom={zoom} />,
+    );
+    expect(screen.getByRole("button", { name: "zoom out" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "zoom in" }));
+    expect(zoom).toHaveBeenCalledWith(1);
+    rerender(<TeamsPanel cwd="/repo" api={api([])} launcher={launcher} every={60_000} zoom={5} />);
+    expect(screen.getByRole("button", { name: "zoom in" }).hasAttribute("disabled")).toBe(true);
   });
 });
