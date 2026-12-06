@@ -112,6 +112,7 @@ fn req(e: &Env, extra: &[(&str, &str)]) -> StartRequest {
         isolate: true,
         adapter: Some(Adapter::Grok),
         prompt: Some("touch x".into()),
+        assisted: false,
     }
 }
 
@@ -430,5 +431,30 @@ async fn the_acp_session_gets_rook_context() {
             "env": []
         }])
     );
+    e.bus.store().close().await;
+}
+
+// Assisted mode: the agent only reads, so a request to run something is refused in code, without
+// a person being asked, even when a rule would allow the tool.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assisted_grok_is_refused_a_command_even_when_a_rule_allows_it() {
+    let e = env(
+        vec![ToolRule {
+            tool: "fake_tool".into(),
+            decision: Decision::Allow,
+        }],
+        None,
+    );
+    let mut request = req(&e, &[]);
+    request.assisted = true;
+    let live = e.m.start_conversation(request).await.unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !e.root.join("answer").exists() {
+        assert!(std::time::Instant::now() < end, "the request never settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(answer(&e).contains("reject-once"), "{}", answer(&e));
+    assert!(e.m.approvals().list().is_empty(), "nobody was asked");
+    e.m.stop(&live.id).await.ok();
     e.bus.store().close().await;
 }

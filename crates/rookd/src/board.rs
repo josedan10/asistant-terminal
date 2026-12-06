@@ -42,6 +42,7 @@ pub struct Resources {
     pub rss_bytes: Option<u64>,
     pub cpu_pct: Option<f32>,
     pub isolated: bool,
+    pub assisted: bool,
 }
 
 pub struct Board {
@@ -250,14 +251,22 @@ impl Board {
     /// sessions not in `live` lose theirs.
     pub fn set_resources(&mut self, live: &HashMap<String, Resources>) {
         for (id, card) in &mut self.cards {
-            let (rss, cpu, isolated) = match live.get(id) {
-                Some(r) => (r.rss_bytes, r.cpu_pct, Some(r.isolated)),
-                None => (None, None, card.isolated),
+            let (rss, cpu, isolated, assisted) = match live.get(id) {
+                Some(r) => (
+                    r.rss_bytes,
+                    r.cpu_pct,
+                    Some(r.isolated),
+                    r.assisted.then_some(true),
+                ),
+                None => (None, None, card.isolated, card.assisted),
             };
-            if (card.rss_bytes, card.cpu_pct, card.isolated) != (rss, cpu, isolated) {
+            if (card.rss_bytes, card.cpu_pct, card.isolated, card.assisted)
+                != (rss, cpu, isolated, assisted)
+            {
                 card.rss_bytes = rss;
                 card.cpu_pct = cpu;
                 card.isolated = isolated;
+                card.assisted = assisted;
                 self.dirty.insert(id.clone());
             }
         }
@@ -500,15 +509,18 @@ mod tests {
                 rss_bytes: Some(1024),
                 cpu_pct: Some(2.0),
                 isolated: true,
+                assisted: true,
             },
         )]);
         b.set_resources(&live);
-        assert_eq!(b.take_delta().unwrap().cards[0].rss_bytes, Some(1024));
+        let c = &b.take_delta().unwrap().cards[0];
+        assert_eq!((c.rss_bytes, c.assisted), (Some(1024), Some(true)));
         b.set_resources(&live);
         assert!(b.take_delta().is_none());
         b.set_resources(&HashMap::new());
         let c = &b.take_delta().unwrap().cards[0];
         assert_eq!((c.rss_bytes, c.isolated), (None, Some(true)));
+        assert_eq!(c.assisted, Some(true), "an ended session keeps its mode");
     }
 
     #[test]

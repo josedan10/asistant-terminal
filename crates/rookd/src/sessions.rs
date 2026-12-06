@@ -26,11 +26,12 @@ use crate::agent_logs;
 use crate::approvals::{self, Approvals, Waiting};
 use crate::awake::KeepAwake;
 use crate::bus::Bus;
-use crate::policy::{Decision, Policy, PolicyHandle};
+use crate::policy::{Decision, Policy, PolicyHandle, denied_when_assisted};
 use crate::proctree::{self, Grace, Sampler, StopLevel, TreeUsage};
 use crate::profiles::Profiles;
 use crate::ring::Ring;
 use crate::shared_context::{self, SharedItem};
+use crate::shell::{self, UserShell};
 use crate::state::Machine;
 use crate::worktrees::Worktrees;
 use crate::{env, pty};
@@ -205,6 +206,11 @@ pub enum SessionError {
     /// A conversation whose agent takes no model choice on the command line.
     #[error("session {0} cannot choose a model")]
     NoModel(String),
+    /// Assisted mode needs a structured conversation, between turns.
+    #[error("session {0} cannot be assisted: {1}")]
+    NotAssistable(String, &'static str),
+    #[error("could not start the shell: {0}")]
+    Shell(String),
     /// Shared context refused: empty, too long, a secret, or too much is already held.
     #[error("{0}")]
     Shared(String),
@@ -236,6 +242,9 @@ pub struct Continuation {
     pub task: Option<String>,
     pub isolate: bool,
     pub resume: String,
+    /// Assisted mode, so a conversation brought back after a restart is still held to it.
+    #[serde(default)]
+    pub assisted: bool,
 }
 
 impl Continuation {
@@ -252,6 +261,7 @@ impl Continuation {
             task: live.request.task.clone(),
             isolate: live.request.isolate,
             resume: resume.to_string(),
+            assisted: live.assist.on(),
         })
     }
 
@@ -268,6 +278,7 @@ impl Continuation {
             isolate: self.isolate,
             adapter: Some(self.adapter),
             prompt: None,
+            assisted: self.assisted,
         }
     }
 }
@@ -287,6 +298,9 @@ pub struct Recipe {
     pub isolate: bool,
     pub adapter: Option<Adapter>,
     pub prompt: Option<String>,
+    /// Assisted mode (see [`Assist`]); a restart from the store starts the same way.
+    #[serde(default)]
+    pub assisted: bool,
 }
 
 impl Recipe {
@@ -302,6 +316,7 @@ impl Recipe {
             isolate: req.isolate,
             adapter: req.adapter,
             prompt: req.prompt.clone(),
+            assisted: req.assisted,
         }
     }
 
@@ -318,6 +333,7 @@ impl Recipe {
             isolate: self.isolate,
             adapter: self.adapter,
             prompt: self.prompt,
+            assisted: self.assisted,
         }
     }
 }
@@ -350,6 +366,37 @@ pub struct StartRequest {
     pub adapter: Option<Adapter>,
     /// The prompt, for adapters that send it over a protocol (ACP); others carry it in `argv`.
     pub prompt: Option<String>,
+    /// Assisted mode: the person gets a shell of their own in `cwd` and the agent only reads,
+    /// explains and suggests. Needs a conversation.
+    pub assisted: bool,
+}
+
+/// Assisted mode of one session, shared by every turn's [`Live`] (a later turn is a new process,
+/// but the person's shell and the mode stay).
+pub struct Assist {
+    on: AtomicBool,
+    shell: Mutex<Option<Arc<UserShell>>>,
+}
+
+impl Assist {
+    fn new(on: bool) -> Arc<Self> {
+        Arc::new(Self {
+            on: AtomicBool::new(on),
+            shell: Mutex::new(None),
+        })
+    }
+
+    pub fn on(&self) -> bool {
+        self.on.load(Ordering::SeqCst)
+    }
+
+    /// End the person's shell, if there is one. Blocking.
+    fn stop_shell(&self, grace: Grace) {
+        let shell = lock(&self.shell).take();
+        if let Some(shell) = shell {
+            shell.stop(grace);
+        }
+    }
 }
 
 pub struct Live {
@@ -385,6 +432,7 @@ pub struct Live {
     model: Mutex<Option<String>>,
     /// Context shared into this conversation, sent with its next message.
     shared: Mutex<Vec<SharedItem>>,
+    assist: Arc<Assist>,
 }
 
 impl Live {
@@ -403,6 +451,7 @@ impl Live {
     /// next turn resumes the agent's conversation (see [`Manager::reply`]).
     fn restored(id: &str, c: Continuation) -> Self {
         let resume = c.resume.clone();
+        let assisted = c.assisted;
         let request = c.request();
         let (out, _) = broadcast::channel(256);
         // A process that ended with its turn, as a waiting conversation's always has.
@@ -428,6 +477,7 @@ impl Live {
             secret: new_secret(),
             model: Mutex::new(None),
             shared: Mutex::new(Vec::new()),
+            assist: Assist::new(assisted),
         }
     }
 }
@@ -460,6 +510,10 @@ impl Live {
     pub fn is_running(&self) -> bool {
         !crate::state::is_terminal(self.state())
     }
+
+    pub fn is_assisted(&self) -> bool {
+        self.assist.on()
+    }
 }
 
 /// An attach: the scrollback so far, then live output.
@@ -477,6 +531,7 @@ pub struct LiveInfo {
     pub pid: u32,
     pub isolated: bool,
     pub adapter: Option<Adapter>,
+    pub assisted: bool,
     pub state: SessionState,
     pub usage: TreeUsage,
 }
@@ -854,9 +909,68 @@ impl Manager {
             return Err(SessionError::NoModel(id.into()));
         }
         *lock(&live.model) = model;
+        self.keep_continuation(&live).await
+    }
+
+    /// Turn assisted mode on or off for a conversation. On: the person gets a shell of their own
+    /// in the session's folder (a new one if theirs ended) and the agent is held to reading,
+    /// explaining and suggesting from its next turn. Only between turns, so the turn that is
+    /// running never changes what it may do. Off: the shell ends and the agent works as before.
+    pub async fn set_assisted(&self, id: &str, on: bool) -> Result<(), SessionError> {
+        let live = self.resolve(id).await?;
+        if live.adapter.is_none() || !live.conversation {
+            return Err(SessionError::NotAssistable(
+                id.into(),
+                "it is not a structured conversation",
+            ));
+        }
+        if !live.is_running() {
+            return Err(SessionError::NotRunning(id.into()));
+        }
+        if on {
+            {
+                // Under the lock a reply claims its turn with, so a turn never starts half way.
+                let machine = lock(&live.machine);
+                if !live.assist.on() && machine.state() != SessionState::WaitingInput {
+                    return Err(SessionError::NotAssistable(
+                        id.into(),
+                        "wait until the agent's turn ends",
+                    ));
+                }
+                live.assist.on.store(true, Ordering::SeqCst);
+            }
+            if let Err(e) = self.ensure_shell(&live.assist, id, &live.request, true) {
+                live.assist.on.store(false, Ordering::SeqCst);
+                return Err(e);
+            }
+        } else {
+            live.assist.on.store(false, Ordering::SeqCst);
+            let (assist, grace) = (live.assist.clone(), self.grace);
+            let _ = tokio::task::spawn_blocking(move || assist.stop_shell(grace)).await;
+        }
+        self.keep_assisted(&live, on).await
+    }
+
+    /// Keep the mode where a restart finds it: the stored recipe, and the continuation of a
+    /// conversation that is waiting for a reply.
+    async fn keep_assisted(&self, live: &Live, on: bool) -> Result<(), SessionError> {
+        let store = |e: String| SessionError::Store(e);
+        let mut recipe = Recipe::of(&live.request);
+        recipe.assisted = on;
+        let json = serde_json::to_string(&recipe).map_err(|e| store(e.to_string()))?;
+        self.bus
+            .store()
+            .set_recipe(live.id.clone(), live.agent, now_ms() as i64, json)
+            .await
+            .map_err(|e| store(e.to_string()))?;
+        self.keep_continuation(live).await
+    }
+
+    /// Store how a conversation that waits for a reply continues, with its model and mode.
+    async fn keep_continuation(&self, live: &Live) -> Result<(), SessionError> {
         let resume = lock(&live.resume).clone();
         let continuation = match (live.state() == SessionState::WaitingInput, resume) {
-            (true, Some(resume)) => Continuation::of(&live, &resume),
+            (true, Some(resume)) => Continuation::of(live, &resume),
             _ => None,
         };
         if let Some(continuation) = continuation {
@@ -864,7 +978,7 @@ impl Manager {
                 .map_err(|e| SessionError::Store(e.to_string()))?;
             self.bus
                 .store()
-                .set_continuation(id.to_string(), json)
+                .set_continuation(live.id.clone(), json)
                 .await
                 .map_err(|e| SessionError::Store(e.to_string()))?;
         }
@@ -939,6 +1053,11 @@ impl Manager {
             },
             can_allow: true,
         };
+        // Assisted: the agent only reads. Nothing a rule says, and nobody's click, lifts this.
+        if live.assist.on() && denied_when_assisted(tool, None) {
+            self.approvals.settled_by_policy(req, false).await;
+            return Ok(false);
+        }
         let (decision, timeout) = {
             let p = self.policy.read();
             (p.decide_tool(tool), p.approval_timeout())
@@ -977,6 +1096,21 @@ impl Manager {
             Decision::Deny => return Err(SessionError::Denied(verdict.reason)),
             Decision::Ask => return Err(SessionError::NeedsApproval(verdict.reason)),
         }
+        let continuing_turn = matches!(&mode, Launch::Conversation { resume: Some(_) });
+        if req.assisted
+            && !continuing_turn
+            && !(req.adapter.is_some() && matches!(mode, Launch::Conversation { .. }))
+        {
+            return Err(SessionError::NotAssistable(
+                id,
+                "it is not a structured conversation",
+            ));
+        }
+        // A later turn keeps the mode (and the person's shell) its conversation has now.
+        let assist = match (continuing_turn, self.get(&id)) {
+            (true, Ok(first)) => first.assist.clone(),
+            _ => Assist::new(req.assisted),
+        };
         let child_env = env::build(self.parent_env.clone(), &id, &req.env)?;
         // Isolated agents get Rook's MCP servers instead of the user's (R11/R12).
         let servers = if req.isolate {
@@ -1019,6 +1153,15 @@ impl Manager {
         if !isolated {
             tracing::warn!(session = %id, "agent runs without an isolated profile");
         }
+        if assist.on() {
+            // The agent only reads: its shell and write tools are taken away on its command line.
+            argv = match req.adapter {
+                Some(Adapter::Claude) => claude::without_write_tools(&argv),
+                Some(Adapter::Codex) => codex::read_only(&argv),
+                // ACP agents have no such flag: their permission requests are refused instead.
+                _ => argv,
+            };
+        }
         // Structured sessions keep the env to find the agent's session log after it exits.
         let log_env = req.adapter.map(|_| child_env.clone());
         let spec = pty::SpawnSpec {
@@ -1028,15 +1171,31 @@ impl Manager {
             rows: req.rows,
             cols: req.cols,
         };
+        // The person's shell first: if it cannot start, no agent is left running without it.
+        let made_shell = assist.on() && lock(&assist.shell).is_none();
+        if assist.on() {
+            self.ensure_shell(&assist, &id, &req, false)?;
+        }
         let spawn_err = |e: anyhow::Error| SessionError::Spawn(e.to_string());
-        let (pid, output, stdout, writer, process, agent_stdin) = match req.adapter {
-            None => {
-                let c = pty::spawn(spec).map_err(spawn_err)?;
-                (c.pid, c.reader, None, Some(c.writer), c.process, None)
-            }
-            Some(adapter) => {
-                let c = pty::spawn_piped(spec, adapter.needs_stdin()).map_err(spawn_err)?;
-                (c.pid, c.stderr, Some(c.stdout), None, c.process, c.stdin)
+        let spawned = match req.adapter {
+            None => pty::spawn(spec)
+                .map(|c| (c.pid, c.reader, None, Some(c.writer), c.process, None))
+                .map_err(spawn_err),
+            Some(adapter) => pty::spawn_piped(spec, adapter.needs_stdin())
+                .map(|c| (c.pid, c.stderr, Some(c.stdout), None, c.process, c.stdin))
+                .map_err(spawn_err),
+        };
+        let (pid, output, stdout, writer, process, agent_stdin) = match spawned {
+            Ok(v) => v,
+            Err(e) => {
+                if made_shell {
+                    assist.stop_shell(Grace {
+                        interrupt: Duration::ZERO,
+                        terminate: Duration::ZERO,
+                        ..self.grace
+                    });
+                }
+                return Err(e);
             }
         };
 
@@ -1072,6 +1231,7 @@ impl Manager {
             secret,
             model: Mutex::new(None),
             shared: Mutex::new(Vec::new()),
+            assist: assist.clone(),
         });
         lock(&self.sessions).insert(id.clone(), live.clone());
         self.awake.session_started();
@@ -1194,6 +1354,10 @@ impl Manager {
             } else {
                 SessionState::Failed
             };
+            // The session is over for good: so is the person's shell.
+            if crate::state::is_terminal(final_state) {
+                live.assist.stop_shell(grace);
+            }
             let moved = lock(&live.machine).to(final_state);
             if let Ok(state) = moved {
                 rt.block_on(Self::publish(
@@ -1212,8 +1376,60 @@ impl Manager {
         });
     }
 
+    /// The person's shell of an assisted session: started when there is none yet (a conversation
+    /// brought back after a restart), left alone once it has ended until assisted mode is asked
+    /// for again. `None` for a session that is not assisted or is over.
+    fn user_shell(&self, live: &Live) -> Result<Option<Arc<UserShell>>, SessionError> {
+        if !live.assist.on() {
+            return Ok(None);
+        }
+        if let Some(shell) = lock(&live.assist.shell).clone() {
+            return Ok(Some(shell));
+        }
+        if !live.is_running() {
+            return Ok(None);
+        }
+        self.ensure_shell(&live.assist, &live.id, &live.request, false)
+            .map(Some)
+    }
+
+    /// Start the person's shell in the session's folder unless one is running (or, without
+    /// `restart`, has run). It gets the daemon's cleaned environment only, never the request's.
+    fn ensure_shell(
+        &self,
+        assist: &Assist,
+        id: &str,
+        req: &StartRequest,
+        restart: bool,
+    ) -> Result<Arc<UserShell>, SessionError> {
+        let mut slot = lock(&assist.shell);
+        if let Some(shell) = slot.as_ref().filter(|s| !restart || s.is_running()) {
+            return Ok(shell.clone());
+        }
+        let env = env::build(self.parent_env.clone(), id, &BTreeMap::new())?;
+        let shell = UserShell::start(
+            shell::program(&env),
+            req.cwd.clone(),
+            env,
+            req.rows,
+            req.cols,
+        )
+        .map_err(|e| SessionError::Shell(e.to_string()))?;
+        tracing::info!(session = %id, pid = shell.pid, "the person's shell started");
+        *slot = Some(shell.clone());
+        Ok(shell)
+    }
+
     pub fn attach(&self, id: &str) -> Result<Attach, SessionError> {
         let live = self.get(id)?;
+        if let Some(shell) = self.user_shell(&live)? {
+            let view = shell.view();
+            return Ok(Attach {
+                replay: view.replay,
+                output: view.output,
+                exited: view.exited,
+            });
+        }
         let ring = lock(&live.ring);
         Ok(Attach {
             replay: ring.snapshot(),
@@ -1226,6 +1442,13 @@ impl Manager {
         let live = self.get(id)?;
         if !live.is_running() {
             return Err(SessionError::NotRunning(id.into()));
+        }
+        // An assisted session's terminal is the person's own shell, never the agent's pipes.
+        if let Some(shell) = self.user_shell(&live)? {
+            return match shell.write(data)? {
+                true => Ok(()),
+                false => Err(SessionError::NotRunning(id.into())),
+            };
         }
         let mut guard = lock(&live.writer);
         let Some(w) = guard.as_mut() else {
@@ -1251,6 +1474,8 @@ impl Manager {
             m.to(SessionState::Stopped)
         };
         if let Ok(state) = moved {
+            let (assist, grace) = (live.assist.clone(), self.grace);
+            let _ = tokio::task::spawn_blocking(move || assist.stop_shell(grace)).await;
             Self::publish(&self.bus, &live.id, live.agent, EventKind::State { state }).await;
             live.exited.send_replace(Some(state));
         }
@@ -1408,6 +1633,7 @@ impl Manager {
                 pid: l.pid,
                 isolated: l.isolated,
                 adapter: l.adapter,
+                assisted: l.assist.on(),
                 state: l.state(),
                 usage: *lock(&l.usage),
             })
@@ -1512,7 +1738,13 @@ fn handle_ask(w: &Wiring, stdin: &SharedStdin, ask: PermissionAsk, rt: &tokio::r
         risk: ask.risk,
         can_allow: ask.allow.is_some(),
     };
-    match (w.policy.read().decide_tool(&ask.tool), ask.allow) {
+    // Assisted: the agent only reads. A refusal is final, whatever a rule or the person would say.
+    let decision = if w.live.assist.on() && denied_when_assisted(&ask.tool, Some(ask.risk)) {
+        Decision::Deny
+    } else {
+        w.policy.read().decide_tool(&ask.tool)
+    };
+    match (decision, ask.allow) {
         (Decision::Allow, Some(allow)) => {
             write_line(stdin, &allow);
             rt.block_on(w.approvals.settled_by_policy(req, true));

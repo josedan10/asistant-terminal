@@ -83,6 +83,7 @@ fn req(e: &Env, isolate: bool) -> StartRequest {
         isolate,
         adapter: Some(Adapter::Claude),
         prompt: None,
+        assisted: false,
     }
 }
 

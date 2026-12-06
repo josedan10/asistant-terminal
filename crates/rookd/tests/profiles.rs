@@ -133,6 +133,7 @@ fn req(cwd: &Path, argv: &[&str], isolate: bool) -> StartRequest {
         isolate,
         adapter: None,
         prompt: None,
+        assisted: false,
     }
 }
 
