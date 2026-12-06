@@ -1051,3 +1051,72 @@ async fn model_share_and_role_choices_are_checked_over_rpc() {
         -32016
     );
 }
+
+// The Changes tab: the folder comes from the daemon's record of the session, never the caller.
+#[tokio::test]
+async fn session_changes_diff_the_sessions_own_folder() {
+    let mut h = harness();
+    h.hello().await;
+    assert_eq!(
+        code(
+            &h.call("sessions.changes", json!({ "sessionId": "nope" }))
+                .await
+        ),
+        -32012
+    );
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.changes",
+                json!({ "sessionId": "s1", "cwd": "/etc" })
+            )
+            .await
+        ),
+        -32602,
+        "no path from the caller"
+    );
+
+    let repo_dir = tempfile::tempdir().unwrap();
+    let repo = repo_dir.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-C",
+            ])
+            .arg(&repo)
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+
+    let mut ev = common::started("s1", 1);
+    ev.kind = rook_protocol::EventKind::Started {
+        cwd: repo.display().to_string(),
+        model: None,
+        task: None,
+    };
+    h.ctx.bus.store().append(ev).await.unwrap();
+
+    let r = h
+        .call("sessions.changes", json!({ "sessionId": "s1" }))
+        .await;
+    let c = &r["result"];
+    assert_eq!(c["git"], true, "{r}");
+    assert_eq!(c["against"], "head");
+    assert!(c["patch"].as_str().unwrap().contains("-one\n+two\n"), "{r}");
+}

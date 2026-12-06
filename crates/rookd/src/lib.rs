@@ -10,6 +10,7 @@ pub mod b64;
 pub mod board;
 pub mod board_feed;
 pub mod bus;
+pub mod changes;
 pub mod daemon;
 pub mod env;
 pub mod models;
