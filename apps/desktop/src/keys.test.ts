@@ -71,4 +71,12 @@ describe("reduceKey", () => {
     expect(reduceKey(EMPTY_KEYS, key("Control"), 0).action).toEqual({ type: "idle" });
     expect(reduceKey(EMPTY_KEYS, key("?"), 0).action).toEqual({ type: "help" });
   });
+
+  it("zooms with + and = in and - out, and keeps Ctrl-w - for the pane", () => {
+    expect(reduceKey(EMPTY_KEYS, key("+"), 0).action).toEqual({ type: "zoom", by: 1 });
+    expect(reduceKey(EMPTY_KEYS, key("="), 0).action).toEqual({ type: "zoom", by: 1 });
+    expect(reduceKey(EMPTY_KEYS, key("-"), 0).action).toEqual({ type: "zoom", by: -1 });
+    const w = reduceKey(EMPTY_KEYS, key("w", { ctrl: true }), 0);
+    expect(reduceKey(w.state, key("-"), 10).action).toEqual({ type: "resize", by: -48 });
+  });
 });
