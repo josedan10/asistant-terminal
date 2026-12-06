@@ -436,10 +436,16 @@ impl ClaudeParser {
             self.result_text = Some(truncate(text, TEXT_MAX));
         }
         if v.get("is_error").and_then(Value::as_bool) == Some(true) {
-            let what = s(v, "subtype").unwrap_or("error");
-            return vec![self.root(EventKind::Error {
-                message: format!("claude finished with {what}"),
-            })];
+            // A refusal (usage limits, missing credits) arrives as subtype `success` with the
+            // reason in `result`; show that reason rather than "finished with success".
+            let message = match s(v, "result").map(str::trim).filter(|t| !t.is_empty()) {
+                Some(text) => truncate(text, SUMMARY_MAX),
+                None => format!(
+                    "claude finished with {}",
+                    s(v, "subtype").unwrap_or("error")
+                ),
+            };
+            return vec![self.root(EventKind::Error { message })];
         }
         Vec::new()
     }
