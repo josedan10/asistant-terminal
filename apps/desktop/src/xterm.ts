@@ -37,6 +37,7 @@ export function createXterm(): TermHandle {
     open: (el) => term.open(el),
     write: (data) => term.write(data),
     onData: (cb) => term.onData(cb),
+    selection: () => (term.hasSelection() ? term.getSelection() : ""),
     fit: () => {
       try {
         fit.fit();

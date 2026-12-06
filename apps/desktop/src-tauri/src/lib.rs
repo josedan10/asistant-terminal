@@ -156,6 +156,91 @@ async fn session_reply(session_id: String, text: String) -> Result<serde_json::V
     .await
 }
 
+/// Choose the model a conversation's next message runs with (`sessions.setModel`); `None` for the
+/// agent's default.
+#[tauri::command]
+async fn session_set_model(
+    session_id: String,
+    model: Option<String>,
+) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sessions.setModel",
+        serde_json::json!({ "sessionId": session_id, "model": model }),
+    )
+    .await
+}
+
+/// Queue a selection of text for a conversation's next message (`sessions.share`).
+#[tauri::command]
+async fn session_share(
+    session_id: String,
+    source: String,
+    text: String,
+) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sessions.share",
+        serde_json::json!({ "sessionId": session_id, "source": source, "text": text }),
+    )
+    .await
+}
+
+/// What waits to go out with a conversation's next message (`sessions.shared`).
+#[tauri::command]
+async fn session_shared(session_id: String) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sessions.shared",
+        serde_json::json!({ "sessionId": session_id }),
+    )
+    .await
+}
+
+/// Drop the selections shared with a conversation that were not sent (`sessions.clearShared`).
+#[tauri::command]
+async fn session_clear_shared(session_id: String) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sessions.clearShared",
+        serde_json::json!({ "sessionId": session_id }),
+    )
+    .await
+}
+
+/// Teams of agents on one goal, newest first in the daemon's order (`teams.list`).
+#[tauri::command]
+async fn teams_list() -> Result<serde_json::Value, String> {
+    oneshot("teams.list", serde_json::Value::Null).await
+}
+
+/// Start a team on a goal in a git repository (`teams.start`).
+#[tauri::command]
+async fn teams_start(goal: String, cwd: String) -> Result<serde_json::Value, String> {
+    oneshot(
+        "teams.start",
+        serde_json::json!({ "goal": goal, "cwd": cwd }),
+    )
+    .await
+}
+
+/// Choose who takes a stage role of a team; `agent: null` goes back to the routed choice.
+#[tauri::command]
+async fn teams_set_role(
+    team_id: String,
+    role: String,
+    agent: Option<String>,
+    model: Option<String>,
+) -> Result<serde_json::Value, String> {
+    oneshot(
+        "teams.setRole",
+        serde_json::json!({ "teamId": team_id, "role": role, "agent": agent, "model": model }),
+    )
+    .await
+}
+
+/// Stop a team: its running stage is stopped and no later stage starts (`teams.stop`).
+#[tauri::command]
+async fn teams_stop(team_id: String) -> Result<serde_json::Value, String> {
+    oneshot("teams.stop", serde_json::json!({ "teamId": team_id })).await
+}
+
 /// Re-read an agent's plan usage now (`usage.refresh`): Claude makes one tiny request, Codex
 /// reads its own log.
 #[tauri::command]
@@ -472,6 +557,14 @@ pub fn run() {
             session_restart,
             session_launch,
             session_reply,
+            session_set_model,
+            session_share,
+            session_shared,
+            session_clear_shared,
+            teams_list,
+            teams_start,
+            teams_set_role,
+            teams_stop,
             worktrees_list,
             directories_status,
             usage_refresh,
