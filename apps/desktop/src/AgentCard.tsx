@@ -112,10 +112,13 @@ export const AgentCard = memo(function AgentCard({
   store,
   id,
   onSelect,
+  current = false,
 }: {
   store: BoardStore;
   id: string;
   onSelect?: Select;
+  /** The session j and k are on. */
+  current?: boolean;
 }) {
   const card = useBoard(store, (s) => s.cards.get(id));
   const pending = useBoard(store, (s) => pendingInTree(s.cards, id));
@@ -124,11 +127,17 @@ export const AgentCard = memo(function AgentCard({
   return (
     <article
       aria-label={`${card.agent} session ${card.id}`}
-      className="border border-hud-line bg-hud-panel/80 p-3"
+      aria-current={current ? "true" : undefined}
+      className={`border bg-hud-panel/80 p-3 ${current ? "border-hud-cyan ring-1 ring-hud-cyan" : "border-hud-line"}`}
     >
       <header className="flex items-center gap-2">
         <span className="font-medium">{card.agent}</span>
         <StateBadge card={card} />
+        {current && (
+          <span className="rounded bg-hud-cyan px-1.5 text-xs font-semibold text-black">
+            Current
+          </span>
+        )}
         {pending > 0 && (
           <span className="rounded bg-amber-500 px-1.5 text-xs font-semibold text-black">
             {pending} pending

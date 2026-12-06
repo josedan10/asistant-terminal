@@ -2,6 +2,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { Board } from "./Board.tsx";
 import { BoardStore } from "./board.ts";
+import type { DirectoryStatus } from "./directoryStatus.ts";
 import { card, stubLayout } from "./testing.ts";
 
 stubLayout();
@@ -49,6 +50,34 @@ describe("Board", () => {
       "claude session a",
     ]);
     expect(screen.getByRole("list", { name: "subagents" }).textContent).toContain("child");
+  });
+
+  it("shows branch, changes, pull request, task and user for a project", async () => {
+    const s = store();
+    const row: DirectoryStatus = {
+      path: "/repo",
+      git: true,
+      branch: "rook/w1",
+      detached: false,
+      changedFiles: 4,
+      changedFilesCapped: false,
+      pullRequest: { number: 8, url: "https://github.com/a/b/pull/8", title: "Work" },
+      pullRequestChecked: true,
+      user: "jd",
+    };
+    s.push({
+      type: "snapshot",
+      cards: [card("a", { cwd: "/repo", task: "fix the board", updatedAt: 3 })],
+      seq: 1,
+      version: null,
+    });
+    s.flush();
+    render(<Board store={s} loadDirectories={async () => [row]} />);
+    const line = await screen.findByText(
+      "branch rook/w1 · 4 files changed · PR #8 · task: fix the board · jd · claude working",
+    );
+    expect(line.getAttribute("title")).toBe("https://github.com/a/b/pull/8");
+    expect(screen.getByRole("heading").textContent).toBe("/repo · 1");
   });
 
   it("mounts only the rows in view when there are many sessions", () => {

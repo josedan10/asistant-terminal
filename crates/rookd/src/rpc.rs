@@ -242,6 +242,12 @@ struct WorktreeRemoveParams {
     force: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DirectoryStatusParams {
+    paths: Vec<PathBuf>,
+}
+
 fn worktree_error(e: WorktreeError) -> RpcError {
     let code = match &e {
         WorktreeError::Unknown(_) => UNKNOWN_WORKTREE,
@@ -888,6 +894,22 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .await
                 .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
             Ok(json!({ "worktrees": list }))
+        }
+        "directories.status" => {
+            let DirectoryStatusParams { paths } = params(p)?;
+            if paths.is_empty() || paths.len() > 16 {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "paths must hold 1 to 16 directories",
+                ));
+            }
+            if paths.iter().any(|p| !p.is_absolute()) {
+                return Err(RpcError::new(INVALID_PARAMS, "each path must be absolute"));
+            }
+            let list = tokio::task::spawn_blocking(move || crate::worktrees::inspect_paths(&paths))
+                .await
+                .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
+            Ok(json!({ "directories": list }))
         }
         "worktrees.remove" => {
             let WorktreeRemoveParams { id, force } = params(p)?;
