@@ -59,6 +59,30 @@ pub fn argv(program: &str, prompt: &str, model: Option<&str>, sandbox: Sandbox) 
     v
 }
 
+/// `argv` with the sandbox pinned to read-only, whatever it was: both the `--sandbox` flag of a
+/// first turn and the `sandbox_mode` override of a resumed one. An assisted session runs this way.
+pub fn read_only(argv: &[String]) -> Vec<String> {
+    let mut v = argv.to_vec();
+    // Nothing after `--` is a flag: that is the prompt.
+    let end = v.iter().rposition(|a| a == "--").unwrap_or(v.len());
+    let mut i = 0;
+    while i < end {
+        match v[i].as_str() {
+            "--sandbox" if i + 1 < end => {
+                v[i + 1] = Sandbox::ReadOnly.as_str().to_string();
+                i += 1;
+            }
+            "-c" if v.get(i + 1).is_some_and(|c| c.starts_with("sandbox_mode=")) => {
+                v[i + 1] = format!("sandbox_mode=\"{}\"", Sandbox::ReadOnly.as_str());
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    v
+}
+
 /// The argv for the next turn of a conversation: `codex exec resume` on the thread, with the same
 /// model and the same sandbox as the first turn. `exec resume` takes no `--sandbox` flag, so the
 /// sandbox is pinned with a config override instead; it is never wider than what was chosen at
