@@ -1,7 +1,7 @@
 import type { AgentEvent } from "@rook/protocol";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, describe as group, it, vi } from "vitest";
-import { describe, Timeline } from "./Timeline.tsx";
+import { Timeline } from "./Timeline.tsx";
 import { stubLayout } from "./testing.ts";
 import { merge, type Page, parsePage, type StoredEvent } from "./timeline.ts";
 
@@ -12,38 +12,6 @@ const ev = (seq: number, kind: AgentEvent["kind"]): StoredEvent => ({
   event: { sessionId: "s1", agent: "claude", ts: 1_795_824_000_000 + seq * 1000, kind },
 });
 const msg = (seq: number, text: string) => ev(seq, { type: "message", role: "assistant", text });
-
-group("describe", () => {
-  it("gives every event kind a line, except plan readings", () => {
-    const lines = [
-      { type: "started", cwd: "/w", model: "m" },
-      { type: "state", state: "needs_approval" },
-      { type: "tool_call", id: "c", name: "Bash", summary: "ls" },
-      { type: "tool_result", id: "c", ok: false },
-      { type: "approval_request", id: "a", action: "rm -rf x", risk: "high" },
-      { type: "approval_resolved", id: "a", allowed: false, by: "session_ended" },
-      { type: "permission_denied", id: "p", tool: "Edit", message: "read-only" },
-      { type: "subagent_spawned", childId: "s1:a", task: "explore" },
-      { type: "usage", model: "m", inputTokens: 1200, outputTokens: 30, costUsd: 0.5 },
-      { type: "error", message: "boom" },
-      { type: "finished", summary: "done it" },
-    ].map((kind) => describe(ev(1, kind as AgentEvent["kind"]).event)?.text);
-    expect(lines).toEqual([
-      "started in /w (m)",
-      "state → needs approval",
-      "Bash: ls",
-      "✗ tool failed",
-      "needs approval: rm -rf x (high risk)",
-      "denied by session ended",
-      "Edit denied: read-only",
-      "subagent: explore",
-      "m: 1.2k in · 30 out · $0.50",
-      "boom",
-      "finished: done it",
-    ]);
-    expect(describe(ev(1, { type: "progress" }).event)).toBeNull();
-  });
-});
 
 group("timeline data", () => {
   it("parses pages leniently and merges by seq", () => {
@@ -64,7 +32,8 @@ group("Timeline", () => {
     vi.useRealTimers();
   });
 
-  const texts = () => screen.getAllByRole("listitem").map((r) => r.textContent?.slice(8));
+  /** The words of each message, in order. */
+  const texts = () => screen.getAllByText(/^(one|two|three|four)$/).map((r) => r.textContent);
 
   it("shows the newest page and loads older pages on request", async () => {
     const newest: Page = { events: [msg(3, "three"), msg(4, "four")], nextBefore: 3 };
@@ -116,5 +85,36 @@ group("Timeline", () => {
     );
     await act(async () => {});
     expect(screen.getByRole("alert").textContent).toContain("daemon gone");
+  });
+
+  it("shows who said what: you, the agent, and what the agent did", async () => {
+    const page: Page = {
+      events: [
+        ev(1, { type: "message", role: "user", text: "fix the docs" }),
+        ev(2, { type: "message", role: "assistant", text: "on it" }),
+        ev(3, { type: "tool_call", id: "c1", name: "Edit", summary: "docs/a.md" }),
+        ev(4, { type: "tool_result", id: "c1", ok: true }),
+        ev(5, { type: "tool_call", id: "c2", name: "Bash", summary: "cargo test" }),
+        ev(6, { type: "tool_result", id: "c2", ok: false }),
+        ev(7, { type: "tool_call", id: "c3", name: "Read", summary: "src/lib.rs" }),
+        ev(8, { type: "state", state: "waiting_input" }),
+      ],
+      nextBefore: null,
+    };
+    render(<Timeline sessionId="s1" live={false} fetcher={async () => page} />);
+    await act(async () => {});
+    const rows = screen.getAllByRole("listitem").map((r) => r.textContent ?? "");
+    // One line per message or action: a tool's result is on its call, not a line of its own.
+    expect(rows).toHaveLength(6);
+    expect(rows[0]).toContain("You said: ");
+    expect(rows[0]).toContain("fix the docs");
+    expect(rows[1]).toContain("Agent said: ");
+    expect(rows[1]).toContain("CLAUDE");
+    expect(rows[2]).toContain("Agent action: ");
+    expect(rows[2]).toContain("Edit");
+    expect(rows[2]).toContain("done");
+    expect(rows[3]).toContain("failed");
+    expect(rows[4]).toContain("running");
+    expect(rows[5]).toContain("System: ");
   });
 });

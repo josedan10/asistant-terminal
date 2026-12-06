@@ -1,79 +1,121 @@
-import type { AgentEvent } from "@rook/protocol";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { memo, useEffect, useRef } from "react";
-import { cost, tokens } from "./format.ts";
-import { type FetchPage, type StoredEvent, useTimeline } from "./timeline.ts";
+import { memo, useEffect, useMemo, useRef } from "react";
+import { type ChatItem, type Status, type Tone, toItems } from "./chat.ts";
+import { type FetchPage, useTimeline } from "./timeline.ts";
 
 const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour12: false });
 
-/** One line of text per event kind; plan readings stay in the plans panel. */
-export function describe(e: AgentEvent): { tone: string; text: string } | null {
-  const k = e.kind;
-  switch (k.type) {
-    case "started":
-      return {
-        tone: "text-neutral-400",
-        text: `started in ${k.cwd}${k.model ? ` (${k.model})` : ""}`,
-      };
-    case "state":
-      return { tone: "text-neutral-500", text: `state → ${k.state.replace("_", " ")}` };
-    case "message":
-      return { tone: k.role === "user" ? "text-violet-300" : "text-neutral-100", text: k.text };
-    case "tool_call":
-      return { tone: "text-sky-300", text: `${k.name}${k.summary ? `: ${k.summary}` : ""}` };
-    case "tool_result":
-      return {
-        tone: k.ok ? "text-emerald-400" : "text-red-400",
-        text: k.ok ? "✓ tool ok" : "✗ tool failed",
-      };
-    case "approval_request":
-      return {
-        tone: "text-amber-300",
-        text: `needs approval: ${k.action}${k.risk ? ` (${k.risk} risk)` : ""}`,
-      };
-    case "approval_resolved":
-      return {
-        tone: k.allowed ? "text-emerald-400" : "text-amber-400",
-        text: `${k.allowed ? "allowed" : "denied"} by ${k.by.replace("_", " ")}`,
-      };
-    case "permission_denied":
-      return { tone: "text-amber-400", text: `${k.tool} denied: ${k.message}` };
-    case "subagent_spawned":
-      return { tone: "text-violet-300", text: `subagent: ${k.task}` };
-    case "progress":
-      return k.step ? { tone: "text-neutral-400", text: k.step } : null;
-    case "usage":
-      return {
-        tone: "text-neutral-500",
-        text: `${k.model ?? "usage"}: ${tokens(k.inputTokens)} in · ${tokens(k.outputTokens)} out · ${cost(
-          {
-            costUsd: k.costUsd ?? 0,
-            costEstimatedUsd: 0,
-            unpricedTurns: k.costUsd === undefined ? 1 : 0,
-          },
-        )}`,
-      };
-    case "error":
-      return { tone: "text-red-400", text: k.message };
-    case "finished":
-      return { tone: "text-emerald-300", text: k.summary ? `finished: ${k.summary}` : "finished" };
-    case "plan":
-      return null;
-  }
-}
+const TONE_TEXT: Record<Tone, string> = {
+  neutral: "text-hud-ice",
+  ok: "text-hud-green",
+  warn: "text-hud-gold",
+  fail: "text-hud-red",
+};
 
-const Row = memo(function Row({ e }: { e: StoredEvent }) {
-  const d = describe(e.event);
-  if (!d) return null;
+/** An action's tag is the agent's cyan unless it needs attention. */
+const LABEL: Record<Tone, string> = {
+  neutral: "text-hud-cyan",
+  ok: "text-hud-green",
+  warn: "text-hud-gold",
+  fail: "text-hud-red",
+};
+
+const RAIL: Record<Tone, string> = {
+  neutral: "border-hud-line",
+  ok: "border-hud-green/60",
+  warn: "border-hud-gold/70",
+  fail: "border-hud-red/70",
+};
+
+/** The status glyph differs in shape, not only color: ring, check, cross. */
+const GLYPH: Record<Status, { mark: string; text: string; word: string }> = {
+  pending: { mark: "◌", text: "text-hud-cyan hud-pulse", word: "running" },
+  ok: { mark: "✓", text: "text-hud-green", word: "done" },
+  failed: { mark: "✗", text: "text-hud-red", word: "failed" },
+};
+
+/** Your message: gold, on the right. */
+function YouLine({ i }: { i: ChatItem }) {
   return (
-    <div className="flex gap-2 py-0.5 text-xs">
-      <span className="shrink-0 font-mono text-neutral-600">{time(e.event.ts)}</span>
-      <span className={`whitespace-pre-wrap break-words ${d.tone}`}>{d.text}</span>
+    <div className="flex justify-end py-1.5 pl-10">
+      <div className="max-w-[88%] border border-hud-gold/40 bg-hud-gold/[0.08] px-3 py-2">
+        <p className="mb-1 flex items-center justify-end gap-2 font-hud text-[10px] tracking-[0.2em] text-hud-gold">
+          <span className="text-hud-dim">{time(i.ts)}</span>
+          <span>
+            <span className="sr-only">You said: </span>YOU ›
+          </span>
+        </p>
+        <p className="whitespace-pre-wrap break-words text-sm text-hud-ice">{i.text}</p>
+      </div>
     </div>
   );
+}
+
+/** The agent's own words: cyan, on the left, with a cut corner and a bright edge. */
+function AgentLine({ i }: { i: ChatItem }) {
+  return (
+    <div className="flex py-1.5 pr-10">
+      <div className="hud-plate max-w-[92%] border-l-2 border-hud-cyan bg-hud-cyan/[0.06] px-3 py-2">
+        <p className="mb-1 flex items-center gap-2 font-hud text-[10px] tracking-[0.2em] text-hud-cyan">
+          <span>
+            <span className="sr-only">Agent said: </span>◈ {i.label}
+          </span>
+          <span className="text-hud-dim">{time(i.ts)}</span>
+        </p>
+        <p className="whitespace-pre-wrap break-words text-sm text-hud-ice">{i.text}</p>
+      </div>
+    </div>
+  );
+}
+
+/** Something the agent did or asked to do: a compact mono line with its outcome. */
+function ActionLine({ i }: { i: ChatItem }) {
+  const glyph = i.status ? GLYPH[i.status] : null;
+  return (
+    <div className="py-0.5 pl-3 pr-10">
+      <div className={`flex items-baseline gap-2 border-l-2 pl-2 font-hud text-xs ${RAIL[i.tone]}`}>
+        <span className="sr-only">Agent action: </span>
+        {glyph && (
+          <span aria-hidden="true" className={`w-3 shrink-0 ${glyph.text}`}>
+            {glyph.mark}
+          </span>
+        )}
+        <span className={`shrink-0 tracking-wider ${LABEL[i.tone]}`}>{i.label}</span>
+        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-hud-dim">
+          {i.text}
+        </span>
+        {glyph && <span className="sr-only">{glyph.word}</span>}
+        <span className="shrink-0 text-[10px] text-hud-dim/70">{time(i.ts)}</span>
+      </div>
+    </div>
+  );
+}
+
+/** Rook's own bookkeeping: small, centered, out of the way. */
+function SystemLine({ i }: { i: ChatItem }) {
+  return (
+    <p
+      className={`py-0.5 text-center font-hud text-[10px] tracking-[0.15em] ${i.tone === "neutral" ? "text-hud-dim" : TONE_TEXT[i.tone]}`}
+    >
+      <span className="sr-only">System: </span>— {i.label} · {i.text} · {time(i.ts)} —
+    </p>
+  );
+}
+
+const Row = memo(function Row({ i }: { i: ChatItem }) {
+  switch (i.speaker) {
+    case "you":
+      return <YouLine i={i} />;
+    case "agent":
+      return <AgentLine i={i} />;
+    case "action":
+      return <ActionLine i={i} />;
+    case "system":
+      return <SystemLine i={i} />;
+  }
 });
 
-/** A session's events, newest at the bottom; older pages load on request. */
+/** A session as a conversation, newest at the bottom; older pages load on request. */
 export function Timeline({
   sessionId,
   live,
@@ -84,22 +126,22 @@ export function Timeline({
   fetcher?: FetchPage;
 }) {
   const t = useTimeline(sessionId, live, fetcher);
-  const rows = t.events.filter((e) => describe(e.event) !== null);
+  const rows = useMemo(() => toItems(t.events), [t.events]);
   const scroller = useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroller.current,
-    estimateSize: () => 22,
-    getItemKey: (i) => rows[i]?.seq ?? i,
+    estimateSize: () => 48,
+    getItemKey: (i) => rows[i]?.key ?? i,
     overscan: 10,
   });
-  const lastSeq = rows.at(-1)?.seq;
+  const lastKey = rows.at(-1)?.key;
   const stick = useRef(true);
   // Follow new events only while the reader is at the bottom (one scroll per change).
   useEffect(() => {
-    if (lastSeq !== undefined && stick.current)
+    if (lastKey !== undefined && stick.current)
       virtual.scrollToIndex(rows.length - 1, { align: "end" });
-  }, [lastSeq, rows.length, virtual]);
+  }, [lastKey, rows.length, virtual]);
   const onScroll = () => {
     const el = scroller.current;
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
@@ -111,28 +153,28 @@ export function Timeline({
           type="button"
           onClick={t.loadOlder}
           disabled={t.loading}
-          className="mb-1 self-start rounded bg-neutral-800 px-2 py-0.5 text-xs text-neutral-300 disabled:opacity-50"
+          className="mb-1 self-start border border-hud-line px-2 py-0.5 font-hud text-xs text-hud-cyan hover:bg-hud-cyan/10 disabled:opacity-50"
         >
           Load older events
         </button>
       )}
       {t.error && (
-        <p role="alert" className="text-xs text-red-400">
+        <p role="alert" className="text-xs text-hud-red">
           {t.error}
         </p>
       )}
       {!t.loading && rows.length === 0 && !t.error && (
-        <p className="text-xs text-neutral-500">No events yet.</p>
+        <p className="font-hud text-xs text-hud-dim">No events yet.</p>
       )}
-      <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto">
+      <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto pr-1">
         <ul
           aria-label="timeline"
           className="relative w-full"
           style={{ height: virtual.getTotalSize() }}
         >
           {virtual.getVirtualItems().map((item) => {
-            const e = rows[item.index];
-            if (!e) return null;
+            const i = rows[item.index];
+            if (!i) return null;
             return (
               <li
                 key={item.key}
@@ -141,7 +183,7 @@ export function Timeline({
                 className="absolute left-0 w-full"
                 style={{ transform: `translateY(${item.start}px)` }}
               >
-                <Row e={e} />
+                <Row i={i} />
               </li>
             );
           })}
