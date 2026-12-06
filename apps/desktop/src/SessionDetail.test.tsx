@@ -37,6 +37,51 @@ function fakes() {
 describe("SessionDetail", () => {
   afterEach(cleanup);
 
+  it("shows the id, time, tokens, cost, memory and model that the list leaves out", async () => {
+    render(
+      <SessionDetail
+        store={storeWith(
+          card("s1", {
+            state: "done",
+            createdAt: 0,
+            updatedAt: 45_000,
+            model: "claude-sonnet-5-5",
+            tokens: { input: 12_300, output: 950, cacheRead: 5000, cacheWrite: 0, reasoning: 0 },
+            costUsd: 0.5,
+            rssBytes: 50 * 1024 * 1024,
+          }),
+        )}
+        id="s1"
+        onClose={vi.fn()}
+        onOpen={vi.fn()}
+        fetcher={noEvents}
+      />,
+    );
+    await act(async () => {});
+    const stats = screen.getByLabelText("session stats").textContent;
+    for (const want of ["s1", "45s", "12.3k in · 950 out · 5.0k cached", "$0.50", "50 MB"])
+      expect(stats).toContain(want);
+    expect(stats).toContain("claude-sonnet-5-5");
+  });
+
+  it("opens on the tab it is asked to", async () => {
+    const { term, api } = fakes();
+    render(
+      <SessionDetail
+        store={storeWith(card("t1"))}
+        id="t1"
+        initialTab="terminal"
+        onClose={vi.fn()}
+        onOpen={vi.fn()}
+        fetcher={noEvents}
+        terminalApi={api}
+        createTerminal={async () => term}
+      />,
+    );
+    await act(async () => {});
+    expect(api.attach).toHaveBeenCalledWith("t1", expect.any(Function));
+  });
+
   it("starts on the timeline and mounts the terminal only while its tab is open", async () => {
     const { term, api } = fakes();
     const onClose = vi.fn();

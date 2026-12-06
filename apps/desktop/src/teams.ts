@@ -22,6 +22,8 @@ export interface Stage {
   agent: string;
   model: string | null;
   sessionId: string | null;
+  /** Why the stage failed or stopped, when the daemon says. */
+  detail: string | null;
   state: "running" | "done" | "failed" | "stopped";
 }
 
@@ -77,6 +79,7 @@ function parseStage(raw: unknown): Stage | null {
     agent: raw.agent,
     model: typeof raw.model === "string" ? raw.model : null,
     sessionId: typeof raw.sessionId === "string" ? raw.sessionId : null,
+    detail: typeof raw.detail === "string" ? raw.detail : null,
     state: state as Stage["state"],
   };
 }

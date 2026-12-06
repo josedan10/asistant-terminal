@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentCard, subagentSummary } from "./AgentCard.tsx";
 import { BoardStore } from "./board.ts";
@@ -18,7 +18,7 @@ describe("AgentCard", () => {
     vi.useRealTimers();
   });
 
-  it("shows agent, state, task, step, tokens, cost, memory and model", () => {
+  it("shows only what you scan for: agent, state, task, step and approvals", () => {
     const store = storeWith(
       card("s1", {
         task: "fix the build",
@@ -28,22 +28,35 @@ describe("AgentCard", () => {
         tokens: { input: 12_300, output: 950, cacheRead: 5000, cacheWrite: 0, reasoning: 0 },
         costUsd: 0.5,
         rssBytes: 50 * 1024 * 1024,
+        pendingApprovals: 2,
       }),
     );
-    render(<AgentCard store={store} id="s1" />);
+    render(<AgentCard store={store} id="s1" cursor="s1" />);
     const el = screen.getByRole("article", { name: "claude session s1" });
     expect(el.textContent).toContain("running");
     expect(el.textContent).toContain("fix the build");
     expect(el.textContent).toContain("Bash: cargo test");
-    expect(el.textContent).toContain("12.3k in · 950 out · 5.0k cached");
-    expect(el.textContent).toContain("$0.50");
-    expect(el.textContent).toContain("50 MB");
-    expect(el.textContent).toContain("claude-sonnet-5-5");
-    expect(el.textContent).toContain("1m 00s");
-    act(() => {
-      vi.advanceTimersByTime(5000);
-    });
-    expect(el.textContent).toContain("1m 05s");
+    expect(el.textContent).toContain("2 pending");
+    for (const gone of [
+      "12.3k",
+      "$0.50",
+      "50 MB",
+      "claude-sonnet-5-5",
+      "1m 00s",
+      "Current",
+      "Open",
+    ])
+      expect(el.textContent).not.toContain(gone);
+    expect(el.textContent).not.toContain("s1");
+  });
+
+  it("opens the session from its task", () => {
+    const onSelect = vi.fn();
+    render(
+      <AgentCard store={storeWith(card("s1", { task: "fix" }))} id="s1" onSelect={onSelect} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "open session s1" }));
+    expect(onSelect).toHaveBeenCalledWith("s1");
   });
 
   it("marks an assisted session, and only that one", () => {
@@ -62,15 +75,15 @@ describe("AgentCard", () => {
     ).toBeNull();
   });
 
-  it("finished sessions show their total time and errors", () => {
+  it("a failed session shows its error", () => {
     const store = storeWith(
       card("s1", { state: "failed", createdAt: 0, updatedAt: 45_000, lastError: "boom" }),
     );
     render(<AgentCard store={store} id="s1" />);
     const el = screen.getByRole("article");
-    expect(el.textContent).toContain("45s");
+    expect(el.textContent).toContain("failed");
     expect(el.textContent).toContain("boom");
-    expect(el.textContent).not.toContain("memory");
+    expect(el.textContent).not.toContain("45s");
   });
 
   it("renders the subagent tree and sums approvals across it, cutting cycles", () => {
@@ -87,6 +100,8 @@ describe("AgentCard", () => {
     );
     render(<AgentCard store={store} id="s1" />);
     expect(screen.getByRole("article").textContent).toContain("2 pending");
+    expect(screen.queryByRole("list", { name: "subagents" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /2 subagents/ }));
     const tree = screen.getByRole("list", { name: "subagents" });
     const items = within(tree).getAllByRole("listitem");
     expect(items.map((i) => i.firstElementChild?.textContent)).toEqual([
@@ -109,7 +124,7 @@ describe("AgentCard", () => {
     expect(subagentSummary(cards, "s1:c")).toBe("");
   });
 
-  it("shows the summary, each subagent's task in full, and its time and tokens", () => {
+  it("keeps subagents to one summary line until opened, then shows each task in full", () => {
     const store = storeWith(
       card("s1", { children: ["s1:a"] }),
       card("s1:a", {
@@ -121,17 +136,18 @@ describe("AgentCard", () => {
       }),
     );
     render(<AgentCard store={store} id="s1" />);
-    expect(screen.getByText("1 subagent · 1 working")).toBeTruthy();
+    const toggle = screen.getByRole("button", { name: /1 subagent · 1 working/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(/Survey every module/)).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const task = screen.getByText(
       "general-purpose: Survey every module in the repository for dead code",
     );
     expect(task.className).not.toContain("truncate");
-    expect(task.getAttribute("title")).toBe(
-      "general-purpose: Survey every module in the repository for dead code",
-    );
-    expect(screen.getByRole("list", { name: "subagents" }).textContent).toContain(
-      "1.5k in · 200 out",
-    );
+    expect(screen.getByRole("list", { name: "subagents" }).textContent).not.toContain("1.5k");
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("list", { name: "subagents" })).toBeNull();
   });
 
   it("updates when its card changes and renders nothing for an unknown id", () => {

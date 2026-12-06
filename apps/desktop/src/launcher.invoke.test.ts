@@ -30,6 +30,14 @@ describe("what the app sends to the daemon", () => {
     expect(flags).toEqual([true, true, true]);
   });
 
+  it("starts a terminal in the given folder and returns its session id", async () => {
+    invoke.mockResolvedValue({ sessionId: "t1" });
+    await expect(tauriLauncher.terminal("/w")).resolves.toBe("t1");
+    expect(invoke).toHaveBeenCalledWith("terminal_start", { cwd: "/w" });
+    invoke.mockResolvedValue({});
+    await expect(tauriLauncher.terminal("/w")).rejects.toThrow("session id");
+  });
+
   it("asks for assisted mode only when the launch says so", async () => {
     await tauriLauncher.launch(input("claude"));
     await tauriLauncher.launch({ ...input("codex"), assisted: true });

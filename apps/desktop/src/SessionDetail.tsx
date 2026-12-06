@@ -6,13 +6,14 @@ import { type BoardStore, useBoard } from "./board.ts";
 import { ChangesView } from "./ChangesView.tsx";
 import { ConversationControls } from "./ConversationControls.tsx";
 import type { ChangesApi } from "./changes.ts";
+import { useNow } from "./clock.ts";
 import { type Controls, tauriControls } from "./controls.ts";
 import {
   type DirectoryLoader,
   describeDirectory,
   useDirectoryStatuses,
 } from "./directoryStatus.ts";
-import { ended } from "./format.ts";
+import { cost, duration, ended, mb, tokens } from "./format.ts";
 import { ReplyBox } from "./ReplyBox.tsx";
 import { SessionControls } from "./SessionControls.tsx";
 import { type SharingApi, tauriSharing } from "./sharing.ts";
@@ -40,6 +41,7 @@ export function SessionDetail({
   loadDirectories,
   sharing = tauriSharing,
   changesApi,
+  initialTab = "timeline",
 }: {
   store: BoardStore;
   id: string;
@@ -55,12 +57,14 @@ export function SessionDetail({
   loadDirectories?: DirectoryLoader;
   sharing?: SharingApi;
   changesApi?: ChangesApi;
+  /** The tab it opens on (a new terminal opens on its terminal). */
+  initialTab?: Tab;
 }) {
   const card = useBoard(store, (s) => s.cards.get(id));
   const cards = useBoard(store, (s) => s.cards);
   const targets = useMemo(() => conversationTargets(cards), [cards]);
   // An assisted session is worked in its terminal, so that is where it opens.
-  const [tab, setTab] = useState<Tab>(card?.assisted ? "terminal" : "timeline");
+  const [tab, setTab] = useState<Tab>(card?.assisted ? "terminal" : initialTab);
   useEffect(() => {
     onTab?.(tab);
     return () => onTab?.(null);
@@ -159,6 +163,7 @@ export function SessionDetail({
       {loadDirectories && card && (
         <SessionDirectory cwd={card.cwd} card={card} load={loadDirectories} />
       )}
+      {card && <SessionStats card={card} />}
       <nav className="flex gap-1">
         {tabButton("timeline", "Timeline")}
         {tabButton("terminal", "Terminal")}
@@ -213,6 +218,57 @@ export function SessionDetail({
         </div>
       )}
     </section>
+  );
+}
+
+/** Ticks once a second, and only for sessions still running. */
+function LiveElapsed({ from }: { from: number }) {
+  return <>{duration(useNow() - from)}</>;
+}
+
+/** What the session list leaves out: id, time, tokens, cost, memory and model. */
+export function SessionStats({ card }: { card: SessionCard }) {
+  const t = card.tokens;
+  return (
+    <dl aria-label="session stats" className="flex flex-wrap gap-x-4 text-xs text-neutral-400">
+      <div>
+        <dt className="inline">id </dt>
+        <dd className="inline font-mono">{card.id}</dd>
+      </div>
+      <div>
+        <dt className="inline">time </dt>
+        <dd className="inline">
+          {ended(card.state) ? (
+            duration(card.updatedAt - card.createdAt)
+          ) : (
+            <LiveElapsed from={card.createdAt} />
+          )}
+        </dd>
+      </div>
+      <div>
+        <dt className="inline">tokens </dt>
+        <dd className="inline">
+          {tokens(t.input)} in · {tokens(t.output)} out
+          {t.cacheRead > 0 ? ` · ${tokens(t.cacheRead)} cached` : ""}
+        </dd>
+      </div>
+      <div>
+        <dt className="inline">cost </dt>
+        <dd className="inline">{cost(card)}</dd>
+      </div>
+      {card.rssBytes !== undefined && (
+        <div>
+          <dt className="inline">memory </dt>
+          <dd className="inline">{mb(card.rssBytes)}</dd>
+        </div>
+      )}
+      {card.model && (
+        <div>
+          <dt className="inline">model </dt>
+          <dd className="inline">{card.model}</dd>
+        </div>
+      )}
+    </dl>
   );
 }
 

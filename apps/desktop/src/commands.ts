@@ -11,6 +11,7 @@ export interface Actions {
   openSession(id: string): void;
   stopSession(id: string): void;
   newSession(): void;
+  newTerminal(): void;
   reviewApprovals(): void;
   showBoard(): void;
   showShortcuts(): void;
@@ -53,7 +54,10 @@ export function buildCommands(
   cards: ReadonlyMap<string, SessionCard>,
   actions: Actions,
 ): Command[] {
-  const out: Command[] = [{ id: "new", label: "New session", run: actions.newSession }];
+  const out: Command[] = [
+    { id: "new", label: "New session", run: actions.newSession },
+    { id: "terminal", label: "New terminal", run: actions.newTerminal },
+  ];
   const roots = [...cards.values()].filter((c) => !c.parentId);
   if (roots.some((c) => c.pendingApprovals > 0)) {
     out.push({ id: "approvals", label: "Review next approval", run: actions.reviewApprovals });

@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { Board } from "./Board.tsx";
+import { Board, folderName } from "./Board.tsx";
 import { BoardStore } from "./board.ts";
 import type { DirectoryStatus } from "./directoryStatus.ts";
 import { card, stubLayout } from "./testing.ts";
@@ -44,15 +44,16 @@ describe("Board", () => {
     });
     s.flush();
     render(<Board store={s} />);
-    expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["/y · 1", "/x · 1"]);
+    expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["y · 1", "x · 1"]);
     expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual([
       "codex session b",
       "claude session a",
     ]);
-    expect(screen.getByRole("list", { name: "subagents" }).textContent).toContain("child");
+    expect(screen.getByRole("button", { name: /1 subagent/ })).toBeTruthy();
+    expect(screen.queryByText("child")).toBeNull();
   });
 
-  it("shows branch, changes, pull request, task and user for a project", async () => {
+  it("shows only branch, changes and pull request for a project", async () => {
     const s = store();
     const row: DirectoryStatus = {
       path: "/repo",
@@ -73,11 +74,18 @@ describe("Board", () => {
     });
     s.flush();
     render(<Board store={s} loadDirectories={async () => [row]} />);
-    const line = await screen.findByText(
-      "branch rook/w1 · 4 files changed · PR #8 · task: fix the board · jd · claude working",
-    );
+    const line = await screen.findByText("branch rook/w1 · 4 files changed · PR #8");
     expect(line.getAttribute("title")).toBe("https://github.com/a/b/pull/8");
-    expect(screen.getByRole("heading").textContent).toBe("/repo · 1");
+    expect(screen.getByRole("heading").textContent).toBe("repo · 1");
+    expect(screen.getByRole("heading").getAttribute("title")).toBe("/repo");
+  });
+
+  it("names a folder by its last part", () => {
+    expect(folderName("/Users/me/Code/app")).toBe("app");
+    expect(folderName("/Users/me/Code/app/")).toBe("app");
+    expect(folderName("C:\\work\\app")).toBe("app");
+    expect(folderName("/")).toBe("/");
+    expect(folderName("")).toBe("(no directory)");
   });
 
   it("mounts only the rows in view when there are many sessions", () => {

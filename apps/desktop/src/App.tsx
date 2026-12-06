@@ -1,6 +1,7 @@
 import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -39,7 +40,7 @@ import {
 } from "./interaction.ts";
 import { type Action, EMPTY_KEYS, isActivatable, isTypingTarget, reduceKey } from "./keys.ts";
 import { Launcher } from "./Launcher.tsx";
-import type { LauncherApi } from "./launcher.ts";
+import { type LauncherApi, loadDir, tauriLauncher } from "./launcher.ts";
 import { MainFocusContext, type MainKeyHandler, scrollFor } from "./mainFocus.ts";
 import { NotificationSettings } from "./NotificationSettings.tsx";
 import {
@@ -51,7 +52,7 @@ import {
 } from "./notifications.ts";
 import { PlansPanel } from "./PlansPanel.tsx";
 import type { Plans } from "./plans.ts";
-import { SessionDetail } from "./SessionDetail.tsx";
+import { SessionDetail, type Tab } from "./SessionDetail.tsx";
 import { ShortcutHelp } from "./ShortcutHelp.tsx";
 import { SyncSettings } from "./SyncSettings.tsx";
 import type { SyncApi } from "./sync.ts";
@@ -120,6 +121,8 @@ export function App({
   const [store] = useState(() => new Store());
   const [selected, setSelected] = useState<string | null>(null);
   const [launching, setLaunching] = useState(false);
+  /** The tab a freshly started session opens on (a terminal opens on its terminal). */
+  const [openTab, setOpenTab] = useState<{ id: string; tab: Tab } | null>(null);
   const [barOpen, setBarOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
@@ -150,6 +153,23 @@ export function App({
   const region = focus === "main" && selected && tab === "terminal" ? "terminal" : focus;
   const cwd = (cursorId && cards.get(cursorId)?.cwd) || "";
   const directory = useDirectoryStatuses(cwd ? [cwd] : [], loadDirectories);
+  /** A login shell in the current project (or the last folder a session was started in). */
+  const startTerminal = useCallback(() => {
+    const dir = cwd || loadDir();
+    if (!dir) {
+      setActionError("Start a session in a project first, so the terminal knows where to open.");
+      return;
+    }
+    setActionError(null);
+    (launcher ?? tauriLauncher)
+      .terminal(dir)
+      .then((id) => {
+        setOpenTab({ id, tab: "terminal" });
+        setCursor(id);
+        setSelected(id);
+      })
+      .catch((e) => setActionError(String(e)));
+  }, [cwd, launcher]);
   const commands = useMemo(
     () =>
       buildCommands(cards, {
@@ -159,11 +179,12 @@ export function App({
           (controls ?? tauriControls).stop(id, false).catch((e) => setActionError(String(e)));
         },
         newSession: () => setLaunching(true),
+        newTerminal: () => startTerminal(),
         reviewApprovals: () => document.getElementById("approvals")?.focus(),
         showBoard: () => setSelected(null),
         showShortcuts: () => setHelp(true),
       }),
-    [cards, controls],
+    [cards, controls, startTerminal],
   );
   const zoomTo = (id: string | null) => {
     if (id) setCursor(id);
@@ -305,6 +326,14 @@ export function App({
           >
             New session
           </button>
+          <button
+            type="button"
+            onClick={startTerminal}
+            title={cwd ? `Open a shell in ${cwd}` : "Open a shell"}
+            className="rounded border border-hud-line px-3 py-1 text-sm text-hud-ice hover:bg-neutral-800"
+          >
+            Terminal
+          </button>
         </div>
       </header>
       <CurrentDirectory cwd={cwd} status={directory.byPath.get(cwd)} phase={directory.phase} />
@@ -352,28 +381,32 @@ export function App({
           />
         }
         chat={
-          <MainFocusContext.Provider value={mainFocus}>
-            <div className="flex min-h-0 flex-1 flex-col gap-2">
-              <div
-                ref={plansScroll}
-                className={selected ? "max-h-[45%] shrink-0 overflow-auto" : "overflow-auto"}
-              >
-                {!selected && <PlansPanel fetcher={plansFetcher} />}
-                <TeamsPanel
-                  cwd={cwd}
-                  cards={cards}
-                  zoom={zoom}
-                  onZoom={zoomBy}
-                  onOpenSession={(id) => {
-                    setCursor(id);
-                    setSelected(id);
-                  }}
-                />
-              </div>
-              {selected && (
+          <div className="flex min-h-0 flex-1 flex-col gap-2">
+            <div
+              ref={plansScroll}
+              className={selected ? "max-h-[45%] shrink-0 overflow-auto" : "overflow-auto"}
+            >
+              {!selected && <PlansPanel fetcher={plansFetcher} />}
+              <TeamsPanel
+                cwd={cwd}
+                cards={cards}
+                store={store}
+                timelineFetcher={timelineFetcher}
+                controls={controls}
+                zoom={zoom}
+                onZoom={zoomBy}
+                onOpenSession={(id) => {
+                  setCursor(id);
+                  setSelected(id);
+                }}
+              />
+            </div>
+            {selected && (
+              <MainFocusContext.Provider value={mainFocus}>
                 <SessionDetail
                   key={selected}
                   onTab={setTab}
+                  initialTab={openTab?.id === selected ? openTab.tab : undefined}
                   store={store}
                   id={selected}
                   onClose={() => setSelected(null)}
@@ -385,9 +418,9 @@ export function App({
                   fetcher={timelineFetcher}
                   loadDirectories={loadDirectories}
                 />
-              )}
-            </div>
-          </MainFocusContext.Provider>
+              </MainFocusContext.Provider>
+            )}
+          </div>
         }
       />
     </main>

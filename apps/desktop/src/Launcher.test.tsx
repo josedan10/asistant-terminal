@@ -24,6 +24,7 @@ function api(over: Partial<LauncherApi> = {}): LauncherApi {
   return {
     models: vi.fn(async () => MODELS),
     launch: vi.fn(async () => ({ sessionId: "s1", worktreeId: "w1" })),
+    terminal: vi.fn(async () => "t1"),
     worktrees: vi.fn(async () => []),
     remove: vi.fn(async () => undefined),
     ...over,

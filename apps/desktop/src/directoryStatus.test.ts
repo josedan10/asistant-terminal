@@ -93,4 +93,16 @@ describe("describeDirectory", () => {
       }).text,
     ).toBe("branch main · 1 file changed · PR not checked · no related task · jd");
   });
+
+  it("compact keeps only the git facts", () => {
+    const facts = describeDirectory({
+      cwd: "/repo",
+      compact: true,
+      status: status({}),
+      phase: "ready",
+      tasks: ["fix the board"],
+      workers: ["claude"],
+    });
+    expect(facts.text).toBe("branch main · 2 files changed · no open PR");
+  });
 });

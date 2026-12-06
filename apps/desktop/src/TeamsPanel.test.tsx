@@ -3,7 +3,10 @@ import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { LauncherApi, Models } from "./launcher.ts";
 import { TeamsPanel } from "./TeamsPanel.tsx";
 import type { Team, TeamsApi } from "./teams.ts";
-import { card } from "./testing.ts";
+import { card, stubLayout } from "./testing.ts";
+import type { Page } from "./timeline.ts";
+
+stubLayout(800, 600, 22);
 
 const models: Models = {
   claude: [{ id: "claude-opus-5-5", label: "Opus 5.5", source: "builtin" }],
@@ -56,8 +59,99 @@ function api(
   } as never;
 }
 
+const ev = (seq: number, kind: unknown) => ({
+  seq,
+  event: { ts: seq, agent: "claude", sessionId: "s1", kind },
+});
+const page: Page = {
+  nextBefore: null,
+  events: [
+    ev(1, { type: "message", role: "user", text: "please plan" }),
+    ev(2, { type: "message", role: "assistant", text: "here is the plan" }),
+    ev(3, { type: "tool_call", id: "c1", name: "Read", summary: "src/lib.rs" }),
+  ] as never,
+};
+
 describe("TeamsPanel", () => {
   afterEach(cleanup);
+
+  it("draws every role as a node, and several reviewers side by side", async () => {
+    const t = team({
+      roles: [
+        ...team().roles,
+        { role: "reviewer", agent: "claude", model: null, source: "routed", reason: null },
+      ],
+    });
+    const a = api([t]);
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} zoom={1} />);
+    expect(await screen.findByRole("button", { name: "planner stage" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "reviewer stage" })).toHaveLength(2);
+    expect(screen.getAllByText("not started").length).toBe(5);
+  });
+
+  it("keeps the conversation in the side panel and the actions in the main view", async () => {
+    const started = team({
+      stages: [
+        {
+          role: "planner",
+          agent: "claude",
+          model: null,
+          sessionId: "s1",
+          detail: "ran long",
+          state: "done",
+        },
+      ],
+    });
+    const fetcher = vi.fn(async () => page);
+    const a = api([started]);
+    render(
+      <TeamsPanel
+        cwd="/repo"
+        api={a}
+        launcher={launcher}
+        every={60_000}
+        timelineFetcher={fetcher}
+        zoom={1}
+      />,
+    );
+    const node = await screen.findByRole("button", { name: "planner stage" });
+    await act(async () => fireEvent.click(node));
+    const side = await screen.findByLabelText("planner conversation");
+    const main = screen.getByLabelText("planner details");
+    await waitFor(() => expect(side.textContent).toContain("here is the plan"));
+    expect(side.textContent).toContain("please plan");
+    expect(side.textContent).not.toContain("src/lib.rs");
+    await waitFor(() => expect(main.textContent).toContain("src/lib.rs"));
+    expect(main.textContent).not.toContain("here is the plan");
+    expect(main.textContent).toContain("ran long");
+  });
+
+  it("says a stage that has not started has no conversation", async () => {
+    const a = api();
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} zoom={1} />);
+    const node = await screen.findByRole("button", { name: "tester stage" });
+    await act(async () => fireEvent.click(node));
+    expect(screen.getByText("This stage has not started.")).toBeTruthy();
+    expect(screen.getByText("No conversation yet.")).toBeTruthy();
+  });
+
+  it("keeps stage details and chat scoped to the expanded team", async () => {
+    const teams = api([team(), team({ id: "t2", goal: "another goal" })]);
+    const panel = (zoom: number) => (
+      <TeamsPanel cwd="/repo" api={teams} launcher={launcher} every={60_000} zoom={zoom} />
+    );
+    const { rerender } = render(panel(1));
+    fireEvent.click(await screen.findByRole("button", { name: "planner stage" }));
+    expect(screen.getByLabelText("planner details")).toBeTruthy();
+    rerender(panel(0));
+    expect(screen.queryByLabelText("planner details")).toBeNull();
+    expect(screen.queryByLabelText("planner conversation")).toBeNull();
+    rerender(panel(1));
+    expect(screen.getByLabelText("planner conversation")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "focus team t2" }));
+    expect(screen.queryByLabelText("planner details")).toBeNull();
+    expect(screen.queryByLabelText("planner conversation")).toBeNull();
+  });
 
   it("starts a team on a goal in the current project", async () => {
     const a = api([]);
@@ -89,7 +183,14 @@ describe("TeamsPanel", () => {
   it("locks a role once its stage has started, and stops a running team", async () => {
     const started = team({
       stages: [
-        { role: "planner", agent: "claude", model: null, sessionId: "s1", state: "running" },
+        {
+          role: "planner",
+          agent: "claude",
+          model: null,
+          sessionId: "s1",
+          detail: null,
+          state: "running",
+        },
       ],
     });
     const a = api([started]);
@@ -99,7 +200,7 @@ describe("TeamsPanel", () => {
     expect(screen.getByLabelText("reviewer agent")).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop team" })));
     expect(a.stop).toHaveBeenCalledWith("t1");
-    await waitFor(() => expect(screen.getByText("stopped")).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText("stopped").length).toBeGreaterThan(0));
   });
 
   it("shows why a team waits, and a refused change as an alert", async () => {
@@ -120,8 +221,22 @@ describe("TeamsPanel", () => {
   it("shows one row per team with every stage of a role at overview", async () => {
     const two = team({
       stages: [
-        { role: "reviewer", agent: "claude", model: null, sessionId: "r1", state: "running" },
-        { role: "reviewer", agent: "codex", model: null, sessionId: "r2", state: "done" },
+        {
+          role: "reviewer",
+          agent: "claude",
+          model: null,
+          sessionId: "r1",
+          detail: null,
+          state: "running",
+        },
+        {
+          role: "reviewer",
+          agent: "codex",
+          model: null,
+          sessionId: "r2",
+          detail: null,
+          state: "done",
+        },
       ],
     });
     const other = team({ id: "t3", goal: "second goal" });
@@ -155,7 +270,16 @@ describe("TeamsPanel", () => {
   it("opens only the focused team at detail, joined to its live card", async () => {
     const open = vi.fn();
     const live = team({
-      stages: [{ role: "coder", agent: "claude", model: null, sessionId: "s9", state: "running" }],
+      stages: [
+        {
+          role: "coder",
+          agent: "claude",
+          model: null,
+          sessionId: "s9",
+          detail: null,
+          state: "running",
+        },
+      ],
     });
     const other = team({ id: "t3", goal: "second goal" });
     const cards = new Map([
@@ -199,9 +323,17 @@ describe("TeamsPanel", () => {
           agent: "claude",
           model: "claude-opus-5-5",
           sessionId: "r1",
+          detail: null,
           state: "running",
         },
-        { role: "reviewer", agent: "codex", model: null, sessionId: "r2", state: "done" },
+        {
+          role: "reviewer",
+          agent: "codex",
+          model: null,
+          sessionId: "r2",
+          detail: null,
+          state: "done",
+        },
       ],
     });
     // Reverse the board order so joining by position would attach the wrong details.
@@ -222,7 +354,7 @@ describe("TeamsPanel", () => {
     );
     const stages = within(await screen.findByLabelText("stages"));
     const reviewerRows = stages
-      .getAllByRole("listitem")
+      .getAllByRole("group", { name: "reviewer node" })
       .filter((row) => within(row).queryByRole("button", { name: "Open reviewer session" }));
     expect(reviewerRows).toHaveLength(2);
     const [firstRow, secondRow] = reviewerRows;
