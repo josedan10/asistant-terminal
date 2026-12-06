@@ -1,5 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { LauncherApi, Models } from "./launcher.ts";
 import { TeamsPanel } from "./TeamsPanel.tsx";
 import type { Team, TeamsApi } from "./teams.ts";
@@ -117,7 +117,7 @@ describe("TeamsPanel", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("already started");
   });
 
-  it("shows one row per team with every stage of a role, and no controls, at overview", async () => {
+  it("shows one row per team with every stage of a role at overview", async () => {
     const two = team({
       stages: [
         { role: "reviewer", agent: "claude", model: null, sessionId: "r1", state: "running" },
@@ -125,13 +125,31 @@ describe("TeamsPanel", () => {
       ],
     });
     const other = team({ id: "t3", goal: "second goal" });
-    render(<TeamsPanel cwd="/repo" api={api([two, other])} launcher={launcher} every={60_000} />);
-    const pipeline = (await screen.findAllByLabelText("pipeline"))[0] as HTMLElement;
-    expect(pipeline.textContent).toContain("running");
-    expect(pipeline.textContent).toContain("done");
-    expect(screen.getByText("second goal")).toBeTruthy();
-    expect(screen.queryByLabelText("stages")).toBeNull();
-    expect(screen.queryByLabelText("reviewer agent")).toBeNull();
+    const a = api([two, other]);
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    const canvas = within(screen.getByRole("region", { name: "teams" }));
+    const list = within(await canvas.findByRole("list", { name: "team list" }));
+    expect(list.getAllByLabelText("pipeline")).toHaveLength(2);
+    const first = within(list.getByRole("listitem", { name: "team t1" }));
+    const second = within(list.getByRole("listitem", { name: "team t3" }));
+    const pipeline = within(first.getByRole("list", { name: "pipeline" }));
+    const roles = pipeline.getAllByRole("listitem").map((row) => row.textContent);
+    expect(roles).toEqual([
+      expect.stringContaining("planner"),
+      expect.stringContaining("coder"),
+      expect.stringContaining("tester"),
+      expect.stringContaining("reviewer"),
+    ]);
+    expect(roles[3]).toContain("running");
+    expect(roles[3]).toContain("done");
+    expect(second.getByText("second goal")).toBeTruthy();
+    expect(list.queryByLabelText("stages")).toBeNull();
+    expect(list.queryByLabelText("reviewer agent")).toBeNull();
+    await act(async () => fireEvent.click(first.getByRole("button", { name: "Stop team" })));
+    expect(a.stop).toHaveBeenCalledWith("t1");
+    expect(first.getByText("stopped")).toBeTruthy();
+    expect(first.queryByRole("button", { name: "Stop team" })).toBeNull();
+    expect(second.getByRole("button", { name: "Stop team" })).toBeTruthy();
   });
 
   it("opens only the focused team at detail, joined to its live card", async () => {
@@ -170,6 +188,60 @@ describe("TeamsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "focus team t3" }));
     expect(screen.queryByRole("button", { name: "Open coder session" })).toBeNull();
     expect(screen.getAllByLabelText("stages")).toHaveLength(1);
+  });
+
+  it("keeps parallel reviewer details and session links attached to their own stages", async () => {
+    const open = vi.fn();
+    const reviewers = team({
+      stages: [
+        {
+          role: "reviewer",
+          agent: "claude",
+          model: "claude-opus-5-5",
+          sessionId: "r1",
+          state: "running",
+        },
+        { role: "reviewer", agent: "codex", model: null, sessionId: "r2", state: "done" },
+      ],
+    });
+    // Reverse the board order so joining by position would attach the wrong details.
+    const cards = new Map([
+      ["r2", card("r2", { step: "review complete" })],
+      ["r1", card("r1", { step: "reading diff", pendingApprovals: 1 })],
+    ]);
+    render(
+      <TeamsPanel
+        cwd="/repo"
+        api={api([reviewers])}
+        launcher={launcher}
+        every={60_000}
+        zoom={1}
+        cards={cards}
+        onOpenSession={open}
+      />,
+    );
+    const stages = within(await screen.findByLabelText("stages"));
+    const reviewerRows = stages
+      .getAllByRole("listitem")
+      .filter((row) => within(row).queryByRole("button", { name: "Open reviewer session" }));
+    expect(reviewerRows).toHaveLength(2);
+    const [firstRow, secondRow] = reviewerRows;
+    assert(firstRow && secondRow);
+    const first = within(firstRow);
+    const second = within(secondRow);
+    expect(first.getByText("claude · claude-opus-5-5")).toBeTruthy();
+    expect(first.getByText("(routed)")).toBeTruthy();
+    expect(first.getByText("stage running")).toBeTruthy();
+    expect(first.getByText("reading diff")).toBeTruthy();
+    expect(first.getByText(/1 approvals?/)).toBeTruthy();
+    expect(second.getByText("codex")).toBeTruthy();
+    expect(second.getByText("stage done")).toBeTruthy();
+    expect(second.getByText("review complete")).toBeTruthy();
+    expect(second.queryByText(/approvals/)).toBeNull();
+
+    fireEvent.click(first.getByRole("button", { name: "Open reviewer session" }));
+    fireEvent.click(second.getByRole("button", { name: "Open reviewer session" }));
+    expect(open.mock.calls).toEqual([["r1"], ["r2"]]);
   });
 
   it("asks to zoom and disables the buttons at the ends", async () => {
