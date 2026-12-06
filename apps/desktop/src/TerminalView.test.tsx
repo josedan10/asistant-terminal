@@ -74,6 +74,19 @@ describe("TerminalView", () => {
     expect(screen.getByRole("note").textContent).toBe("Session done.");
   });
 
+  it("an assisted session's terminal is the person's own shell, and takes keystrokes", async () => {
+    const term = fakeTerm();
+    const api = fakeApi();
+    render(<TerminalView sessionId="s1" api={api} create={async () => term} assisted />);
+    await act(async () => {});
+    act(() => api.send({ type: "attached", state: "waiting_input", input: true }));
+    expect(screen.getByRole("note").textContent).toContain("Your own shell");
+    term.type("ls\r");
+    expect(api.input).toHaveBeenCalledWith("s1", "ls\r");
+    act(() => api.send({ type: "exit", state: "done" }));
+    expect(screen.getByRole("note").textContent).toContain("Turn Assisted off and on again");
+  });
+
   it("structured sessions are read-only", async () => {
     const { term, api } = await mount();
     act(() => api.send({ type: "attached", state: "running", input: false }));

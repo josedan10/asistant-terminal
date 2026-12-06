@@ -95,6 +95,7 @@ Requests an agent can't be allowed to continue can only be denied.
 may carry env values, is never written to disk). Replying to a structured session was deferred (those agents run one turn per process). **Conversations (2026-12-06)**:
 Sessions started from the launcher (Claude Code, Codex and Grok) now wait in `waiting_input` after each turn and take a reply from the
 session detail (`sessions.reply`, on the same session: Claude Code and Codex resume the agent's own conversation in a new process, Grok takes another prompt on its open connection). PTY sessions already take input in the terminal tab.
+**Assisted mode (2026-12-06)**: a launch can be Assisted (or a waiting conversation switched to it from the session detail): the Terminal tab becomes the person's own shell in the session's folder, on its own scrollback and input and on this computer only, and the agent only reads, explains and suggests (shell and write tools denied in code for Claude Code, Codex and Grok). A selection from the terminal reaches the agent through the existing share path (`sessions.setAssisted`, `assisted` on `sessions.start` and on the card).
 **4C done**: the launcher. "New session" starts Claude Code, Codex or Grok in a project directory, by default in its
 own git worktree (`<ROOK_HOME>/worktrees/<id>` on a `rook/<id>` branch, made by rookd with a scrubbed `git`, hooks off).
 A failed start removes the worktree it just made; removing one later refuses uncommitted changes without an explicit

@@ -253,6 +253,7 @@ async fn running_sessions_get_resource_samples() {
             isolate: false,
             adapter: None,
             prompt: None,
+            assisted: false,
         })
         .await
         .unwrap();

@@ -12,6 +12,7 @@ function sharingFake() {
   const items = new Map<string, SharedItem[]>();
   const api: SharingApi = {
     setModel: vi.fn(async () => undefined),
+    setAssisted: vi.fn(async () => undefined),
     share: vi.fn(async (id: string, source: string, text: string) => {
       const list = [...(items.get(id) ?? []), { source, chars: text.length }];
       items.set(id, list);

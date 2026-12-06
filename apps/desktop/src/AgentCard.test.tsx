@@ -46,6 +46,22 @@ describe("AgentCard", () => {
     expect(el.textContent).toContain("1m 05s");
   });
 
+  it("marks an assisted session, and only that one", () => {
+    const store = storeWith(card("s1", { assisted: true }), card("s2"));
+    render(
+      <>
+        <AgentCard store={store} id="s1" />
+        <AgentCard store={store} id="s2" />
+      </>,
+    );
+    expect(
+      within(screen.getByRole("article", { name: "claude session s1" })).getByText("Assisted"),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByRole("article", { name: "claude session s2" })).queryByText("Assisted"),
+    ).toBeNull();
+  });
+
   it("finished sessions show their total time and errors", () => {
     const store = storeWith(
       card("s1", { state: "failed", createdAt: 0, updatedAt: 45_000, lastError: "boom" }),

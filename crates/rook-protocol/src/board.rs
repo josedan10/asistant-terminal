@@ -74,6 +74,11 @@ pub struct SessionCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub isolated: Option<bool>,
+    /// Assisted mode: the person works in a shell of their own beside the agent, and the agent
+    /// only reads, explains and suggests. Set while the session is live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub assisted: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_error: Option<String>,
@@ -127,6 +132,7 @@ impl SessionCard {
             rss_bytes: None,
             cpu_pct: None,
             isolated: None,
+            assisted: None,
             last_error: None,
             children: Vec::new(),
         }

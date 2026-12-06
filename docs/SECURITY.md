@@ -83,6 +83,16 @@ the Grok review. Enable at chatgpt.com/settings/code-review; trigger manually wi
 3. A clean environment: agents inherit only allowlisted env vars; credentials are injected per
    tool, never globally.
 
+## Assisted mode (the person's own shell)
+
+In an assisted session the Terminal tab is a real shell the person types into, so it is held to these rules:
+
+- **The shell exists only on this computer.** It runs under `rookd` on a PTY of its own. Its output and keystrokes are never sent to the agent, the timeline, the store, sync or the relay; the agent sees only a selection the person shares on purpose (`sessions.share`, which already refuses common credential markers).
+- **Nothing untrusted picks the program.** It is `$SHELL` from the daemon's cleaned environment when that is an absolute path to an executable file, else `/bin/sh`; it takes no arguments, and neither a prompt, a request nor the session's `env` can change it. Its environment is the cleaned one (no daemon secrets), and its folder is the session's own.
+- **The agent cannot use it, or its own shell.** Shell and write tools are removed for the agent in code (Claude Code `--disallowedTools`, Codex read-only sandbox, refused permission requests for Grok and Claude), regardless of policy rules or the inbox. Turning the mode on is only allowed between turns, so a running turn never keeps powers it should have lost.
+- **It ends with the session.** Stopping, killing, finishing or failing the session, or turning the mode off, stops the shell and everything it started.
+- **The desktop surface is unchanged.** Keystrokes use the existing `sessions.input` call, and the one new IPC command (`session_set_assisted`) is a thin relay of `sessions.setAssisted`; no capability, CSP or permission was widened.
+
 ## Security Watch bot
 
 An automated watcher that keeps the project current with vulnerabilities and guidance.

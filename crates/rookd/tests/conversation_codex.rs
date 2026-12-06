@@ -104,6 +104,7 @@ fn req(e: &Env, sandbox: Option<Sandbox>, extra: &[(&str, String)]) -> StartRequ
         isolate: true,
         adapter: Some(Adapter::Codex),
         prompt: None,
+        assisted: false,
     }
 }
 
@@ -312,4 +313,48 @@ async fn a_failed_codex_turn_ends_the_conversation_as_failed() {
         .await
         .unwrap();
     assert_eq!(waiting_or_ended(&e.m, &live.id).await, SessionState::Failed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assisted_codex_runs_read_only_even_if_it_was_started_with_write_access() {
+    let e = env();
+    let mut request = conv_req(&e, Some(Sandbox::WorkspaceWrite));
+    request.assisted = true;
+    let live = e.m.start_conversation(request).await.unwrap();
+    assert_eq!(
+        waiting_or_ended(&e.m, &live.id).await,
+        SessionState::WaitingInput
+    );
+    let first = argv(&e, 0);
+    let at = first.iter().position(|a| a == "--sandbox").unwrap();
+    assert_eq!(first[at + 1], "read-only", "{first:?}");
+
+    e.m.reply(&live.id, "go on").await.unwrap();
+    assert_eq!(
+        waiting_or_ended(&e.m, &live.id).await,
+        SessionState::WaitingInput
+    );
+    let second = argv(&e, 1);
+    assert!(
+        second.contains(&"sandbox_mode=\"read-only\"".to_string()),
+        "{second:?}"
+    );
+    assert!(
+        !second.iter().any(|a| a.contains("workspace-write")),
+        "{second:?}"
+    );
+
+    // Back to working: the sandbox it was started with returns, nothing was lost.
+    e.m.set_assisted(&live.id, false).await.unwrap();
+    e.m.reply(&live.id, "now edit").await.unwrap();
+    assert_eq!(
+        waiting_or_ended(&e.m, &live.id).await,
+        SessionState::WaitingInput
+    );
+    let third = argv(&e, 2);
+    assert!(
+        third.contains(&"sandbox_mode=\"workspace-write\"".to_string()),
+        "{third:?}"
+    );
+    e.m.stop(&live.id).await.ok();
 }
