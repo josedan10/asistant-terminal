@@ -17,7 +17,8 @@ export function ConversationControls({
 }: {
   id: string;
   agent: string;
-  version: number;
+  /** Changes whenever the shared list may have changed, so it is read again. */
+  version: number | string;
   sharing?: SharingApi;
   launcher?: Pick<LauncherApi, "models">;
 }) {

@@ -22,6 +22,7 @@ export function TerminalView({
   create = loadXterm,
   shareTargets,
   onShare,
+  selectionRef,
 }: {
   sessionId: string;
   api?: TerminalApi;
@@ -29,6 +30,8 @@ export function TerminalView({
   /** Conversations a selection can be shared into. */
   shareTargets?: ShareTarget[];
   onShare?: (targetId: string, text: string) => Promise<void>;
+  /** Filled with a reader of the terminal's selection while it is mounted (for ⌘L). */
+  selectionRef?: { current: (() => string) | null };
 }) {
   const box = useRef<HTMLElement>(null);
   const term = useRef<TermHandle | null>(null);
@@ -69,6 +72,7 @@ export function TerminalView({
         return;
       }
       term.current = t;
+      if (selectionRef) selectionRef.current = () => t.selection?.() ?? "";
       t.open(box.current);
       t.fit();
       if (typeof ResizeObserver !== "undefined") {
@@ -111,8 +115,9 @@ export function TerminalView({
       void api.detach(sessionId).catch(() => undefined);
       term.current?.dispose();
       term.current = null;
+      if (selectionRef) selectionRef.current = null;
     };
-  }, [sessionId, api, create]);
+  }, [sessionId, api, create, selectionRef]);
 
   const note =
     error ??

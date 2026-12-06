@@ -368,6 +368,13 @@ describe("App", () => {
     expect(screen.getByRole("dialog", { name: "keyboard shortcuts" })).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "keyboard shortcuts" })).toBeNull();
+
+    // The keys are also one click away, and list ⌘L under Chat.
+    fireEvent.click(screen.getByRole("button", { name: "show keyboard shortcuts" }));
+    const keysDialog = screen.getByRole("dialog", { name: "keyboard shortcuts" });
+    expect(keysDialog.querySelector('[aria-label="Chat"]')?.textContent).toContain("⌘L");
+    fireEvent.click(screen.getByRole("button", { name: "close keys" }));
+    expect(screen.queryByRole("dialog", { name: "keyboard shortcuts" })).toBeNull();
   });
 
   it("keeps the session list narrow so the chat can use the rest of the window", async () => {

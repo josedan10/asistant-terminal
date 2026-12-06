@@ -13,6 +13,7 @@ export interface Actions {
   newSession(): void;
   reviewApprovals(): void;
   showBoard(): void;
+  showShortcuts(): void;
 }
 
 /**
@@ -58,6 +59,7 @@ export function buildCommands(
     out.push({ id: "approvals", label: "Review next approval", run: actions.reviewApprovals });
   }
   out.push({ id: "board", label: "Show board and plans", run: actions.showBoard });
+  out.push({ id: "keys", label: "Show keyboard shortcuts", run: actions.showShortcuts });
   roots.sort((a, b) => b.updatedAt - a.updatedAt);
   for (const c of roots) {
     const what = `${c.agent}: ${c.task ?? c.id}`;
