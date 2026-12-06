@@ -45,3 +45,29 @@ export function loadPane(storage: Pick<Storage, "getItem"> = localStorage): numb
 export function savePane(width: number, storage: Pick<Storage, "setItem"> = localStorage): void {
   storage.setItem(PANE_KEY, String(clampPane(width)));
 }
+
+/** How much of each team the canvas shows: 0 is one row per team, 1 opens the focused team. */
+export const ZOOM_DEFAULT = 0;
+export const ZOOM_MIN = 0;
+export const ZOOM_MAX = 1;
+
+export function clampZoom(step: number): number {
+  if (!Number.isFinite(step)) return ZOOM_DEFAULT;
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(step)));
+}
+
+const ZOOM_KEY = "rook.teamsZoom";
+
+export function loadZoom(storage: Pick<Storage, "getItem"> = localStorage): number {
+  try {
+    const raw = storage.getItem(ZOOM_KEY);
+    if (raw === null || raw.trim() === "") return ZOOM_DEFAULT;
+    return clampZoom(Number(raw));
+  } catch {
+    return ZOOM_DEFAULT;
+  }
+}
+
+export function saveZoom(step: number, storage: Pick<Storage, "setItem"> = localStorage): void {
+  storage.setItem(ZOOM_KEY, String(clampZoom(step)));
+}

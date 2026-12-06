@@ -34,6 +34,10 @@ export const GROUPS: { title: string; rows: [string, string][] }[] = [
     ],
   },
   {
+    title: "Teams",
+    rows: [["+  -", "Zoom the teams canvas in and out"]],
+  },
+  {
     title: "Anywhere",
     rows: [
       ["⌘K", "Command bar"],

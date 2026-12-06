@@ -27,12 +27,15 @@ import { ended } from "./format.ts";
 import { InteractionSettings } from "./InteractionSettings.tsx";
 import {
   clampPane,
+  clampZoom,
   loadInteraction,
   loadPane,
+  loadZoom,
   PANE_MAX,
   PANE_MIN,
   saveInteraction,
   savePane,
+  saveZoom,
 } from "./interaction.ts";
 import { type Action, EMPTY_KEYS, isActivatable, isTypingTarget, reduceKey } from "./keys.ts";
 import { Launcher } from "./Launcher.tsx";
@@ -122,6 +125,7 @@ export function App({
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
   const [mouse, setMouse] = useState(() => loadInteraction().mouse);
   const [pane, setPane] = useState(() => loadPane());
+  const [zoom, setZoom] = useState(() => loadZoom());
   const [help, setHelp] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const [focus, setFocus] = useState<"sessions" | "main">("sessions");
@@ -165,6 +169,12 @@ export function App({
     if (id) setCursor(id);
     setSelected(id);
   };
+  const zoomBy = (by: number) =>
+    setZoom((cur) => {
+      const next = clampZoom(cur + by);
+      saveZoom(next);
+      return next;
+    });
   const runKey = (action: Action) => {
     if (action.type === "cycle-pane") {
       setFocus((cur) => (cur === "sessions" ? "main" : "sessions"));
@@ -183,6 +193,7 @@ export function App({
       setLaunching(false);
       setBarOpen(false);
     } else if (action.type === "help") setHelp((open) => !open);
+    else if (action.type === "canvas-zoom") zoomBy(action.by);
     else if (focus === "main" && action.type !== "open") {
       // j, k, gg, G and paging drive whatever the main region shows.
       if (!mainBus.current?.(action)) scrollFor(plansScroll.current, action);
@@ -342,27 +353,40 @@ export function App({
         }
         chat={
           <MainFocusContext.Provider value={mainFocus}>
-            {selected ? (
-              <SessionDetail
-                key={selected}
-                onTab={setTab}
-                store={store}
-                id={selected}
-                onClose={() => setSelected(null)}
-                onOpen={(id) => {
-                  setCursor(id);
-                  setSelected(id);
-                }}
-                controls={controls}
-                fetcher={timelineFetcher}
-                loadDirectories={loadDirectories}
-              />
-            ) : (
-              <div ref={plansScroll} className="overflow-auto">
-                <PlansPanel fetcher={plansFetcher} />
-                <TeamsPanel cwd={cwd} />
+            <div className="flex min-h-0 flex-1 flex-col gap-2">
+              <div
+                ref={plansScroll}
+                className={selected ? "max-h-[45%] shrink-0 overflow-auto" : "overflow-auto"}
+              >
+                {!selected && <PlansPanel fetcher={plansFetcher} />}
+                <TeamsPanel
+                  cwd={cwd}
+                  cards={cards}
+                  zoom={zoom}
+                  onZoom={zoomBy}
+                  onOpenSession={(id) => {
+                    setCursor(id);
+                    setSelected(id);
+                  }}
+                />
               </div>
-            )}
+              {selected && (
+                <SessionDetail
+                  key={selected}
+                  onTab={setTab}
+                  store={store}
+                  id={selected}
+                  onClose={() => setSelected(null)}
+                  onOpen={(id) => {
+                    setCursor(id);
+                    setSelected(id);
+                  }}
+                  controls={controls}
+                  fetcher={timelineFetcher}
+                  loadDirectories={loadDirectories}
+                />
+              )}
+            </div>
           </MainFocusContext.Provider>
         }
       />

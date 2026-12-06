@@ -77,4 +77,13 @@ describe("reduceKey", () => {
     expect(reduceKey(EMPTY_KEYS, key("Control"), 0).action).toEqual({ type: "idle" });
     expect(reduceKey(EMPTY_KEYS, key("?"), 0).action).toEqual({ type: "help" });
   });
+
+  it("zooms the teams canvas with + and = in and - out, and keeps Ctrl-w - for agent zoom", () => {
+    expect(reduceKey(EMPTY_KEYS, key("+"), 0).action).toEqual({ type: "canvas-zoom", by: 1 });
+    expect(reduceKey(EMPTY_KEYS, key("="), 0).action).toEqual({ type: "canvas-zoom", by: 1 });
+    expect(reduceKey(EMPTY_KEYS, key("-"), 0).action).toEqual({ type: "canvas-zoom", by: -1 });
+    const w = reduceKey(EMPTY_KEYS, key("w", { ctrl: true }), 0);
+    expect(reduceKey(w.state, key("-"), 10).action).toEqual({ type: "zoom", to: "out" });
+    expect(reduceKey(w.state, key("="), 10).action).toEqual({ type: "zoom", to: "board" });
+  });
 });

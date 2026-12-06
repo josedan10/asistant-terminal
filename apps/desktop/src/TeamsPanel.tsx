@@ -1,4 +1,7 @@
+import type { SessionCard } from "@rook/protocol";
 import { type FormEvent, useEffect, useState } from "react";
+import { tokens } from "./format.ts";
+import { clampZoom, ZOOM_MAX, ZOOM_MIN } from "./interaction.ts";
 import {
   type AdapterId,
   type LauncherApi,
@@ -9,6 +12,7 @@ import {
 import {
   STAGE_AGENTS,
   STAGE_ROLES,
+  type Stage,
   type StageRole,
   type Team,
   type TeamsApi,
@@ -16,9 +20,10 @@ import {
 } from "./teams.ts";
 
 const ENDED = new Set(["done", "failed", "stopped"]);
+const NO_CARDS: ReadonlyMap<string, SessionCard> = new Map();
 
 /**
- * Teams of agents on one goal: start one in the current project, see who takes each role, switch
+ * Every team of agents on one zoomable canvas: start one in the current project, see who takes each role, switch
  * an agent or model for a role that has not started, and stop a team. Lists refresh on a timer;
  * a list that cannot be read keeps the last one, and only a person's action shows an error.
  */
@@ -27,18 +32,32 @@ export function TeamsPanel({
   api = tauriTeams,
   launcher = tauriLauncher,
   every = 2000,
+  cards = NO_CARDS,
+  zoom = ZOOM_MIN,
+  onZoom,
+  onOpenSession,
 }: {
   /** The project a new team works in (a git repository). */
   cwd: string;
   api?: TeamsApi;
   launcher?: Pick<LauncherApi, "models">;
   every?: number;
+  /** The live board, to show each stage's session next to it. */
+  cards?: ReadonlyMap<string, SessionCard>;
+  /** 0 is one row per team; 1 opens the focused team in place. */
+  zoom?: number;
+  onZoom?: (by: 1 | -1) => void;
+  /** Open a stage's session. The canvas stays on screen. */
+  onOpenSession?: (sessionId: string) => void;
 }) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [models, setModels] = useState<Models>(NO_MODELS);
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [focus, setFocus] = useState<string | null>(null);
+  const level = clampZoom(zoom);
+  const focused = teams.find((t) => t.id === focus)?.id ?? teams[0]?.id ?? null;
 
   useEffect(() => {
     let gone = false;
@@ -84,6 +103,7 @@ export function TeamsPanel({
     try {
       const team = await api.start(goal.trim(), cwd);
       setTeams((cur) => [team, ...cur]);
+      setFocus(team.id);
       setGoal("");
     } catch (err) {
       setError(String(err));
@@ -94,7 +114,30 @@ export function TeamsPanel({
 
   return (
     <section aria-label="teams" className="flex flex-col gap-3 p-4">
-      <h2 className="font-hud text-[11px] tracking-[0.2em] text-hud-cyan">TEAMS</h2>
+      <header className="flex items-center gap-2">
+        <h2 className="font-hud text-[11px] tracking-[0.2em] text-hud-cyan">TEAMS</h2>
+        <span className="ml-auto flex items-center gap-1 text-xs text-hud-dim">
+          <button
+            type="button"
+            aria-label="zoom out"
+            disabled={level <= ZOOM_MIN}
+            onClick={() => onZoom?.(-1)}
+            className="border border-hud-line px-1.5 hover:text-hud-ice disabled:opacity-40"
+          >
+            −
+          </button>
+          <span>{level >= 1 ? "detail" : "overview"}</span>
+          <button
+            type="button"
+            aria-label="zoom in"
+            disabled={level >= ZOOM_MAX}
+            onClick={() => onZoom?.(1)}
+            className="border border-hud-line px-1.5 hover:text-hud-ice disabled:opacity-40"
+          >
+            +
+          </button>
+        </span>
+      </header>
       <form aria-label="start team" onSubmit={(e) => void start(e)} className="flex flex-col gap-1">
         <textarea
           aria-label="team goal"
@@ -133,6 +176,10 @@ export function TeamsPanel({
               key={team.id}
               team={team}
               models={models}
+              cards={cards}
+              detail={level >= 1 && team.id === focused}
+              onFocus={() => setFocus(team.id)}
+              onOpenSession={onOpenSession}
               onRole={(role, agent, model) =>
                 void act(() => api.setRole(team.id, role, agent, model))
               }
@@ -148,11 +195,19 @@ export function TeamsPanel({
 function TeamCard({
   team,
   models,
+  cards,
+  detail,
+  onFocus,
+  onOpenSession,
   onRole,
   onStop,
 }: {
   team: Team;
   models: Models;
+  cards: ReadonlyMap<string, SessionCard>;
+  detail: boolean;
+  onFocus: () => void;
+  onOpenSession?: (sessionId: string) => void;
   onRole: (role: StageRole, agent: string | null, model: string | null) => void;
   onStop: () => void;
 }) {
@@ -166,7 +221,15 @@ function TeamCard({
         <span className="font-hud text-[10px] tracking-[0.15em] text-hud-gold uppercase">
           {team.status}
         </span>
-        <span className="truncate text-hud-ice">{team.goal}</span>
+        <button
+          type="button"
+          aria-label={`focus team ${team.id}`}
+          aria-pressed={detail}
+          onClick={onFocus}
+          className="truncate text-left text-hud-ice hover:text-hud-cyan"
+        >
+          {team.goal}
+        </button>
         {!ended && (
           <button
             type="button"
@@ -177,42 +240,84 @@ function TeamCard({
           </button>
         )}
       </header>
-      <p className="text-xs text-hud-dim">
-        {team.profile} profile · {team.reason}
-      </p>
       {team.detail && <p className="text-xs text-hud-gold">{team.detail}</p>}
-      <ol aria-label="stages" className="mt-2 flex flex-col gap-1">
-        {STAGE_ROLES.map((role) => (
-          <RoleRow
-            key={role}
-            role={role}
-            team={team}
-            models={models}
-            locked={ended || team.stages.some((s) => s.role === role)}
-            onRole={onRole}
-          />
-        ))}
-      </ol>
+      {detail ? (
+        <>
+          <p className="text-xs text-hud-dim">
+            {team.profile} profile · {team.reason}
+          </p>
+          <ol aria-label="stages" className="mt-2 flex flex-col gap-1">
+            {STAGE_ROLES.map((role) => (
+              <RoleRows
+                key={role}
+                role={role}
+                team={team}
+                models={models}
+                cards={cards}
+                locked={ended}
+                onOpenSession={onOpenSession}
+                onRole={onRole}
+              />
+            ))}
+          </ol>
+        </>
+      ) : (
+        <ol aria-label="pipeline" className="mt-1 flex flex-wrap items-center gap-1 text-xs">
+          {STAGE_ROLES.map((role) => {
+            const stages = team.stages.filter((s) => s.role === role);
+            const line = team.roles.find((l) => l.role === role);
+            return (
+              <li key={role} className="flex items-center gap-1 text-hud-dim">
+                <span className="font-hud text-[10px] tracking-[0.15em] text-hud-cyan uppercase">
+                  {role}
+                </span>
+                {stages.length > 0
+                  ? stages.map((s, i) => (
+                      // A role can have several stages (reviewers run side by side).
+                      // biome-ignore lint/suspicious/noArrayIndexKey: stages have no id
+                      <span key={i} className="text-hud-ice">
+                        {s.state}
+                      </span>
+                    ))
+                  : (line?.agent ?? "no candidate")}
+              </li>
+            );
+          })}
+        </ol>
+      )}
     </li>
   );
 }
 
-function RoleRow({
+function RoleRows({
   role,
   team,
   models,
+  cards,
   locked,
+  onOpenSession,
   onRole,
 }: {
   role: StageRole;
   team: Team;
   models: Models;
+  cards: ReadonlyMap<string, SessionCard>;
   locked: boolean;
+  onOpenSession?: (sessionId: string) => void;
   onRole: (role: StageRole, agent: string | null, model: string | null) => void;
 }) {
-  const lines = team.roles.filter((l) => l.role === role);
-  const line = lines[0];
-  const stage = team.stages.find((s) => s.role === role);
+  const line = team.roles.find((l) => l.role === role);
+  const stages = team.stages.filter((s) => s.role === role);
+  if (stages.length > 0) {
+    return (
+      <>
+        {stages.map((stage, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: stages have no id
+          <StageRow key={i} stage={stage} line={line} cards={cards} onOpenSession={onOpenSession} />
+        ))}
+      </>
+    );
+  }
   const agent = line?.agent ?? null;
   const model = line?.model ?? null;
   const choices: AdapterId[] = [...STAGE_AGENTS];
@@ -226,7 +331,6 @@ function RoleRow({
         {model ? ` · ${model}` : ""}
       </span>
       {line && <span className="text-hud-dim">({line.source})</span>}
-      {stage && <span className="text-hud-dim">stage {stage.state}</span>}
       {!locked && (
         <>
           <select
@@ -258,6 +362,51 @@ function RoleRow({
             </select>
           )}
         </>
+      )}
+    </li>
+  );
+}
+
+function StageRow({
+  stage,
+  line,
+  cards,
+  onOpenSession,
+}: {
+  stage: Stage;
+  line: Team["roles"][number] | undefined;
+  cards: ReadonlyMap<string, SessionCard>;
+  onOpenSession?: (sessionId: string) => void;
+}) {
+  const card = stage.sessionId ? cards.get(stage.sessionId) : undefined;
+  return (
+    <li className="flex flex-wrap items-center gap-2 text-xs">
+      <span className="w-16 font-hud text-[10px] tracking-[0.15em] text-hud-cyan uppercase">
+        {stage.role}
+      </span>
+      <span className="text-hud-ice">
+        {stage.agent}
+        {stage.model ? ` · ${stage.model}` : ""}
+      </span>
+      {line && <span className="text-hud-dim">({line.source})</span>}
+      <span className="text-hud-dim">stage {stage.state}</span>
+      {card?.step && <span className="truncate text-sky-300">{card.step}</span>}
+      {card && (
+        <span className="text-hud-dim">
+          {tokens(card.tokens.input)} in · {tokens(card.tokens.output)} out
+        </span>
+      )}
+      {card && card.pendingApprovals > 0 && (
+        <span className="text-hud-gold">{card.pendingApprovals} approvals</span>
+      )}
+      {stage.sessionId && onOpenSession && (
+        <button
+          type="button"
+          onClick={() => onOpenSession(stage.sessionId as string)}
+          className="ml-auto text-hud-cyan hover:underline"
+        >
+          Open {stage.role} session
+        </button>
       )}
     </li>
   );

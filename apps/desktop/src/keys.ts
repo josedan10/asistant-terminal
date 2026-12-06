@@ -26,6 +26,7 @@ export type Action =
   | { type: "cycle-pane" }
   | { type: "page"; by: number }
   | { type: "zoom"; to: "in" | "out" | "board" }
+  | { type: "canvas-zoom"; by: 1 | -1 }
   | { type: "help" };
 
 export interface KeyResult {
@@ -122,6 +123,9 @@ export function reduceKey(prev: KeyState, input: KeyInput, now: number): KeyResu
   if ((input.key === "h" || input.key === "Escape" || input.key === "ArrowLeft") && !input.ctrl) {
     return done({ type: "close" }, now);
   }
+  if ((input.key === "+" || input.key === "=") && !input.ctrl)
+    return done({ type: "canvas-zoom", by: 1 }, now);
+  if (input.key === "-" && !input.ctrl) return done({ type: "canvas-zoom", by: -1 }, now);
   if (input.key === "?" && !input.ctrl) return done({ type: "help" }, now);
 
   return idle(state.count || state.prefix ? cleared(now) : state);
