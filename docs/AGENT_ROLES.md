@@ -88,6 +88,21 @@ Profiles are data: edit `config/agent-roles.json`, run `just audit` (or the `age
 the validator tells you if a change breaks a rule. Add profiles freely; `defaultProfile` stays
 `balanced` unless deliberately changed.
 
+## Rook's implementation
+
+`rookd` routes with `crates/rookd/src/routing.rs`, a port of `resolveRoles()` that also reports
+why each skipped candidate was not used. Three additions to the rules above:
+
+- **Runnable agents only.** A candidate without a structured adapter (`claude`, `codex`, `grok`
+  today) is skipped with "no structured adapter for cursor yet".
+- **Complexity.** A task with complexity `high` gets the `hard` tag; `low` and `standard` change nothing.
+- **Your own profiles.** A file at `$ROOK_HOME/agent-roles.json` replaces the shipped profiles. It is
+  checked against the same rules on every use, and a file that does not pass is an error, not a
+  silent fallback. `teams.plan` shows the routing a task would get before anything starts.
+
+Capacity comes from the Claude and Codex plan windows the store keeps. Grok and the other agents
+expose none, so they are never switched away by a window.
+
 ## Open items
 
 - Plan windows for Grok, Cursor and Antigravity aren't exposed; Phase 2+ adapters count tokens per role

@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+import { parseTeam, parseTeams } from "./teams.ts";
+
+const team = {
+  id: "t1",
+  goal: "add subtract",
+  profile: "balanced",
+  reason: "default",
+  status: "deferred",
+  detail: "no reviewer candidate can take this now",
+  worktree: "/wt",
+  stages: [{ role: "planner", agent: "claude", model: null, sessionId: "s1", state: "done" }],
+  roles: [
+    { role: "planner", agent: "claude", model: null, source: "routed", reason: null },
+    { role: "reviewer", agent: null, model: null, source: "unrouted", reason: "same vendor" },
+  ],
+};
+
+describe("parseTeam", () => {
+  it("reads a team the daemon sent", () => {
+    const t = parseTeam(team);
+    expect(t?.status).toBe("deferred");
+    expect(t?.roles[1]).toEqual({
+      role: "reviewer",
+      agent: null,
+      model: null,
+      source: "unrouted",
+      reason: "same vendor",
+    });
+    expect(t?.stages[0]?.sessionId).toBe("s1");
+  });
+
+  it("refuses a team with an unknown status or role, and drops bad lines", () => {
+    expect(parseTeam({ ...team, status: "exploded" })).toBeNull();
+    expect(parseTeam({ ...team, roles: "x" })).toBeNull();
+    const t = parseTeam({
+      ...team,
+      roles: [{ role: "orchestrator", agent: "x", source: "routed" }],
+    });
+    expect(t?.roles).toEqual([]);
+  });
+
+  it("parses a list and skips what is not a team", () => {
+    expect(parseTeams([team, 3, null]).map((t) => t.id)).toEqual(["t1"]);
+    expect(parseTeams({})).toEqual([]);
+  });
+});

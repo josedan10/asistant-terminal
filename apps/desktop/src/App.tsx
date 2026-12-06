@@ -45,6 +45,7 @@ import { SessionDetail } from "./SessionDetail.tsx";
 import { ShortcutHelp } from "./ShortcutHelp.tsx";
 import { SyncSettings } from "./SyncSettings.tsx";
 import type { SyncApi } from "./sync.ts";
+import { TeamsPanel } from "./TeamsPanel.tsx";
 import type { FetchPage } from "./timeline.ts";
 
 function StatusLine({ store }: { store: BoardStore }) {
@@ -318,6 +319,7 @@ export function App({
           ) : (
             <div className="overflow-auto">
               <PlansPanel fetcher={plansFetcher} />
+              <TeamsPanel cwd={cwd} />
             </div>
           )
         }

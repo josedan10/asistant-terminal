@@ -103,6 +103,9 @@ CREATE TABLE remote_audit (
     // How a conversation continues (JSON, see `sessions::Continuation`), so a reply can resume it
     // after the daemon restarts. NULL for sessions that cannot be resumed.
     "ALTER TABLE sessions ADD COLUMN continuation TEXT;",
+    // How a session was started (JSON, see `sessions::Recipe`), so `sessions.restart` can run it
+    // again after the daemon restarts. NULL for sessions started before this was kept.
+    "ALTER TABLE sessions ADD COLUMN recipe TEXT;",
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -213,6 +216,14 @@ fn open_rw(path: &Path) -> Result<Connection, StoreError> {
 enum Cmd {
     Append(Box<AgentEvent>, oneshot::Sender<Result<i64, StoreError>>),
     Continuation(String, String, oneshot::Sender<Result<(), StoreError>>),
+    /// Session id, agent, time, and the recipe (JSON). Creates the session row when it is new.
+    Recipe(
+        String,
+        AgentKind,
+        i64,
+        String,
+        oneshot::Sender<Result<(), StoreError>>,
+    ),
     Audit(Box<AuditEntry>, oneshot::Sender<Result<i64, StoreError>>),
     Plan(
         Box<PlanUsageSnapshot>,
@@ -321,6 +332,42 @@ impl Store {
             .send(Cmd::Continuation(session_id, json, reply))
             .map_err(|_| StoreError::Closed)?;
         rx.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// Store how a session was started (JSON) under its id. Called before the session's first
+    /// event, so the row may not exist yet: it is created here, as the event path would create it.
+    pub async fn set_recipe(
+        &self,
+        session_id: String,
+        agent: AgentKind,
+        ts: i64,
+        json: String,
+    ) -> Result<(), StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Cmd::Recipe(session_id, agent, ts, json, reply))
+            .map_err(|_| StoreError::Closed)?;
+        rx.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// A session's state and stored recipe; `None` when the store has no such session.
+    pub fn recipe(&self, session_id: &str) -> Result<Option<(String, Option<String>)>, StoreError> {
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare("SELECT state, recipe FROM sessions WHERE id = ?1")?;
+        let row = stmt
+            .query_row(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(row)
+    }
+
+    pub async fn recipe_async(
+        &self,
+        session_id: String,
+    ) -> Result<Option<(String, Option<String>)>, StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.recipe(&session_id))
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
     }
 
     /// A session's state and stored continuation; `None` when the store has no such session.
@@ -868,6 +915,21 @@ fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, prices: PriceTable
                     )
                     .map(|_| ())
                     .map_err(StoreError::from);
+                let _ = reply.send(result);
+            }
+            Cmd::Recipe(session_id, agent, ts, json, reply) => {
+                let result = wire_name(&agent)
+                    .map_err(StoreError::from)
+                    .and_then(|agent| {
+                        conn.execute(
+                            "INSERT INTO sessions (id, agent, state, created_at, updated_at, recipe)
+                             VALUES (?1, ?2, 'running', ?3, ?3, ?4)
+                             ON CONFLICT(id) DO UPDATE SET recipe = excluded.recipe",
+                            params![session_id, agent, ts, json],
+                        )
+                        .map(|_| ())
+                        .map_err(StoreError::from)
+                    });
                 let _ = reply.send(result);
             }
             Cmd::Audit(entry, reply) => {

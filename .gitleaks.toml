@@ -1,3 +1,9 @@
 # gitleaks config: default rules. Each [[allowlists]] entry MUST have a description with "review-by: YYYY-MM-DD".
 [extend]
 useDefault = true
+
+# A fake AWS key the secret guard test used before it was rewritten. It stays in the history of
+# the PR branch (commit bac9089), so the scan of that range reports it.
+[allowlist]
+description = "fake AWS key in an old test commit; review-by: 2027-06-01"
+regexes = ['AKIA1234567890[A-F]{6}']

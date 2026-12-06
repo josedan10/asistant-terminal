@@ -22,9 +22,11 @@ use crate::approvals::ApprovalError;
 use crate::b64;
 use crate::board_feed;
 use crate::bus::Bus;
+use crate::routing::{Complexity, Role};
 use crate::sessions::{Adapter, Attach, Manager, RefreshError, SessionError, StartRequest};
 use crate::store::Scope;
 use crate::sync::service::{SyncError, SyncService};
+use crate::teams::{TeamError, TeamRequest, Teams};
 use crate::worktrees::WorktreeError;
 
 pub const PARSE_ERROR: i64 = -32700;
@@ -40,6 +42,7 @@ pub const UNKNOWN_SESSION: i64 = -32012;
 pub const NOT_RUNNING: i64 = -32013;
 pub const UNKNOWN_APPROVAL: i64 = -32014;
 pub const UNKNOWN_WORKTREE: i64 = -32015;
+pub const UNKNOWN_TEAM: i64 = -32016;
 
 pub const MAX_TAIL: u32 = 500;
 
@@ -50,6 +53,8 @@ pub struct Ctx {
     pub sessions: Arc<Manager>,
     /// Syncing to the relay (`sync.*`); `None` where the daemon does not offer it (tests).
     pub sync: Option<Arc<SyncService>>,
+    /// Teams of agents working on one goal (`teams.*`).
+    pub teams: Arc<Teams>,
 }
 
 /// Per-connection state. `outbox` carries responses and notifications (attached output) to the
@@ -177,6 +182,73 @@ struct StartParams {
     /// A structured Claude Code session that continues across turns (`sessions.reply`).
     #[serde(default)]
     conversation: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetModelParams {
+    session_id: String,
+    /// `null` returns the conversation to the agent's default model.
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ShareParams {
+    session_id: String,
+    /// Where the text came from, as the person sees it.
+    source: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionIdParams {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamPlanParams {
+    #[serde(default)]
+    tags: Vec<String>,
+    complexity: Option<Complexity>,
+    profile: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamStartParams {
+    goal: String,
+    cwd: PathBuf,
+    #[serde(default)]
+    tags: Vec<String>,
+    complexity: Option<Complexity>,
+    profile: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamIdParams {
+    team_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamRoleParams {
+    team_id: String,
+    role: Role,
+    /// `null` goes back to the routed choice for the role.
+    agent: Option<String>,
+    model: Option<String>,
+}
+
+fn team_error(e: TeamError) -> RpcError {
+    let code = match &e {
+        TeamError::Unknown(_) => UNKNOWN_TEAM,
+        TeamError::Invalid(_) | TeamError::Worktree(_) => INVALID_PARAMS,
+    };
+    RpcError::new(code, e.to_string())
 }
 
 #[derive(Deserialize)]
@@ -374,7 +446,10 @@ fn session_error(e: SessionError) -> RpcError {
         | SessionError::NoInput(_)
         | SessionError::NoConversation(_)
         | SessionError::NotWaiting(_) => NOT_RUNNING,
-        SessionError::StillRunning(_) => INVALID_PARAMS,
+        SessionError::StillRunning(_)
+        | SessionError::NoRecipe(_)
+        | SessionError::NoModel(_)
+        | SessionError::Shared(_) => INVALID_PARAMS,
         SessionError::Env(_) => INVALID_PARAMS,
         SessionError::Spawn(_)
         | SessionError::Io(_)
@@ -770,6 +845,79 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
             sync_service(ctx)?.disable().await.map_err(sync_error)?;
             Ok(json!({ "ok": true }))
         }
+        "teams.plan" => {
+            let TeamPlanParams {
+                tags,
+                complexity,
+                profile,
+            } = params(p)?;
+            let resolution = ctx
+                .teams
+                .plan(&tags, complexity, profile.as_deref())
+                .await
+                .map_err(team_error)?;
+            Ok(serde_json::to_value(resolution).unwrap_or_default())
+        }
+        "teams.start" => {
+            let TeamStartParams {
+                goal,
+                cwd,
+                tags,
+                complexity,
+                profile,
+            } = params(p)?;
+            if goal.trim().is_empty() || goal.chars().count() > 4_000 {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "goal must be 1 to 4000 characters",
+                ));
+            }
+            if !cwd.is_absolute() {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "cwd must be an absolute path",
+                ));
+            }
+            let team = ctx
+                .teams
+                .start(TeamRequest {
+                    goal,
+                    repo: cwd,
+                    tags,
+                    complexity,
+                    profile,
+                })
+                .await
+                .map_err(team_error)?;
+            Ok(serde_json::to_value(team).unwrap_or_default())
+        }
+        "teams.get" => {
+            let TeamIdParams { team_id } = params(p)?;
+            let team = ctx.teams.get(&team_id).map_err(team_error)?;
+            Ok(serde_json::to_value(team).unwrap_or_default())
+        }
+        "teams.list" => {
+            let NoParams {} = params(p)?;
+            Ok(serde_json::to_value(ctx.teams.list()).unwrap_or_default())
+        }
+        "teams.setRole" => {
+            let TeamRoleParams {
+                team_id,
+                role,
+                agent,
+                model,
+            } = params(p)?;
+            let team = ctx
+                .teams
+                .set_role(&team_id, role, agent, model)
+                .map_err(team_error)?;
+            Ok(serde_json::to_value(team).unwrap_or_default())
+        }
+        "teams.stop" => {
+            let TeamIdParams { team_id } = params(p)?;
+            let team = ctx.teams.stop(&team_id).await.map_err(team_error)?;
+            Ok(serde_json::to_value(team).unwrap_or_default())
+        }
         "sync.status" => {
             let NoParams {} = params(p)?;
             Ok(serde_json::to_value(sync_service(ctx)?.status()).unwrap_or_default())
@@ -870,6 +1018,55 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .await
                 .map_err(session_error)?;
             Ok(json!({ "sessionId": live.id }))
+        }
+        "sessions.setModel" => {
+            let SetModelParams { session_id, model } = params(p)?;
+            if model.as_deref().is_some_and(|m| !valid_model(m)) {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "model must be an id like claude-sonnet-5-5",
+                ));
+            }
+            ctx.sessions
+                .set_model(&session_id, model.clone())
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "sessionId": session_id, "model": model }))
+        }
+        "sessions.share" => {
+            let ShareParams {
+                session_id,
+                source,
+                text,
+            } = params(p)?;
+            let pending = ctx
+                .sessions
+                .share(&session_id, &source, &text)
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "sessionId": session_id, "pending": pending }))
+        }
+        "sessions.shared" => {
+            let SessionIdParams { session_id } = params(p)?;
+            let items = ctx
+                .sessions
+                .shared(&session_id)
+                .await
+                .map_err(session_error)?;
+            let items: Vec<Value> = items
+                .into_iter()
+                .map(|(source, chars)| json!({ "source": source, "chars": chars }))
+                .collect();
+            Ok(json!({ "items": items }))
+        }
+        "sessions.clearShared" => {
+            let SessionIdParams { session_id } = params(p)?;
+            let cleared = ctx
+                .sessions
+                .clear_shared(&session_id)
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "sessionId": session_id, "cleared": cleared }))
         }
         "sessions.stop" => {
             let StopParams { session_id, force } = params(p)?;

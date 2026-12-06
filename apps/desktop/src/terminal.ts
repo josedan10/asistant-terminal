@@ -46,6 +46,8 @@ export interface TermHandle {
   /** WebGL renders only the focused terminal (browsers cap WebGL contexts). */
   enableWebgl(): void;
   disableWebgl(): void;
+  /** The text the person has selected in the terminal (empty when nothing is). */
+  selection?(): string;
   dispose(): void;
 }
 

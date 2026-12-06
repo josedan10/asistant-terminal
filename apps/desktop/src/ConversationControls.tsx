@@ -1,0 +1,169 @@
+import { useEffect, useState } from "react";
+import { type LauncherApi, type Models, NO_MODELS, tauriLauncher } from "./launcher.ts";
+import { type SharedItem, type SharingApi, tauriSharing } from "./sharing.ts";
+
+/** Agents that take a model on their command line (Grok picks its own). */
+type ModelAgent = "claude" | "codex";
+const hasModelChoice = (agent: string): agent is ModelAgent =>
+  agent === "claude" || agent === "codex";
+
+/** What a conversation waiting for a message offers: its model, and the text shared into it. */
+export function ConversationControls({
+  id,
+  agent,
+  version,
+  sharing = tauriSharing,
+  launcher,
+}: {
+  id: string;
+  agent: string;
+  version: number;
+  sharing?: SharingApi;
+  launcher?: Pick<LauncherApi, "models">;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      {hasModelChoice(agent) && (
+        <ModelPicker id={id} agent={agent} sharing={sharing} launcher={launcher} />
+      )}
+      <SharedContext key={version} id={id} sharing={sharing} />
+    </div>
+  );
+}
+
+/**
+ * The model the next message of a conversation runs with. "Agent default" leaves the choice to
+ * the agent; any other choice is kept with the conversation (it survives a restart).
+ */
+export function ModelPicker({
+  id,
+  agent,
+  sharing = tauriSharing,
+  launcher = tauriLauncher,
+}: {
+  id: string;
+  agent: ModelAgent;
+  sharing?: SharingApi;
+  launcher?: Pick<LauncherApi, "models">;
+}) {
+  const [models, setModels] = useState<Models>(NO_MODELS);
+  const [value, setValue] = useState("");
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let gone = false;
+    launcher
+      .models()
+      .then((m) => !gone && setModels(m))
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [launcher]);
+
+  const options = models[agent];
+  const choose = async (model: string) => {
+    setError(null);
+    try {
+      await sharing.setModel(id, model || null);
+      setValue(model);
+      setNote(
+        model ? `Next message runs on ${model}.` : "Next message runs on the agent's default.",
+      );
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 font-hud text-[10px] tracking-[0.15em] text-hud-dim">
+      <label htmlFor={`model-${id}`}>MODEL</label>
+      <select
+        id={`model-${id}`}
+        aria-label="model for the next message"
+        value={value}
+        onChange={(e) => void choose(e.target.value)}
+        className="border border-hud-line bg-hud-panel px-1 py-0.5 text-xs text-hud-ice"
+      >
+        <option value="">Agent default</option>
+        {options.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.label}
+          </option>
+        ))}
+      </select>
+      {note && <span className="text-hud-ice normal-case tracking-normal">{note}</span>}
+      {error && (
+        <span role="alert" className="text-hud-red normal-case tracking-normal">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Selections shared into this conversation, which go out with its next message. It reads the list
+ * when it mounts; the parent keys it by the card's last update, so it reads again after events.
+ */
+export function SharedContext({
+  id,
+  sharing = tauriSharing,
+}: {
+  id: string;
+  sharing?: SharingApi;
+}) {
+  const [items, setItems] = useState<SharedItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let gone = false;
+    sharing
+      .shared(id)
+      .then((list) => !gone && setItems(list))
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [id, sharing]);
+
+  if (items.length === 0 && !error) return null;
+  return (
+    <div className="border border-hud-cyan/40 bg-hud-cyan/[0.05] px-2 py-1 text-xs text-hud-ice">
+      <div className="flex items-center gap-2">
+        <span className="font-hud text-[10px] tracking-[0.15em] text-hud-cyan">
+          {items.length} SHARED {items.length === 1 ? "SELECTION" : "SELECTIONS"} WITH YOUR NEXT
+          MESSAGE
+        </span>
+        <button
+          type="button"
+          onClick={() =>
+            void sharing
+              .clearShared(id)
+              .then(() => setItems([]))
+              .catch((e) => setError(String(e)))
+          }
+          className="ml-auto text-hud-dim hover:text-hud-ice"
+        >
+          Clear
+        </button>
+      </div>
+      <ul className="mt-1 flex flex-col gap-0.5">
+        {items.map((i, n) => (
+          // The list is a replace-all snapshot that is only ever read in order, so the index is a
+          // stable key for it.
+          // biome-ignore lint/suspicious/noArrayIndexKey: see above
+          <li key={n} className="truncate">
+            {i.source} · {i.chars.toLocaleString()} characters
+          </li>
+        ))}
+      </ul>
+      {error && (
+        <p role="alert" className="text-hud-red">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

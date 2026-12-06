@@ -2,6 +2,7 @@ import type { SessionCard } from "@rook/protocol";
 import { useMemo, useState } from "react";
 import { StateBadge } from "./AgentCard.tsx";
 import { type BoardStore, useBoard } from "./board.ts";
+import { ConversationControls } from "./ConversationControls.tsx";
 import { type Controls, tauriControls } from "./controls.ts";
 import {
   type DirectoryLoader,
@@ -11,7 +12,8 @@ import {
 import { ended } from "./format.ts";
 import { ReplyBox } from "./ReplyBox.tsx";
 import { SessionControls } from "./SessionControls.tsx";
-import { TerminalView } from "./TerminalView.tsx";
+import { type SharingApi, tauriSharing } from "./sharing.ts";
+import { type ShareTarget, TerminalView } from "./TerminalView.tsx";
 import { Timeline } from "./Timeline.tsx";
 import type { TermHandle, TerminalApi } from "./terminal.ts";
 import type { FetchPage } from "./timeline.ts";
@@ -32,6 +34,7 @@ export function SessionDetail({
   terminalApi,
   createTerminal,
   loadDirectories,
+  sharing = tauriSharing,
 }: {
   store: BoardStore;
   id: string;
@@ -43,8 +46,11 @@ export function SessionDetail({
   terminalApi?: TerminalApi;
   createTerminal?: () => Promise<TermHandle>;
   loadDirectories?: DirectoryLoader;
+  sharing?: SharingApi;
 }) {
   const card = useBoard(store, (s) => s.cards.get(id));
+  const cards = useBoard(store, (s) => s.cards);
+  const targets = useMemo(() => conversationTargets(cards), [cards]);
   const [tab, setTab] = useState<Tab>("timeline");
   const live = card ? !ended(card.state) : false;
   // A conversation between turns (Claude Code, Codex or Grok): the next message goes here.
@@ -95,14 +101,43 @@ export function SessionDetail({
             Subagents run inside their parent's process; open the parent session for its terminal.
           </p>
         ) : (
-          <TerminalView sessionId={id} api={terminalApi} create={createTerminal} />
+          <TerminalView
+            sessionId={id}
+            api={terminalApi}
+            create={createTerminal}
+            shareTargets={targets}
+            onShare={(to, text) =>
+              sharing.share(to, `terminal · ${card?.task ?? id}`, text).then(() => undefined)
+            }
+          />
         )}
       </div>
       {card && waiting && (
-        <ReplyBox onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
+        <div className="flex flex-col gap-2">
+          <ConversationControls
+            id={id}
+            agent={card.agent}
+            version={card.updatedAt}
+            sharing={sharing}
+          />
+          <ReplyBox onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
+        </div>
       )}
     </section>
   );
+}
+
+/** Conversations waiting for a message: where a selection from any terminal can go. */
+export function conversationTargets(cards: ReadonlyMap<string, SessionCard>): ShareTarget[] {
+  return [...cards.values()]
+    .filter(
+      (c) =>
+        !c.parentId &&
+        c.state === "waiting_input" &&
+        (c.agent === "claude" || c.agent === "codex" || c.agent === "grok"),
+    )
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((c) => ({ id: c.id, label: `${c.agent} · ${c.task ?? c.id}` }));
 }
 
 function SessionDirectory({

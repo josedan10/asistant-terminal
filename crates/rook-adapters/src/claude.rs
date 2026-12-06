@@ -339,6 +339,22 @@ impl ClaudeParser {
                 },
             ),
         ]
+        .into_iter()
+        .chain(
+            // The prompt the parent gave the subagent: the first thing its process was asked.
+            s(v, "prompt")
+                .filter(|p| !p.trim().is_empty())
+                .map(|prompt| {
+                    self.child(
+                        &child,
+                        EventKind::Message {
+                            role: Role::User,
+                            text: truncate(prompt, TEXT_MAX),
+                        },
+                    )
+                }),
+        )
+        .collect()
     }
 
     /// `task_updated{patch.status}` or `task_notification{status}` → the child's final state.

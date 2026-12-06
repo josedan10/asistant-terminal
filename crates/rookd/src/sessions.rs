@@ -30,6 +30,7 @@ use crate::policy::{Decision, Policy, PolicyHandle};
 use crate::proctree::{self, Grace, Sampler, StopLevel, TreeUsage};
 use crate::profiles::Profiles;
 use crate::ring::Ring;
+use crate::shared_context::{self, SharedItem};
 use crate::state::Machine;
 use crate::worktrees::Worktrees;
 use crate::{env, pty};
@@ -94,6 +95,31 @@ impl Adapter {
             Adapter::Codex => codex::resume_argv(argv, session_id, prompt),
             Adapter::Grok => None,
         }
+    }
+
+    /// The command line with another model (`--model <id>`), or `None` for an agent that takes no
+    /// model. An earlier `--model` pair is replaced, so turns never stack flags. Codex takes its
+    /// options before the `--` that comes before the prompt; Claude's come after the prompt.
+    pub fn with_model(self, argv: &[String], model: Option<&str>) -> Option<Vec<String>> {
+        if !self.takes_model() {
+            return None;
+        }
+        let mut v = argv.to_vec();
+        while let Some(at) = v.iter().position(|a| a == "--model") {
+            let end = (at + 2).min(v.len());
+            v.drain(at..end);
+        }
+        if let Some(m) = model {
+            let pair = ["--model".to_string(), m.to_string()];
+            match self {
+                Adapter::Codex => {
+                    let at = v.iter().rposition(|a| a == "--").unwrap_or(v.len());
+                    v.splice(at..at, pair);
+                }
+                _ => v.extend(pair),
+            }
+        }
+        Some(v)
     }
 
     /// The command with its first prompt emptied, for storing: Claude takes the prompt after `-p`,
@@ -176,6 +202,15 @@ pub enum SessionError {
     NoConversation(String),
     #[error("session {0} is not waiting for a reply")]
     NotWaiting(String),
+    /// A conversation whose agent takes no model choice on the command line.
+    #[error("session {0} cannot choose a model")]
+    NoModel(String),
+    /// Shared context refused: empty, too long, a secret, or too much is already held.
+    #[error("{0}")]
+    Shared(String),
+    /// Ended, but it was started before the daemon kept how it was started, so it cannot be run again.
+    #[error("session {0} was started before its command was kept; start a new session instead")]
+    NoRecipe(String),
     #[error(transparent)]
     Env(#[from] env::EnvError),
     #[error("spawn failed: {0}")]
@@ -207,7 +242,7 @@ impl Continuation {
     /// `None` when the agent cannot resume this conversation with `resume`.
     fn of(live: &Live, resume: &str) -> Option<Self> {
         let adapter = live.adapter?;
-        let argv = adapter.without_prompt(&live.request.argv);
+        let argv = adapter.without_prompt(&live.argv_now());
         adapter.resume_argv(&argv, resume, "")?;
         Some(Self {
             adapter,
@@ -233,6 +268,56 @@ impl Continuation {
             isolate: self.isolate,
             adapter: Some(self.adapter),
             prompt: None,
+        }
+    }
+}
+
+/// How a session was started, kept in the store so `sessions.restart` can run it again after the
+/// daemon restarts. The environment is left out (it may carry values), so a restart from the store
+/// runs with the daemon's own environment, as a resumed conversation does.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Recipe {
+    pub agent: AgentKind,
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    pub worktree: Option<PathBuf>,
+    pub task: Option<String>,
+    pub rows: u16,
+    pub cols: u16,
+    pub isolate: bool,
+    pub adapter: Option<Adapter>,
+    pub prompt: Option<String>,
+}
+
+impl Recipe {
+    fn of(req: &StartRequest) -> Self {
+        Self {
+            agent: req.agent,
+            argv: req.argv.clone(),
+            cwd: req.cwd.clone(),
+            worktree: req.worktree.clone(),
+            task: req.task.clone(),
+            rows: req.rows,
+            cols: req.cols,
+            isolate: req.isolate,
+            adapter: req.adapter,
+            prompt: req.prompt.clone(),
+        }
+    }
+
+    fn request(self) -> StartRequest {
+        StartRequest {
+            agent: self.agent,
+            argv: self.argv,
+            cwd: self.cwd,
+            worktree: self.worktree,
+            env: BTreeMap::new(),
+            task: self.task,
+            rows: self.rows,
+            cols: self.cols,
+            isolate: self.isolate,
+            adapter: self.adapter,
+            prompt: self.prompt,
         }
     }
 }
@@ -296,9 +381,24 @@ pub struct Live {
     holding_awake: AtomicBool,
     /// Made up at launch and handed only to this session's permission server (`approvals.ask`).
     secret: String,
+    /// The model the next turn of a conversation runs with (`sessions.setModel`), if one was chosen.
+    model: Mutex<Option<String>>,
+    /// Context shared into this conversation, sent with its next message.
+    shared: Mutex<Vec<SharedItem>>,
 }
 
 impl Live {
+    /// The command the next turn runs: the launch command, with the chosen model when there is one.
+    fn argv_now(&self) -> Vec<String> {
+        let base = &self.request.argv;
+        match (self.adapter, lock(&self.model).clone()) {
+            (Some(adapter), Some(model)) => adapter
+                .with_model(base, Some(&model))
+                .unwrap_or_else(|| base.clone()),
+            _ => base.clone(),
+        }
+    }
+
     /// A conversation the store knows from before a restart: no process, waiting for a reply. Its
     /// next turn resumes the agent's conversation (see [`Manager::reply`]).
     fn restored(id: &str, c: Continuation) -> Self {
@@ -326,6 +426,8 @@ impl Live {
             prompt_tx: Mutex::new(None),
             holding_awake: AtomicBool::new(false),
             secret: new_secret(),
+            model: Mutex::new(None),
+            shared: Mutex::new(Vec::new()),
         }
     }
 }
@@ -409,7 +511,14 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-fn now_ms() -> u64 {
+/// Take the first `sent` shared items out: they went out with a message that was accepted.
+fn drain_shared(live: &Live, sent: usize) {
+    let mut held = lock(&live.shared);
+    let n = sent.min(held.len());
+    held.drain(..n);
+}
+
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -647,8 +756,10 @@ impl Manager {
         let resume = lock(&live.resume)
             .clone()
             .ok_or_else(|| SessionError::NoConversation(id.into()))?;
+        let shared = lock(&live.shared).clone();
+        let message = shared_context::compose(&shared, text);
         let argv = adapter
-            .resume_argv(&live.request.argv, &resume, text)
+            .resume_argv(&live.argv_now(), &resume, &message)
             .ok_or_else(|| SessionError::NoConversation(id.into()))?;
         // Claim the turn so two replies at once cannot both start one.
         if live.state() != SessionState::WaitingInput
@@ -673,7 +784,10 @@ impl Manager {
             )
             .await
         {
-            Ok(next) => Ok(next),
+            Ok(next) => {
+                drain_shared(&live, shared.len());
+                Ok(next)
+            }
             Err(e) => {
                 // Nothing started: it is still waiting for a reply.
                 let _ = lock(&live.machine).to(SessionState::WaitingInput);
@@ -708,10 +822,14 @@ impl Manager {
         if !live.holding_awake.swap(true, Ordering::SeqCst) {
             self.awake.session_started();
         }
+        let shared = lock(&live.shared).clone();
+        let message = shared_context::compose(&shared, text);
         let sent = lock(&live.prompt_tx)
             .clone()
-            .is_some_and(|tx| tx.send(text.to_string()).is_ok());
-        if !sent {
+            .is_some_and(|tx| tx.send(message).is_ok());
+        if sent {
+            drain_shared(&live, shared.len());
+        } else {
             // The agent is gone or not listening: it is waiting for a reply it cannot take.
             let back = lock(&live.machine).to(SessionState::WaitingInput);
             if let Ok(state) = back {
@@ -723,6 +841,66 @@ impl Manager {
             return Err(SessionError::NotWaiting(id));
         }
         Ok(live)
+    }
+
+    /// Choose the model a conversation's next turn runs with, or `None` for the agent's default.
+    /// A waiting conversation keeps the choice in the store, so it survives a daemon restart.
+    pub async fn set_model(&self, id: &str, model: Option<String>) -> Result<(), SessionError> {
+        let live = self.resolve(id).await?;
+        let (Some(adapter), true) = (live.adapter, live.conversation) else {
+            return Err(SessionError::NoConversation(id.into()));
+        };
+        if !adapter.takes_model() {
+            return Err(SessionError::NoModel(id.into()));
+        }
+        *lock(&live.model) = model;
+        let resume = lock(&live.resume).clone();
+        let continuation = match (live.state() == SessionState::WaitingInput, resume) {
+            (true, Some(resume)) => Continuation::of(&live, &resume),
+            _ => None,
+        };
+        if let Some(continuation) = continuation {
+            let json = serde_json::to_string(&continuation)
+                .map_err(|e| SessionError::Store(e.to_string()))?;
+            self.bus
+                .store()
+                .set_continuation(id.to_string(), json)
+                .await
+                .map_err(|e| SessionError::Store(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Add a selection of text to a conversation's next message. Returns how many items now wait.
+    pub async fn share(&self, id: &str, source: &str, text: &str) -> Result<usize, SessionError> {
+        let live = self.resolve(id).await?;
+        if !(live.conversation && live.adapter.is_some()) {
+            return Err(SessionError::NoConversation(id.into()));
+        }
+        let item = shared_context::item(source, text).map_err(SessionError::Shared)?;
+        let mut held = lock(&live.shared);
+        shared_context::admit(&held, &item).map_err(SessionError::Shared)?;
+        held.push(item);
+        Ok(held.len())
+    }
+
+    /// What waits to be sent with a conversation's next message: each item's source and length.
+    pub async fn shared(&self, id: &str) -> Result<Vec<(String, usize)>, SessionError> {
+        let live = self.resolve(id).await?;
+        let held = lock(&live.shared);
+        Ok(held
+            .iter()
+            .map(|i| (i.source.clone(), i.text.chars().count()))
+            .collect())
+    }
+
+    /// Drop everything shared with a conversation that has not been sent yet.
+    pub async fn clear_shared(&self, id: &str) -> Result<usize, SessionError> {
+        let live = self.resolve(id).await?;
+        let mut held = lock(&live.shared);
+        let n = held.len();
+        held.clear();
+        Ok(n)
     }
 
     /// A Claude Code tool call that needs a permission (from its `permission-mcp` server): a policy
@@ -892,10 +1070,30 @@ impl Manager {
             prompt_tx: Mutex::new(None),
             holding_awake: AtomicBool::new(true),
             secret,
+            model: Mutex::new(None),
+            shared: Mutex::new(Vec::new()),
         });
         lock(&self.sessions).insert(id.clone(), live.clone());
         self.awake.session_started();
         tracing::info!(session = %id, pid = live.pid, "session started");
+        // Before any event of this session, so the store has its recipe from the start. A later
+        // turn keeps the first one (its argv is the resume command, not the request).
+        if !matches!(&mode, Launch::Conversation { resume: Some(_) }) {
+            let recipe = serde_json::to_string(&Recipe::of(&req))
+                .map_err(|e| SessionError::Store(e.to_string()));
+            let stored = match recipe {
+                Ok(json) => self
+                    .bus
+                    .store()
+                    .set_recipe(id.clone(), req.agent, now_ms() as i64, json)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            if let Err(e) = stored {
+                tracing::warn!(session = %id, error = %e, "could not store how the session was started");
+            }
+        }
 
         let cwd = req.cwd.display().to_string();
         let continuing = matches!(&mode, Launch::Conversation { resume: Some(_) });
@@ -1109,14 +1307,55 @@ impl Manager {
         Ok(level)
     }
 
-    /// Start a new session from how `id` was started. Only for sessions this daemon ran (the
-    /// start request is not stored on disk) and only once they have ended.
-    pub async fn restart(&self, id: &str) -> Result<Arc<Live>, SessionError> {
+    /// Wait until session `id` has ended, and return how it ended (`Done`, `Failed`, `Stopped`).
+    pub async fn wait_ended(&self, id: &str) -> Result<SessionState, SessionError> {
         let live = self.get(id)?;
-        if live.is_running() {
-            return Err(SessionError::StillRunning(id.into()));
-        }
-        self.start(live.request.clone()).await
+        let mut exited = live.exited.subscribe();
+        let ended = *exited
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| SessionError::NotRunning(id.into()))?;
+        ended.ok_or_else(|| SessionError::NotRunning(id.into()))
+    }
+
+    /// Start a new session from how `id` was started, once it has ended. An ended session this
+    /// daemon no longer holds (it ran before a restart) is started from the store's recipe.
+    pub async fn restart(&self, id: &str) -> Result<Arc<Live>, SessionError> {
+        let request = match self.get(id) {
+            Ok(live) => {
+                if live.is_running() {
+                    return Err(SessionError::StillRunning(id.into()));
+                }
+                live.request.clone()
+            }
+            Err(SessionError::Unknown(_)) => self.recipe_of_ended(id).await?,
+            Err(e) => return Err(e),
+        };
+        self.start(request).await
+    }
+
+    /// The request of a session the store knows as ended. A session that is not ended is unknown
+    /// here: its agent is not running under this daemon.
+    async fn recipe_of_ended(&self, id: &str) -> Result<StartRequest, SessionError> {
+        let row = self
+            .bus
+            .store()
+            .recipe_async(id.to_string())
+            .await
+            .map_err(|e| SessionError::Store(e.to_string()))?;
+        let (state, json) = match row {
+            Some((state, json)) if matches!(state.as_str(), "done" | "failed" | "stopped") => {
+                (state, json)
+            }
+            _ => return Err(SessionError::Unknown(id.into())),
+        };
+        let Some(json) = json else {
+            tracing::debug!(session = %id, %state, "ended session has no stored recipe");
+            return Err(SessionError::NoRecipe(id.into()));
+        };
+        let recipe: Recipe =
+            serde_json::from_str(&json).map_err(|e| SessionError::Store(e.to_string()))?;
+        Ok(recipe.request())
     }
 
     /// Stop every running session concurrently (daemon shutdown), so shutdown takes one
