@@ -1,5 +1,50 @@
 @import "tailwindcss";
 
+/* Mission-control look: deep navy glass, an arc-reactor cyan for the agent, gold for you.
+   Colors never carry meaning alone: speaker, status and alignment also differ in shape and text. */
+@theme {
+  --color-hud-bg: #04070d;
+  --color-hud-panel: #08121e;
+  --color-hud-line: #15354d;
+  --color-hud-cyan: #3de0ff;
+  --color-hud-ice: #d4f7ff;
+  --color-hud-gold: #ffb84a;
+  --color-hud-red: #ff6b7a;
+  --color-hud-green: #4ef0a8;
+  --color-hud-dim: #7d9bb0;
+  --font-hud: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
+}
+
+/* A faint grid and a cool glow at the top; static, so it costs no frames. */
+.hud-grid {
+  background-color: var(--color-hud-bg);
+  background-image:
+    radial-gradient(ellipse 80% 40% at 50% -10%, rgb(61 224 255 / 0.1), transparent 70%),
+    linear-gradient(rgb(61 224 255 / 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(61 224 255 / 0.035) 1px, transparent 1px);
+  background-size:
+    auto,
+    32px 32px,
+    32px 32px;
+}
+
+/* A panel with one cut corner, like a HUD plate. */
+.hud-plate {
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+}
+
+/* The mark of a running action: a slow pulse, and still when motion is reduced. */
+@media (prefers-reduced-motion: no-preference) {
+  .hud-pulse {
+    animation: hud-pulse 1.4s ease-in-out infinite;
+  }
+}
+@keyframes hud-pulse {
+  50% {
+    opacity: 0.25;
+  }
 }

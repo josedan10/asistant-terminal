@@ -49,23 +49,25 @@ export function SessionDetail({
       type="button"
       aria-pressed={tab === t}
       onClick={() => setTab(t)}
-      className={`rounded px-2 py-0.5 text-xs ${tab === t ? "bg-neutral-700 text-white" : "text-neutral-400 hover:text-neutral-200"}`}
+      className={`px-2 py-0.5 font-hud text-[10px] uppercase tracking-[0.2em] ${tab === t ? "border-b border-hud-cyan text-hud-cyan" : "text-hud-dim hover:text-hud-ice"}`}
     >
       {label}
     </button>
   );
   return (
     <section aria-label={`session ${id}`} className="flex h-full min-h-0 flex-col gap-2">
-      <header className="flex items-center gap-2">
-        <span className="font-medium">{card?.agent ?? "session"}</span>
+      <header className="flex items-center gap-2 border-b border-hud-line pb-2">
+        <span className="font-hud text-sm uppercase tracking-[0.2em] text-hud-cyan">
+          {card?.agent ?? "session"}
+        </span>
         {card && <StateBadge card={card} />}
-        <span className="truncate text-sm text-neutral-300">{card?.task ?? id}</span>
+        <span className="truncate text-sm text-hud-ice">{card?.task ?? id}</span>
         {card && <SessionControls card={card} controls={controls} onOpen={onOpen} />}
         <button
           type="button"
           aria-label="close session"
           onClick={onClose}
-          className="ml-auto rounded px-2 text-neutral-400 hover:text-white"
+          className="ml-auto px-2 text-hud-dim hover:text-hud-ice"
         >
           ×
         </button>
@@ -78,7 +80,7 @@ export function SessionDetail({
         {tab === "timeline" ? (
           <Timeline sessionId={id} live={live} fetcher={fetcher} />
         ) : card?.parentId ? (
-          <p className="text-xs text-neutral-500">
+          <p className="text-xs text-hud-dim">
             Subagents run inside their parent's process; open the parent session for its terminal.
           </p>
         ) : (
