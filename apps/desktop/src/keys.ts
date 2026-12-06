@@ -24,8 +24,8 @@ export type Action =
   | { type: "open" }
   | { type: "close" }
   | { type: "cycle-pane" }
-  | { type: "resize"; by: number }
-  | { type: "resize-reset" }
+  | { type: "page"; by: number }
+  | { type: "zoom"; to: "in" | "out" | "board" }
   | { type: "help" };
 
 export interface KeyResult {
@@ -56,8 +56,8 @@ function done(action: Action, now: number): KeyResult {
 }
 
 /**
- * Vim motions for the session list and the side pane. Counts (`4j`, `2gg`) and the
- * Ctrl-w window commands work. A leader expires after one second.
+ * Vim motions for whichever region has the focus. Counts (`4j`, `2gg`) and the Ctrl-w
+ * window commands work (`Ctrl-w w` changes the focus, `Ctrl-w <` and `>` zoom out and in). A leader expires after one second.
  */
 export function reduceKey(prev: KeyState, input: KeyInput, now: number): KeyResult {
   if (MODIFIERS.has(input.key)) return idle(prev);
@@ -74,15 +74,12 @@ export function reduceKey(prev: KeyState, input: KeyInput, now: number): KeyResu
     if (/^[1-9]$/.test(input.key) || (input.key === "0" && state.count !== "")) {
       return idle({ count: state.count + input.key, prefix: "w", at: now }, true);
     }
-    const times = counted(state.count, 1);
     if (input.ctrl && input.key.toLowerCase() === "w") return done({ type: "cycle-pane" }, now);
     if (input.key === "h" || input.key === "ArrowLeft") return done({ type: "close" }, now);
     if (input.key === "l" || input.key === "ArrowRight") return done({ type: "open" }, now);
-    if (input.key === "<" || input.key === "-")
-      return done({ type: "resize", by: -48 * times }, now);
-    if (input.key === ">" || input.key === "+")
-      return done({ type: "resize", by: 48 * times }, now);
-    if (input.key === "=") return done({ type: "resize-reset" }, now);
+    if (input.key === "<" || input.key === "-") return done({ type: "zoom", to: "out" }, now);
+    if (input.key === ">" || input.key === "+") return done({ type: "zoom", to: "in" }, now);
+    if (input.key === "=") return done({ type: "zoom", to: "board" }, now);
     return idle(cleared(now), true);
   }
 
@@ -112,10 +109,10 @@ export function reduceKey(prev: KeyState, input: KeyInput, now: number): KeyResu
     return done({ type: "move", by: counted(state.count, 1) * (down ? 1 : -1) }, now);
   }
   if (input.ctrl && (input.key === "d" || input.key === "u")) {
-    return done({ type: "move", by: counted(state.count, 8) * (input.key === "d" ? 1 : -1) }, now);
+    return done({ type: "page", by: counted(state.count, 8) * (input.key === "d" ? 1 : -1) }, now);
   }
   if (input.ctrl && (input.key === "f" || input.key === "b")) {
-    return done({ type: "move", by: counted(state.count, 16) * (input.key === "f" ? 1 : -1) }, now);
+    return done({ type: "page", by: counted(state.count, 16) * (input.key === "f" ? 1 : -1) }, now);
   }
 
   if ((input.key === "l" || input.key === "Enter" || input.key === "ArrowRight") && !input.ctrl) {

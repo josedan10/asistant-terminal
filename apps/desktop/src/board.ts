@@ -146,3 +146,38 @@ export function rootsByCwd(cards: ReadonlyMap<string, SessionCard>): [string, st
       list.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)).map((c) => c.id),
     ]);
 }
+
+/**
+ * Every session the keyboard can land on, top to bottom as the board draws them: each root, then
+ * the subagents under it (depth first; a cycle is cut, never followed).
+ */
+export function navOrder(
+  cards: ReadonlyMap<string, SessionCard>,
+  roots: readonly string[],
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const walk = (id: string) => {
+    if (seen.has(id)) return;
+    const c = cards.get(id);
+    if (!c) return;
+    seen.add(id);
+    out.push(id);
+    for (const child of c.children) walk(child);
+  };
+  for (const id of roots) walk(id);
+  return out;
+}
+
+/** The root session a card sits under (itself when it is one). */
+export function rootOf(cards: ReadonlyMap<string, SessionCard>, id: string): string {
+  const seen = new Set<string>();
+  let at = id;
+  while (!seen.has(at)) {
+    seen.add(at);
+    const parent = cards.get(at)?.parentId;
+    if (!parent || !cards.has(parent)) return at;
+    at = parent;
+  }
+  return id;
+}
