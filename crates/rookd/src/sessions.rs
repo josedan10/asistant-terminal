@@ -96,6 +96,21 @@ impl Adapter {
         }
     }
 
+    /// The command with its first prompt emptied, for storing: Claude takes the prompt after `-p`,
+    /// Codex as the argument after the last `--`. A resumed turn sets its own prompt anyway.
+    fn without_prompt(self, argv: &[String]) -> Vec<String> {
+        let mut v = argv.to_vec();
+        let at = match self {
+            Adapter::Claude => v.iter().position(|a| a == "-p"),
+            Adapter::Codex => v.iter().rposition(|a| a == "--"),
+            Adapter::Grok => None,
+        };
+        if let Some(slot) = at.and_then(|i| v.get_mut(i + 1)) {
+            slot.clear();
+        }
+        v
+    }
+
     /// Whether one process serves the whole conversation and takes each reply as another prompt
     /// (ACP), instead of a new process per turn that resumes the agent's own conversation.
     pub fn live_conversation(self) -> bool {
@@ -148,6 +163,7 @@ pub enum SessionError {
     Denied(String),
     #[error("needs approval: {0}")]
     NeedsApproval(String),
+    /// Not live, and not a conversation the store can bring back (see [`Continuation`]).
     #[error("unknown session {0}")]
     Unknown(String),
     #[error("session {0} is not running")]
@@ -168,6 +184,57 @@ pub enum SessionError {
     Io(#[from] std::io::Error),
     #[error("process inspection failed: {0}")]
     Process(String),
+    #[error("store: {0}")]
+    Store(String),
+}
+
+/// What a conversation needs to be taken up again by a new process after the daemon restarts:
+/// the agent's own conversation id (known only once a turn ends) and the command it started with.
+/// The prompt is left out and so is the environment (it may carry values), so the store never
+/// holds them; the next reply is the prompt.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Continuation {
+    pub adapter: Adapter,
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    pub worktree: Option<PathBuf>,
+    pub task: Option<String>,
+    pub isolate: bool,
+    pub resume: String,
+}
+
+impl Continuation {
+    /// `None` when the agent cannot resume this conversation with `resume`.
+    fn of(live: &Live, resume: &str) -> Option<Self> {
+        let adapter = live.adapter?;
+        let argv = adapter.without_prompt(&live.request.argv);
+        adapter.resume_argv(&argv, resume, "")?;
+        Some(Self {
+            adapter,
+            argv,
+            cwd: live.request.cwd.clone(),
+            worktree: live.request.worktree.clone(),
+            task: live.request.task.clone(),
+            isolate: live.request.isolate,
+            resume: resume.to_string(),
+        })
+    }
+
+    fn request(self) -> StartRequest {
+        StartRequest {
+            agent: self.adapter.agent(),
+            argv: self.argv,
+            cwd: self.cwd,
+            worktree: self.worktree,
+            env: BTreeMap::new(),
+            task: self.task,
+            rows: 24,
+            cols: 80,
+            isolate: self.isolate,
+            adapter: Some(self.adapter),
+            prompt: None,
+        }
+    }
 }
 
 /// How a session is being launched.
@@ -229,6 +296,38 @@ pub struct Live {
     holding_awake: AtomicBool,
     /// Made up at launch and handed only to this session's permission server (`approvals.ask`).
     secret: String,
+}
+
+impl Live {
+    /// A conversation the store knows from before a restart: no process, waiting for a reply. Its
+    /// next turn resumes the agent's conversation (see [`Manager::reply`]).
+    fn restored(id: &str, c: Continuation) -> Self {
+        let resume = c.resume.clone();
+        let request = c.request();
+        let (out, _) = broadcast::channel(256);
+        // A process that ended with its turn, as a waiting conversation's always has.
+        let (exited, _) = watch::channel(Some(SessionState::WaitingInput));
+        Self {
+            id: id.to_string(),
+            agent: request.agent,
+            pid: 0,
+            isolated: false,
+            adapter: request.adapter,
+            request,
+            machine: Mutex::new(Machine::waiting()),
+            ring: Mutex::new(Ring::new(RING_BYTES, RING_LINES)),
+            out,
+            writer: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+            exited,
+            usage: Mutex::default(),
+            conversation: true,
+            resume: Mutex::new(Some(resume)),
+            prompt_tx: Mutex::new(None),
+            holding_awake: AtomicBool::new(false),
+            secret: new_secret(),
+        }
+    }
 }
 
 impl Waiting for Live {
@@ -476,6 +575,39 @@ impl Manager {
             .ok_or_else(|| SessionError::Unknown(id.into()))
     }
 
+    /// The live session `id`, or a conversation that was waiting for a reply when the daemon last
+    /// ran, brought back from the store. Anything else is unknown.
+    pub async fn resolve(&self, id: &str) -> Result<Arc<Live>, SessionError> {
+        match self.get(id) {
+            Err(SessionError::Unknown(_)) => self.restore(id).await,
+            found => found,
+        }
+    }
+
+    async fn restore(&self, id: &str) -> Result<Arc<Live>, SessionError> {
+        let row = self
+            .bus
+            .store()
+            .continuation_async(id.to_string())
+            .await
+            .map_err(|e| SessionError::Store(e.to_string()))?;
+        let json = match row {
+            Some((state, Some(json))) if state == "waiting_input" => json,
+            _ => return Err(SessionError::Unknown(id.into())),
+        };
+        let continuation: Continuation =
+            serde_json::from_str(&json).map_err(|e| SessionError::Store(e.to_string()))?;
+        let mut sessions = lock(&self.sessions);
+        // Another request may have brought it back first.
+        if let Some(live) = sessions.get(id) {
+            return Ok(live.clone());
+        }
+        let live = Arc::new(Live::restored(id, continuation));
+        sessions.insert(id.to_string(), live.clone());
+        tracing::info!(session = %id, "conversation brought back from the store");
+        Ok(live)
+    }
+
     async fn publish(bus: &Bus, live_id: &str, agent: AgentKind, kind: EventKind) {
         let event = AgentEvent {
             session_id: live_id.into(),
@@ -505,7 +637,7 @@ impl Manager {
     /// Send the next message of a conversation that is waiting for one: the agent resumes its
     /// conversation in a new process, on the same session (same card, timeline and totals).
     pub async fn reply(&self, id: &str, text: &str) -> Result<Arc<Live>, SessionError> {
-        let live = self.get(id)?;
+        let live = self.resolve(id).await?;
         let (Some(adapter), true) = (live.adapter, live.conversation) else {
             return Err(SessionError::NoConversation(id.into()));
         };
@@ -929,7 +1061,7 @@ impl Manager {
 
     /// Stop a session (SIGINT → SIGTERM → SIGKILL on its tree) and wait for it to be recorded.
     pub async fn stop(&self, id: &str) -> Result<StopLevel, SessionError> {
-        let live = self.get(id)?;
+        let live = self.resolve(id).await?;
         if self.end_waiting(&live).await {
             return Ok(StopLevel::AlreadyExited);
         }
@@ -953,7 +1085,7 @@ impl Manager {
     /// Stop a session now: no interrupt or terminate grace, straight to the kill step. For a
     /// session that ignored a graceful stop.
     pub async fn kill(&self, id: &str) -> Result<StopLevel, SessionError> {
-        let live = self.get(id)?;
+        let live = self.resolve(id).await?;
         if self.end_waiting(&live).await {
             return Ok(StopLevel::AlreadyExited);
         }
@@ -1294,6 +1426,23 @@ fn spawn_parser(mut w: Wiring) -> std::thread::JoinHandle<()> {
         }
         publish(parser.finish());
         if let Some(id) = parser.resume_id() {
+            // Stored before the turn counts as waiting, so a reply after a restart can resume it.
+            if let Some(continuation) = w
+                .live
+                .conversation
+                .then(|| Continuation::of(&w.live, &id))
+                .flatten()
+            {
+                let stored = serde_json::to_string(&continuation)
+                    .map_err(|e| e.to_string())
+                    .and_then(|json| {
+                        rt.block_on(bus.store().set_continuation(w.live.id.clone(), json))
+                            .map_err(|e| e.to_string())
+                    });
+                if let Err(e) = stored {
+                    tracing::warn!(session = %w.live.id, error = %e, "could not store how the conversation continues");
+                }
+            }
             *lock(&w.live.resume) = Some(id);
         }
     })
@@ -1330,5 +1479,56 @@ pub async fn monitor(manager: Arc<Manager>, every: Duration, mut shutdown: watch
                 let _ = tokio::task::spawn_blocking(move || m.sample()).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn the_claude_prompt_is_emptied_and_nothing_else_changes() {
+        let argv = Adapter::Claude.argv("fix the tests", Some("claude-sonnet-5-5"), None);
+        let stored = Adapter::Claude.without_prompt(&argv);
+        assert_eq!(stored[2], "");
+        assert_eq!(stored[..2], argv[..2]);
+        assert_eq!(stored[3..], argv[3..]);
+    }
+
+    #[test]
+    fn the_codex_prompt_after_the_last_separator_is_emptied() {
+        let argv = Adapter::Codex.argv("-- not a flag", None, Some(Sandbox::WorkspaceWrite));
+        let stored = Adapter::Codex.without_prompt(&argv);
+        assert_eq!(stored.last().map(String::as_str), Some(""));
+        assert_eq!(stored[..stored.len() - 1], argv[..argv.len() - 1]);
+    }
+
+    #[test]
+    fn a_stored_command_still_resumes_with_the_next_prompt() {
+        let id = "f3b09ab3-deb8-4697-bfee-2005ce950bdb";
+        let claude = Adapter::Claude.without_prompt(&Adapter::Claude.argv("first", None, None));
+        let resumed = Adapter::Claude.resume_argv(&claude, id, "second").unwrap();
+        assert!(resumed.contains(&"second".to_string()));
+        assert!(!resumed.contains(&"first".to_string()));
+        assert!(resumed.windows(2).any(|w| w == words(&["--resume", id])));
+
+        let codex = Adapter::Codex.without_prompt(&Adapter::Codex.argv(
+            "first",
+            None,
+            Some(Sandbox::ReadOnly),
+        ));
+        let resumed = Adapter::Codex.resume_argv(&codex, id, "second").unwrap();
+        assert_eq!(resumed.last().map(String::as_str), Some("second"));
+        assert!(!resumed.contains(&"first".to_string()));
+    }
+
+    #[test]
+    fn grok_never_stores_a_prompt_to_resume() {
+        let argv = words(&["grok", "agent", "stdio"]);
+        assert_eq!(Adapter::Grok.without_prompt(&argv), argv);
     }
 }

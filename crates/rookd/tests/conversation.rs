@@ -6,6 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rook_protocol::{EventKind, SessionState};
@@ -23,11 +24,8 @@ struct Env {
     bus: Bus,
 }
 
-fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+/// A manager over the store in `root`. A second one on the same store is a daemon that restarted.
+fn manager(root: &Path, bin: &Path) -> (Manager, Bus) {
     let store = Store::open(root.join("rook.db")).unwrap();
     let bus = Bus::new(store, 256);
     let policy = Policy {
@@ -54,6 +52,15 @@ fn env() -> Env {
     .with_parent_env(parent)
     .with_refresh_dir(root.join("refresh"))
     .with_codex_home(Some(root.join("codex")));
+    (m, bus)
+}
+
+fn env() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let (m, bus) = manager(&root, &bin);
     Env {
         _dir: dir,
         root,
@@ -376,4 +383,107 @@ async fn a_reply_that_cannot_start_leaves_the_conversation_waiting() {
     // And it can still be ended.
     e.m.stop(&live.id).await.unwrap();
     assert_eq!(e.m.get(&live.id).unwrap().state(), SessionState::Stopped);
+}
+
+/// Wait until the store has the continuation of `id` (it is written just after the turn ends).
+async fn stored_continuation(bus: &Bus, id: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some((_, Some(json))) = bus.store().continuation(id).unwrap() {
+            return json;
+        }
+        assert!(Instant::now() < deadline, "no continuation was stored");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_conversation_resumes_after_the_daemon_restarts() {
+    let e = env();
+    // The request's env is not kept across a restart, so this fake claude names its paths itself.
+    fake_claude(
+        &e.bin,
+        &format!(
+            r#"n=$(ls "{root}"/argv.* 2>/dev/null | wc -l | tr -d ' ')
+printf '%s\n' "$@" > "{root}/argv.$n"
+cat "{stream}""#,
+            root = e.root.display(),
+            stream = fixture("basic-tool-call"),
+        ),
+    );
+    let live = e.m.start_conversation(conv_req(&e, &[])).await.unwrap();
+    assert_eq!(
+        waiting_or_ended(&e.m, &live.id).await,
+        SessionState::WaitingInput
+    );
+    let json = stored_continuation(&e.bus, &live.id).await;
+    // The daemon restarts: the new one knows the session only from the store.
+    let (restarted, _bus) = manager(&e.root, &e.bin);
+    assert!(restarted.get(&live.id).is_err(), "not live after a restart");
+
+    let next = restarted.reply(&live.id, "now add tests").await.unwrap();
+    assert_eq!(next.id, live.id, "same session, same card");
+    assert_eq!(
+        waiting_or_ended(&restarted, &live.id).await,
+        SessionState::WaitingInput
+    );
+    // The new process resumed Claude's own conversation, with the new prompt.
+    let second = argv(&e, 1);
+    let p = second.iter().position(|a| a == "-p").unwrap();
+    assert_eq!(second[p + 1], "now add tests");
+    assert_eq!(second[p + 2], "--resume");
+    assert_eq!(second[p + 3], SESSION);
+    // What was stored is the command, not the environment it ran with.
+    assert!(!json.contains(&e.root.join("bin").display().to_string()));
+    assert!(!json.contains("ROOK_FAKE_STREAM"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_restarted_can_still_be_stopped() {
+    let e = env();
+    recording_claude(&e);
+    let live = e.m.start_conversation(conv_req(&e, &[])).await.unwrap();
+    waiting_or_ended(&e.m, &live.id).await;
+    stored_continuation(&e.bus, &live.id).await;
+    let (restarted, _bus) = manager(&e.root, &e.bin);
+
+    restarted.stop(&live.id).await.unwrap();
+    assert_eq!(
+        e.bus.store().continuation(&live.id).unwrap().unwrap().0,
+        "stopped"
+    );
+    assert!(restarted.reply(&live.id, "too late").await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_conversation_is_not_brought_back_after_a_restart() {
+    let e = env();
+    recording_claude(&e);
+    let live = e.m.start_conversation(conv_req(&e, &[])).await.unwrap();
+    waiting_or_ended(&e.m, &live.id).await;
+    stored_continuation(&e.bus, &live.id).await;
+    e.m.stop(&live.id).await.unwrap();
+    let (restarted, _bus) = manager(&e.root, &e.bin);
+
+    let Err(err) = restarted.reply(&live.id, "still there?").await else {
+        panic!("a finished conversation must not come back");
+    };
+    assert!(matches!(err, SessionError::Unknown(_)), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_conversation_can_be_attached_to_as_it_waits() {
+    let e = env();
+    recording_claude(&e);
+    let live = e.m.start_conversation(conv_req(&e, &[])).await.unwrap();
+    waiting_or_ended(&e.m, &live.id).await;
+    stored_continuation(&e.bus, &live.id).await;
+    let (restarted, _bus) = manager(&e.root, &e.bin);
+
+    let back = restarted.resolve(&live.id).await.unwrap();
+    assert_eq!(back.state(), SessionState::WaitingInput);
+    assert!(restarted.attach(&live.id).is_ok());
+    // Asking for it again gives the same session, not a second copy.
+    let again = restarted.resolve(&live.id).await.unwrap();
+    assert!(Arc::ptr_eq(&back, &again));
 }
