@@ -730,6 +730,12 @@ impl Manager {
             }
         };
 
+        // A later turn runs a resume command, but the session keeps the command the conversation
+        // started with: every turn is built from that one, so flags are never stacked or lost.
+        let request = match (&mode, self.get(&id)) {
+            (Launch::Conversation { resume: Some(_) }, Ok(first)) => first.request.clone(),
+            _ => req.clone(),
+        };
         let (out, _) = broadcast::channel(256);
         let (exited, _) = watch::channel(None);
         let live = Arc::new(Live {
@@ -738,7 +744,7 @@ impl Manager {
             pid,
             isolated,
             adapter: req.adapter,
-            request: req.clone(),
+            request,
             machine: Mutex::new(Machine::default()),
             ring: Mutex::new(Ring::new(RING_BYTES, RING_LINES)),
             out,
