@@ -126,9 +126,11 @@ export function App({
     return () => store.dispose();
   }, [store, start]);
   return (
-    <main className="flex h-screen flex-col bg-neutral-950 text-neutral-100">
+    <main className="hud-grid flex h-screen flex-col text-hud-ice">
       <header className="flex items-baseline justify-between px-6 pt-5 pb-3">
-        <h1 className="text-2xl font-semibold tracking-tight">Rook Mission Control</h1>
+        <h1 className="font-hud text-xl font-semibold uppercase tracking-[0.25em] text-hud-cyan">
+          Rook Mission Control
+        </h1>
         <div className="flex items-center gap-4">
           <StatusLine store={store} />
           <NotificationSettings

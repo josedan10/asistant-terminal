@@ -39,9 +39,9 @@ export function ReplyBox({ onSend }: { onSend: (text: string) => Promise<void> }
         e.preventDefault();
         void send();
       }}
-      className="flex flex-col gap-1 border-t border-neutral-800 pt-2"
+      className="flex flex-col gap-1 border-t border-hud-gold/30 pt-2"
     >
-      <label className="text-xs text-neutral-400" htmlFor="reply-text">
+      <label className="font-hud text-[10px] tracking-[0.2em] text-hud-gold" htmlFor="reply-text">
         Waiting for your reply
       </label>
       <textarea
@@ -57,20 +57,22 @@ export function ReplyBox({ onSend }: { onSend: (text: string) => Promise<void> }
           }
         }}
         placeholder="Write your next message…"
-        className="resize-none rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-100"
+        className="resize-none border border-hud-gold/40 bg-hud-gold/[0.05] px-2 py-1 text-sm text-hud-ice placeholder:text-hud-dim focus:border-hud-gold focus:outline-none"
       />
       <div className="flex items-center gap-2">
         <button
           type="submit"
           disabled={busy || trimmed === "" || problem !== null}
-          className="rounded bg-emerald-600 px-3 py-1 text-sm text-white hover:bg-emerald-500 disabled:opacity-50"
+          className="border border-hud-gold bg-hud-gold/15 px-3 py-1 font-hud text-xs tracking-[0.2em] text-hud-gold hover:bg-hud-gold/25 disabled:opacity-40"
         >
           Send
         </button>
-        <span className="text-xs text-neutral-500">Enter to send, Shift+Enter for a new line</span>
+        <span className="font-hud text-[10px] text-hud-dim">
+          Enter to send, Shift+Enter for a new line
+        </span>
       </div>
       {(problem || error) && (
-        <p role="alert" className="text-xs text-red-400">
+        <p role="alert" className="text-xs text-hud-red">
           {problem ?? error}
         </p>
       )}

@@ -124,7 +124,7 @@ export const AgentCard = memo(function AgentCard({
   return (
     <article
       aria-label={`${card.agent} session ${card.id}`}
-      className="rounded-lg border border-neutral-800 bg-neutral-900 p-3"
+      className="border border-hud-line bg-hud-panel/80 p-3"
     >
       <header className="flex items-center gap-2">
         <span className="font-medium">{card.agent}</span>
