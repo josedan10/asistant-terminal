@@ -1,4 +1,3 @@
-import type { SessionCard } from "@rook/protocol";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef } from "react";
 import { AgentCard, type Select } from "./AgentCard.tsx";
@@ -10,23 +9,17 @@ import {
   describeDirectory,
   useDirectoryStatuses,
 } from "./directoryStatus.ts";
-import { ended } from "./format.ts";
 
 type Row = { kind: "group"; cwd: string; count: number } | { kind: "card"; id: string };
 
-const GROUP_PX = 56;
-const CARD_PX = 150;
+const GROUP_PX = 48;
+const CARD_PX = 76;
 
-function groupWork(cards: ReadonlyMap<string, SessionCard>, cwd: string) {
-  const tasks: string[] = [];
-  const workers: string[] = [];
-  for (const card of cards.values()) {
-    if (card.cwd !== cwd) continue;
-    if (card.parentId && cards.has(card.parentId)) continue;
-    if (card.task) tasks.push(card.task);
-    if (!ended(card.state)) workers.push(card.agent);
-  }
-  return { tasks, workers };
+/** The last folder of a path (the full path is the heading's tooltip). */
+export function folderName(cwd: string): string {
+  if (!cwd) return "(no directory)";
+  const parts = cwd.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? cwd;
 }
 
 /** What the board shows when there are no cards. */
@@ -53,7 +46,7 @@ export function Board({
 }: {
   store: BoardStore;
   onSelect?: Select;
-  /** When set, each project group shows branch, changes, pull request, task and user. */
+  /** When set, each project group shows its branch, changes and pull request. */
   loadDirectories?: DirectoryLoader;
   /** The session keyboard motions are on. */
   cursorId?: string | null;
@@ -108,13 +101,12 @@ export function Board({
             >
               {row.kind === "group" ? (
                 <div className="pt-2">
-                  <h2 className="font-mono text-xs text-neutral-500">
-                    {row.cwd || "(no directory)"} · {row.count}
+                  <h2 title={row.cwd} className="truncate font-mono text-xs text-neutral-500">
+                    {folderName(row.cwd)} · {row.count}
                   </h2>
                   {loadDirectories && row.cwd && (
                     <DirectoryLine
                       cwd={row.cwd}
-                      cards={cards}
                       status={directories.byPath.get(row.cwd)}
                       phase={directories.phase}
                     />
@@ -138,25 +130,16 @@ export function Board({
 
 function DirectoryLine({
   cwd,
-  cards,
   status,
   phase,
 }: {
   cwd: string;
-  cards: ReadonlyMap<string, SessionCard>;
   status?: DirectoryStatus;
   phase: DirectoryPhase;
 }) {
-  const work = groupWork(cards, cwd);
-  const facts = describeDirectory({
-    cwd,
-    status,
-    phase,
-    tasks: work.tasks,
-    workers: work.workers,
-  });
+  const facts = describeDirectory({ cwd, compact: true, status, phase, tasks: [], workers: [] });
   return (
-    <p title={facts.pullRequestUrl} className="font-hud text-xs text-wrap text-hud-dim">
+    <p title={facts.pullRequestUrl} className="truncate font-hud text-xs text-hud-dim">
       {facts.text}
     </p>
   );

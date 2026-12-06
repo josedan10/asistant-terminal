@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { BoardStore } from "./board.ts";
@@ -107,6 +107,7 @@ describe("App", () => {
       });
       store?.flush();
     });
+    fireEvent.click(screen.getByRole("button", { name: /1 subagent/ }));
     fireEvent.click(screen.getByRole("button", { name: "explore" }));
     await act(async () => {});
     expect(screen.getByRole("region", { name: "session s1:a" })).toBeTruthy();
@@ -201,6 +202,7 @@ describe("App", () => {
     const launcher = {
       models: vi.fn(async () => ({ claude: [], codex: [], grok: [] })),
       launch: vi.fn(async () => ({ sessionId: "s9" })),
+      terminal: vi.fn(async () => "t1"),
       worktrees: vi.fn(async () => []),
       remove: vi.fn(async () => undefined),
     };
@@ -225,6 +227,82 @@ describe("App", () => {
     await act(async () => {});
     expect(screen.queryByRole("dialog", { name: "new session" })).toBeNull();
     expect(screen.getByRole("region", { name: "session s9" })).toBeTruthy();
+  });
+
+  it("starts a terminal in the current project from the header and opens its terminal tab", async () => {
+    let store: BoardStore | undefined;
+    const launcher = {
+      models: vi.fn(async () => ({ claude: [], codex: [], grok: [] })),
+      launch: vi.fn(async () => ({ sessionId: "x" })),
+      terminal: vi.fn(async () => "t1"),
+      worktrees: vi.fn(async () => []),
+      remove: vi.fn(async () => undefined),
+    };
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        launcher={launcher}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
+    act(() => {
+      store?.push({
+        type: "snapshot",
+        cards: [card("s1", { cwd: "/repo" })],
+        seq: 1,
+        version: null,
+      });
+      store?.flush();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+    await act(async () => {});
+    expect(launcher.terminal).toHaveBeenCalledWith("/repo");
+    const panel = screen.getByRole("region", { name: "session t1" });
+    expect(
+      within(panel).getByRole("button", { name: "Terminal" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("says where a terminal needs a project when there is none, and when the daemon refuses", async () => {
+    localStorage.clear();
+    let store: BoardStore | undefined;
+    const launcher = {
+      models: vi.fn(async () => ({ claude: [], codex: [], grok: [] })),
+      launch: vi.fn(async () => ({ sessionId: "x" })),
+      terminal: vi.fn(async () => {
+        throw new Error("no daemon");
+      }),
+      worktrees: vi.fn(async () => []),
+      remove: vi.fn(async () => undefined),
+    };
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        launcher={launcher}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+    expect(screen.getByRole("alert").textContent).toContain("Start a session in a project first");
+    expect(launcher.terminal).not.toHaveBeenCalled();
+    act(() => {
+      store?.push({
+        type: "snapshot",
+        cards: [card("s1", { cwd: "/repo" })],
+        seq: 1,
+        version: null,
+      });
+      store?.flush();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+    await act(async () => {});
+    expect(screen.getByRole("alert").textContent).toContain("no daemon");
   });
 
   it("saves a notification choice and keeps it", async () => {

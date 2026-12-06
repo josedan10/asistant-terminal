@@ -40,6 +40,8 @@ export const NO_MODELS: Models = { claude: [], codex: [], grok: [] };
 export interface LauncherApi {
   models(): Promise<Models>;
   launch(input: LaunchInput): Promise<{ sessionId: string; worktreeId?: string }>;
+  /** A login shell in `cwd`; resolves to the new session's id. */
+  terminal(cwd: string): Promise<string>;
   worktrees(): Promise<Worktree[]>;
   remove(id: string, force: boolean): Promise<void>;
 }
@@ -118,6 +120,11 @@ export const tauriLauncher: LauncherApi = {
       sessionId: r.sessionId,
       worktreeId: typeof r.worktreeId === "string" ? r.worktreeId : undefined,
     };
+  },
+  async terminal(cwd) {
+    const r = await invoke<{ sessionId?: unknown }>("terminal_start", { cwd });
+    if (typeof r?.sessionId !== "string") throw new Error("the daemon did not return a session id");
+    return r.sessionId;
   },
   async worktrees() {
     return parseWorktrees(await invoke("worktrees_list"));

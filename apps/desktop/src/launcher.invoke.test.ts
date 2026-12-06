@@ -29,6 +29,14 @@ describe("what the app sends to the daemon", () => {
     expect(flags).toEqual([true, true, true]);
   });
 
+  it("starts a terminal in the given folder and returns its session id", async () => {
+    invoke.mockResolvedValue({ sessionId: "t1" });
+    await expect(tauriLauncher.terminal("/w")).resolves.toBe("t1");
+    expect(invoke).toHaveBeenCalledWith("terminal_start", { cwd: "/w" });
+    invoke.mockResolvedValue({});
+    await expect(tauriLauncher.terminal("/w")).rejects.toThrow("session id");
+  });
+
   it("sends a reply to its own session", async () => {
     invoke.mockResolvedValue({ sessionId: "s1" });
     await tauriControls.reply("s1", "go on");
