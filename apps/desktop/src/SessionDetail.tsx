@@ -1,7 +1,13 @@
-import { useState } from "react";
+import type { SessionCard } from "@rook/protocol";
+import { useMemo, useState } from "react";
 import { StateBadge } from "./AgentCard.tsx";
 import { type BoardStore, useBoard } from "./board.ts";
 import { type Controls, tauriControls } from "./controls.ts";
+import {
+  type DirectoryLoader,
+  describeDirectory,
+  useDirectoryStatuses,
+} from "./directoryStatus.ts";
 import { ended } from "./format.ts";
 import { ReplyBox } from "./ReplyBox.tsx";
 import { SessionControls } from "./SessionControls.tsx";
@@ -25,6 +31,7 @@ export function SessionDetail({
   fetcher,
   terminalApi,
   createTerminal,
+  loadDirectories,
 }: {
   store: BoardStore;
   id: string;
@@ -35,6 +42,7 @@ export function SessionDetail({
   fetcher?: FetchPage;
   terminalApi?: TerminalApi;
   createTerminal?: () => Promise<TermHandle>;
+  loadDirectories?: DirectoryLoader;
 }) {
   const card = useBoard(store, (s) => s.cards.get(id));
   const [tab, setTab] = useState<Tab>("timeline");
@@ -72,6 +80,9 @@ export function SessionDetail({
           ×
         </button>
       </header>
+      {loadDirectories && card && (
+        <SessionDirectory cwd={card.cwd} card={card} load={loadDirectories} />
+      )}
       <nav className="flex gap-1">
         {tabButton("timeline", "Timeline")}
         {tabButton("terminal", "Terminal")}
@@ -91,5 +102,31 @@ export function SessionDetail({
         <ReplyBox onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
       )}
     </section>
+  );
+}
+
+function SessionDirectory({
+  cwd,
+  card,
+  load,
+}: {
+  cwd: string;
+  card: SessionCard;
+  load: DirectoryLoader;
+}) {
+  const paths = useMemo(() => [cwd], [cwd]);
+  const { byPath, phase } = useDirectoryStatuses(paths, load);
+  const facts = describeDirectory({
+    cwd,
+    includePath: true,
+    status: byPath.get(cwd),
+    phase,
+    tasks: card.task ? [card.task] : [],
+    workers: ended(card.state) ? [] : [card.agent],
+  });
+  return (
+    <p title={facts.pullRequestUrl} className="font-hud text-xs text-wrap text-hud-dim">
+      {facts.text}
+    </p>
   );
 }

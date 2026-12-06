@@ -175,6 +175,12 @@ async fn worktrees_list() -> Result<serde_json::Value, String> {
     oneshot("worktrees.list", serde_json::Value::Null).await
 }
 
+/// Branch, changed-file count, open pull request and local user for the board's directories.
+#[tauri::command]
+async fn directories_status(paths: Vec<String>) -> Result<serde_json::Value, String> {
+    oneshot("directories.status", serde_json::json!({ "paths": paths })).await
+}
+
 /// Remove a worktree (`force` for one with uncommitted changes).
 #[tauri::command]
 async fn worktree_remove(id: String, force: bool) -> Result<serde_json::Value, String> {
@@ -467,6 +473,7 @@ pub fn run() {
             session_launch,
             session_reply,
             worktrees_list,
+            directories_status,
             usage_refresh,
             models_list,
             worktree_remove,

@@ -35,6 +35,35 @@ pub struct Info {
     pub dirty: bool,
 }
 
+/// One open pull request for the directory's current branch. Absent when there is none.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+}
+
+/// Read-only git facts for a directory the board is showing. File names stay on disk:
+/// the desktop only needs the count.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryStatus {
+    /// The path the caller asked about, so the UI can match it to a session cwd.
+    pub path: String,
+    pub git: bool,
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub changed_files: Option<u32>,
+    /// The count stopped at the read cap, so the real number is higher.
+    pub changed_files_capped: bool,
+    pub pull_request: Option<PullRequest>,
+    /// `gh` answered. A missing pull request with this false means the lookup did not run.
+    pub pull_request_checked: bool,
+    /// The local account this daemon runs as.
+    pub user: String,
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum WorktreeError {
     #[error("{0} is not inside a git repository")]
@@ -85,6 +114,235 @@ fn git(cwd: &Path, args: &[&str]) -> Result<String, WorktreeError> {
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
         ))
     }
+}
+
+const STATUS_CAP: usize = 256 * 1024;
+const PR_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(800);
+
+fn local_user() -> String {
+    let raw = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_default();
+    raw.chars().filter(|c| !c.is_control()).take(64).collect()
+}
+
+/// A branch name safe to pass as one argument to `gh` (no flags, no revision syntax).
+fn safe_branch(branch: &str) -> bool {
+    !branch.is_empty()
+        && branch.len() <= 200
+        && !branch.starts_with('-')
+        && !branch.contains("//")
+        && !branch.ends_with('/')
+        && !branch.ends_with(".lock")
+        && branch
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+}
+
+fn empty_status(path: &Path, user: &str) -> DirectoryStatus {
+    DirectoryStatus {
+        path: path.display().to_string(),
+        git: false,
+        branch: None,
+        detached: false,
+        changed_files: None,
+        changed_files_capped: false,
+        pull_request: None,
+        pull_request_checked: false,
+        user: user.to_string(),
+    }
+}
+
+/// Read at most `cap` bytes of git's stdout, then stop the process.
+fn git_capped(cwd: &Path, args: &[&str], cap: usize) -> Result<(String, bool), WorktreeError> {
+    use std::io::Read;
+    let mut child = Command::new("git")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .args(["-c", "core.hooksPath=/dev/null", "-C"])
+        .arg(cwd)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| WorktreeError::Git(format!("could not run git: {e}")))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| WorktreeError::Git("git returned no output".into()))?;
+    let mut buf = Vec::new();
+    let mut tmp = [0_u8; 8192];
+    let mut truncated = false;
+    loop {
+        let n = stdout
+            .read(&mut tmp)
+            .map_err(|e| WorktreeError::Git(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        if buf.len().saturating_add(n) > cap {
+            let room = cap.saturating_sub(buf.len());
+            buf.extend_from_slice(&tmp[..room]);
+            truncated = true;
+            let _ = child.kill();
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let status = child
+        .wait()
+        .map_err(|e| WorktreeError::Git(e.to_string()))?;
+    if !status.success() && !truncated {
+        return Err(WorktreeError::Git("git status failed".into()));
+    }
+    Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
+}
+
+fn https_url(url: &str) -> bool {
+    url.starts_with("https://")
+        && url.len() <= 300
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// `gh pr list` for `branch`, read-only, with a short timeout. The user's own `gh` login is used.
+/// No answer (missing `gh`, no auth, timeout) is `checked: false`, which is not "no pull request".
+fn open_pull_request(repo: &Path, branch: &str) -> (bool, Option<PullRequest>) {
+    if !safe_branch(branch) {
+        return (false, None);
+    }
+    let mut child = match Command::new("gh")
+        .current_dir(repo)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "pr",
+            "list",
+            "--head",
+            branch,
+            "--state",
+            "open",
+            "--json",
+            "number,url,title",
+            "--limit",
+            "1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return (false, None),
+    };
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return (false, None);
+                }
+                break;
+            }
+            Ok(None) if started.elapsed() > PR_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return (false, None);
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            Err(_) => return (false, None),
+        }
+    }
+    let mut out = String::new();
+    let Some(mut stdout) = child.stdout.take() else {
+        return (false, None);
+    };
+    use std::io::Read;
+    if stdout.read_to_string(&mut out).is_err() {
+        return (false, None);
+    }
+    let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&out) else {
+        return (false, None);
+    };
+    let Some(row) = rows.first() else {
+        return (true, None);
+    };
+    let number = row.get("number").and_then(|n| n.as_u64()).unwrap_or(0);
+    let url = row.get("url").and_then(|u| u.as_str()).unwrap_or("");
+    let title = row
+        .get("title")
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .trim();
+    if number == 0 || !https_url(url) || title.is_empty() {
+        return (false, None);
+    }
+    let title = title.chars().take(120).collect();
+    (
+        true,
+        Some(PullRequest {
+            number,
+            url: url.to_string(),
+            title,
+        }),
+    )
+}
+
+/// Git status of one directory. Not a repository, or not an absolute path, is `git: false`.
+/// `pull_request` asks `gh` about an open request for the branch; tests leave it off.
+pub fn inspect(path: &Path, pull_request: bool) -> DirectoryStatus {
+    let user = local_user();
+    if !path.is_absolute() {
+        return empty_status(path, &user);
+    }
+    let cwd = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if git(&cwd, &["rev-parse", "--is-inside-work-tree"])
+        .ok()
+        .as_deref()
+        != Some("true")
+    {
+        return empty_status(path, &user);
+    }
+    let shown = git(&cwd, &["branch", "--show-current"]).unwrap_or_default();
+    let (branch, detached) = if shown.is_empty() {
+        (git(&cwd, &["rev-parse", "--short=12", "HEAD"]).ok(), true)
+    } else {
+        (Some(shown), false)
+    };
+    let (text, truncated) = git_capped(&cwd, &["status", "--porcelain", "-u"], STATUS_CAP)
+        .unwrap_or_else(|_| (String::new(), false));
+    let changed = u32::try_from(text.lines().filter(|l| !l.is_empty()).count()).unwrap_or(u32::MAX);
+    let mut status = DirectoryStatus {
+        path: path.display().to_string(),
+        git: true,
+        branch,
+        detached,
+        changed_files: Some(changed),
+        changed_files_capped: truncated,
+        pull_request: None,
+        pull_request_checked: false,
+        user,
+    };
+    if pull_request
+        && !detached
+        && let Some(branch) = status.branch.clone()
+        && let Some(top) = git(&cwd, &["rev-parse", "--show-toplevel"]).ok()
+    {
+        let (checked, pr) = open_pull_request(Path::new(&top), &branch);
+        status.pull_request_checked = checked;
+        status.pull_request = pr;
+    }
+    status
+}
+
+/// At most 16 directories. Callers validate the count and that each path is absolute.
+pub fn inspect_paths(paths: &[PathBuf]) -> Vec<DirectoryStatus> {
+    paths.iter().map(|p| inspect(p, true)).collect()
 }
 
 /// A commit-ish that cannot be read as a flag or smuggle revision syntax we did not mean.

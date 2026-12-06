@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { BoardStore } from "./board.ts";
 import { card, stubLayout } from "./testing.ts";
@@ -8,7 +8,25 @@ stubLayout();
 
 const noPlans = async () => ({ plans: [], error: null });
 
+const directory = async (paths: string[]) =>
+  paths.map((path) => ({
+    path,
+    git: true,
+    branch: path === "/repo" ? "feature" : "main",
+    detached: false,
+    changedFiles: path === "/repo" ? 1 : 3,
+    changedFilesCapped: false,
+    pullRequest: null,
+    pullRequestChecked: true,
+    user: "jd",
+  }));
+
 describe("App", () => {
+  beforeEach(() => {
+    localStorage.removeItem("rook.interaction");
+    localStorage.removeItem("rook.paneWidth");
+    localStorage.removeItem("rook.sessionsWidth");
+  });
   afterEach(cleanup);
 
   it("starts the board watcher and shows the daemon state as it changes", async () => {
@@ -24,6 +42,9 @@ describe("App", () => {
       />,
     );
     expect(screen.getByRole("heading", { name: "Rook Mission Control" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "current directory" }).textContent).toContain(
+      "No directory yet",
+    );
     expect(screen.getByRole("status").textContent).toBe("Connecting to rookd…");
     expect(start).toHaveBeenCalledOnce();
     const s = store as BoardStore;
@@ -294,5 +315,151 @@ describe("App", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await act(async () => {});
     expect(screen.getByRole("region", { name: "session s1" })).toBeTruthy();
+  });
+
+  it("shows the current directory and branch, and moves with vim keys", async () => {
+    let store: BoardStore | undefined;
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+        loadDirectories={directory}
+      />,
+    );
+    act(() => {
+      store?.push({
+        type: "snapshot",
+        cards: [
+          card("s1", { cwd: "/repo", updatedAt: 1 }),
+          card("s2", { cwd: "/other", updatedAt: 2 }),
+        ],
+        seq: 1,
+        version: null,
+      });
+      store?.flush();
+    });
+    await act(async () => {});
+    const bar = () => screen.getByRole("region", { name: "current directory" });
+    expect(bar().textContent).toContain("/other");
+    expect(bar().textContent).toContain("main");
+    expect(bar().textContent).toContain("3 files");
+    const marked = screen
+      .getAllByRole("article")
+      .filter((el) => el.getAttribute("aria-current") === "true");
+    expect(marked.map((el) => el.getAttribute("aria-label"))).toEqual(["claude session s2"]);
+
+    fireEvent.keyDown(window, { key: "j" });
+    expect(bar().textContent).toContain("/repo");
+    await act(async () => {});
+    expect(bar().textContent).toContain("feature");
+    expect(bar().textContent).toContain("1 file");
+
+    fireEvent.keyDown(window, { key: "l" });
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: "session s1" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "h" });
+    await act(async () => {});
+    expect(screen.queryByRole("region", { name: "session s1" })).toBeNull();
+
+    fireEvent.keyDown(window, { key: "?" });
+    expect(screen.getByRole("dialog", { name: "keyboard shortcuts" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "keyboard shortcuts" })).toBeNull();
+  });
+
+  it("keeps the session list narrow so the chat can use the rest of the window", async () => {
+    let store: BoardStore | undefined;
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+        loadDirectories={directory}
+      />,
+    );
+    act(() => {
+      store?.push({
+        type: "snapshot",
+        cards: [card("s2", { cwd: "/other", updatedAt: 2 })],
+        seq: 1,
+        version: null,
+      });
+      store?.flush();
+    });
+    await act(async () => {});
+    const sep = () => screen.getByRole("separator", { name: "Resize panes" });
+    expect(sep().getAttribute("aria-valuenow")).toBe("300");
+    const split = () => sep().parentElement as HTMLElement;
+    expect(split().firstElementChild).toContain(screen.getByRole("region", { name: "sessions" }));
+    expect((split().lastElementChild as HTMLElement).className).toContain("flex-1");
+
+    fireEvent.pointerDown(sep(), { button: 0, clientX: 100 });
+    fireEvent.pointerMove(window, { clientX: 400 });
+    fireEvent.pointerUp(window);
+    expect(sep().getAttribute("aria-valuenow")).toBe("400");
+
+    fireEvent.keyDown(window, { key: "l" });
+    await act(async () => {});
+    const chat = screen.getByRole("region", { name: "session s2" });
+    expect(split().lastElementChild).toContain(chat);
+    fireEvent.keyDown(sep(), { key: "ArrowLeft" });
+    expect(screen.getByRole("region", { name: "session s2" })).toBeTruthy();
+    expect(sep().getAttribute("aria-valuenow")).toBe("376");
+
+    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+    fireEvent.keyDown(window, { key: ">" });
+    expect(sep().getAttribute("aria-valuenow")).toBe("328");
+    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "=" });
+    expect(sep().getAttribute("aria-valuenow")).toBe("300");
+
+    fireEvent.keyDown(window, { key: "h" });
+    await act(async () => {});
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Mouse opens sessions and drags pane edges" }),
+    );
+    expect(screen.queryByRole("button", { name: "open session s2" })).toBeNull();
+    expect(sep().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.pointerDown(sep(), { button: 0, clientX: 200 });
+    fireEvent.pointerMove(window, { clientX: 40 });
+    fireEvent.pointerUp(window);
+    expect(sep().getAttribute("aria-valuenow")).toBe("300");
+    fireEvent.keyDown(window, { key: "Enter" });
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: "session s2" })).toBeTruthy();
+  });
+
+  it("keeps the directory on screen when git status cannot be read", async () => {
+    let store: BoardStore | undefined;
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+        loadDirectories={async () => {
+          throw new Error("offline");
+        }}
+      />,
+    );
+    act(() => {
+      store?.push({
+        type: "snapshot",
+        cards: [card("s1", { cwd: "/repo" })],
+        seq: 1,
+        version: null,
+      });
+      store?.flush();
+    });
+    await act(async () => {});
+    const bar = screen.getByRole("region", { name: "current directory" });
+    expect(bar.textContent).toContain("/repo");
+    expect(bar.textContent).toContain("Unavailable");
   });
 });

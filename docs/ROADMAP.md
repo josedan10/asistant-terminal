@@ -106,6 +106,7 @@ the background, with text limited to the agent and task. The notification plugin
 (macOS 190 MB, +12.3 MB per session), so the Linux loaded budget is now the 250 MB target. Not done: clicking a
 notification does not focus a session (the desktop plugin has no click event), and the bar's "review approvals"
 moves focus to the inbox instead of approving blindly.
+**Directory status:** each project group on the board (and the open session) shows the directory, the branch, how many files changed, an open pull request when `gh` reports one, the related session tasks, and who is working (the local user and the live agents).
 
 - Approvals inbox enforced by the policy engine (not the model); command allowlists; reply/send input, stop/kill/restart
 - New-session launcher with a git worktree per agent
@@ -138,11 +139,25 @@ endpoint follow.
 - ASVS L2 controls, RLS tests, rate limiting
 - Exit: a second client can see live snapshots and send commands securely
 
+## Assisted mode
+
+The user is the developer. The agent is the assistant. The assistant can shorten a step: explain a failure, name the next command, point at a file, sketch a change. The user runs the code, changes directory, writes the code, and fixes the bug, and keeps doing that work for the whole session. After each suggestion the assistant stops, so the user has to read the result and decide what happens next.
+
+This ships on the desktop session the user already launches, ahead of the Phase 6 backlog. The Phase 6 levels `supervised`, `auto_safe`, and `full` stay the levels for a task the runner carries out while the user is away. Assisted mode is chosen per session.
+
+- **The user has the turn.** Shell, directory changes, and file writes are the user's actions. The assistant shows a command or a sketch and waits. The user runs it, edits it, or writes the change themselves.
+- **Stay in the work.** The session keeps the project directory, the terminal, and the files with the user. The user can run, change directory, and edit in that directory while the assistant is attached.
+- **Think at each step.** The assistant asks what the output means, or what the user will change, and waits for that answer, for a command the user ran, or for an edit the user made. The next suggestion follows from that.
+- **What gets faster.** A repo lookup through the context broker, a short reading of a failure, the next command worth running, and a sketch of the change. The user writes the code and lands the fix.
+- **Choose it on the session.** The launcher offers Assisted as a mode of a Claude Code, Codex, or Grok session. Turning it on mid-session gives the user the turn from then on.
+- **Editor.** When the Phase 12 editor pane exists, Assisted mode is where the user writes in it.
+- Exit: the user takes one failing command through to a fix they wrote. The assistant sped up the reading and the sketch. The user ran the code, changed directory, and made the edit.
+
 ## Phase 6 – Task backlog & autonomous runner
 
 - Task model + backlog in the cloud; leases with heartbeat
 - Task Runner in `rookd`: claim → worktree/branch → dispatch by role profile (`AGENT_ROLES.md`) → monitor → push branch / open PR → `review`
-- Autonomy levels (`supervised` / `auto_safe` / `full`), budgets (USD, tokens, time), timeouts, global kill switch
+- Autonomy levels (`supervised` / `auto_safe` / `full`), budgets (USD, tokens, time), timeouts, global kill switch. These levels stay on backlog tasks. Assisted mode is stored on the session.
 - Token usage rolled up per task (all sessions + subagents); usage alerts; defer tasks when an agent's plan window is ≥ 90%
 - Context Packs per task (repo map + candidate files + decisions) and the rook MCP
 - OS sandbox + network egress allowlist for unattended tasks; prompt-injection fixture suite in CI
@@ -187,7 +202,13 @@ endpoint follow.
 
 ## Phase 12 – Polish
 
-- Editor pane (CodeMirror 6), git UI (diffs, PRs), drag & drop, highlight-to-context, theming
+- Editor pane (CodeMirror 6), drag & drop, highlight-to-context, theming
+- **Git history** (read-only, in the desktop app; `gix` for reads, the `git` CLI only where a worktree or push already needs it). A history explorer, not a second git client: Rook does not commit, rebase, or push from this view. Worktree creation and pushes stay with the launcher and the Phase 6 runner.
+  - **Graph.** The commit graph for the project checkout and for each Rook worktree, including the `rook/<id>` branches sessions already use. Select a commit and see the files it changed.
+  - **Search.** Find a change by message, author, path, or text in the diff, across those refs.
+  - **File history.** The commits that touched one file, and the diff of each revision.
+- Pull requests stay a later slice of the same git UI (list and open). The runner already pushes the branch.
+- Exit: from a project you can find a change, see where it sits on the graph, and read that file's history without leaving Rook
 
 ## Later
 

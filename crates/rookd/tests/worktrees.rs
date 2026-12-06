@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rookd::worktrees::{WorktreeError, Worktrees};
+use rookd::worktrees::{WorktreeError, Worktrees, inspect};
 
 fn git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -115,6 +115,25 @@ fn rejects_non_repos_relative_paths_and_bad_bases() {
         Err(WorktreeError::BadBase(_))
     ));
     assert!(e.wt.list().is_empty(), "nothing was created");
+}
+
+#[test]
+fn directory_status_reports_the_branch_and_how_many_files_changed() {
+    let e = env();
+    let clean = inspect(&e.repo, false);
+    assert!(clean.git);
+    assert_eq!(clean.branch.as_deref(), Some("main"));
+    assert!(!clean.detached);
+    assert_eq!(clean.changed_files, Some(0));
+    assert!(!clean.pull_request_checked);
+    std::fs::write(e.repo.join("new.txt"), "two\n").unwrap();
+    std::fs::write(e.repo.join("a.txt"), "changed\n").unwrap();
+    let dirty = inspect(&e.repo, false);
+    assert_eq!(dirty.changed_files, Some(2));
+
+    let plain = tempfile::tempdir().unwrap();
+    assert!(!inspect(plain.path(), false).git);
+    assert!(!inspect(Path::new("relative"), false).git);
 }
 
 #[test]

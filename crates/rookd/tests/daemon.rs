@@ -480,6 +480,17 @@ fn worktrees_over_the_socket() {
     assert_eq!(listed["worktrees"][0]["dirty"], false);
 
     std::fs::write(path.join("scratch.txt"), "x").unwrap();
+    let status = c
+        .call("directories.status", json!({ "paths": [path] }))
+        .unwrap();
+    assert_eq!(status["directories"][0]["git"], true);
+    assert_eq!(status["directories"][0]["branch"], format!("rook/{id}"));
+    assert!(status["directories"][0]["changedFiles"].as_u64().unwrap() >= 1);
+    let relative = c.call("directories.status", json!({ "paths": ["relative"] }));
+    assert!(
+        matches!(relative, Err(ClientError::Rpc { code: -32602, .. })),
+        "{relative:?}"
+    );
     let dirty = c.call("worktrees.remove", json!({ "id": id }));
     assert!(
         matches!(dirty, Err(ClientError::Rpc { code: -32602, .. })),
