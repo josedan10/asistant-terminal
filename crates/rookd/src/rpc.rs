@@ -1059,6 +1059,30 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .collect();
             Ok(json!({ "items": items }))
         }
+        "sessions.changes" => {
+            let SessionIdParams { session_id } = params(p)?;
+            // The folder comes from the daemon's own record of the session, never from the caller.
+            let cwd = match ctx.sessions.get(&session_id) {
+                Ok(live) => live.cwd().to_path_buf(),
+                Err(_) => ctx
+                    .bus
+                    .store()
+                    .sessions_async()
+                    .await
+                    .map_err(internal)?
+                    .into_iter()
+                    .find(|row| row.id == session_id)
+                    .map(|row| PathBuf::from(row.cwd))
+                    .ok_or_else(|| session_error(SessionError::Unknown(session_id.clone())))?,
+            };
+            let start = ctx.sessions.worktrees().and_then(|w| w.start_of(&cwd));
+            let changes = tokio::task::spawn_blocking(move || {
+                crate::changes::changes(&cwd, start.as_deref())
+            })
+            .await
+            .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
+            Ok(serde_json::to_value(changes).unwrap_or_default())
+        }
         "sessions.clearShared" => {
             let SessionIdParams { session_id } = params(p)?;
             let cleared = ctx

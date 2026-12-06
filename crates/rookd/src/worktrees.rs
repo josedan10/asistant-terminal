@@ -22,6 +22,10 @@ pub struct Entry {
     pub path: PathBuf,
     pub branch: String,
     pub created_at: u64,
+    /// The commit the branch started at, so a session's changes include the agent's commits.
+    /// Absent in entries made before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -93,7 +97,7 @@ fn now_ms() -> u64 {
 }
 
 /// Run git in `cwd` with a scrubbed environment; returns trimmed stdout.
-fn git(cwd: &Path, args: &[&str]) -> Result<String, WorktreeError> {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, WorktreeError> {
     let out = Command::new("git")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -154,7 +158,11 @@ fn empty_status(path: &Path, user: &str) -> DirectoryStatus {
 }
 
 /// Read at most `cap` bytes of git's stdout, then stop the process.
-fn git_capped(cwd: &Path, args: &[&str], cap: usize) -> Result<(String, bool), WorktreeError> {
+pub(crate) fn git_capped(
+    cwd: &Path,
+    args: &[&str],
+    cap: usize,
+) -> Result<(String, bool), WorktreeError> {
     use std::io::Read;
     let mut child = Command::new("git")
         .env_clear()
@@ -198,7 +206,10 @@ fn git_capped(cwd: &Path, args: &[&str], cap: usize) -> Result<(String, bool), W
         .wait()
         .map_err(|e| WorktreeError::Git(e.to_string()))?;
     if !status.success() && !truncated {
-        return Err(WorktreeError::Git("git status failed".into()));
+        return Err(WorktreeError::Git(format!(
+            "git {} failed",
+            args.first().unwrap_or(&"")
+        )));
     }
     Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
 }
@@ -400,7 +411,7 @@ impl Worktrees {
             .map_err(|_| WorktreeError::NotGit(shown))?;
         let repo = PathBuf::from(top).canonicalize()?;
         // The commit must exist before anything is created.
-        git(
+        let start = git(
             &repo,
             &[
                 "rev-parse",
@@ -425,6 +436,7 @@ impl Worktrees {
             path: path.canonicalize()?,
             branch,
             created_at: now_ms(),
+            start: Some(start),
         };
         let mut reg = self.lock();
         reg.push(entry.clone());
@@ -439,6 +451,14 @@ impl Worktrees {
             .iter()
             .find(|e| path.starts_with(&e.path))
             .map(|e| e.repo.clone())
+    }
+
+    /// The commit the Rook worktree holding `path` started at, when it was recorded.
+    pub fn start_of(&self, path: &Path) -> Option<String> {
+        self.lock()
+            .iter()
+            .find(|e| path.starts_with(&e.path))
+            .and_then(|e| e.start.clone())
     }
 
     pub fn list(&self) -> Vec<Info> {
