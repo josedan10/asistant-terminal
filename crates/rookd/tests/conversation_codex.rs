@@ -245,6 +245,32 @@ async fn a_workspace_write_conversation_keeps_that_sandbox_and_no_other() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_can_go_on_for_any_number_of_messages() {
+    let e = env();
+    let live =
+        e.m.start_conversation(conv_req(&e, Some(Sandbox::WorkspaceWrite)))
+            .await
+            .unwrap();
+    waiting_or_ended(&e.m, &live.id).await;
+    for (n, text) in [(1, "second"), (2, "third"), (3, "fourth")] {
+        e.m.reply(&live.id, text).await.unwrap();
+        assert_eq!(
+            waiting_or_ended(&e.m, &live.id).await,
+            SessionState::WaitingInput,
+            "message {text}"
+        );
+        // Every turn is built from the first command, so the sandbox and the resume never stack.
+        let a = argv(&e, n);
+        assert_eq!(a.iter().filter(|x| *x == "resume").count(), 1, "{a:?}");
+        assert!(
+            a.contains(&"sandbox_mode=\"workspace-write\"".to_string()),
+            "{a:?}"
+        );
+        assert_eq!(a.last().map(String::as_str), Some(text));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn stopping_a_waiting_codex_conversation_ends_it() {
     let e = env();
     let live = e.m.start_conversation(conv_req(&e, None)).await.unwrap();
