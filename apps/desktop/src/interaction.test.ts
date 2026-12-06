@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { loadInteraction, loadPane, PANE_DEFAULT } from "./interaction.ts";
+import { describe, expect, it, vi } from "vitest";
+import {
+  clampZoom,
+  loadInteraction,
+  loadPane,
+  loadZoom,
+  PANE_DEFAULT,
+  saveZoom,
+} from "./interaction.ts";
 
 describe("loadPane", () => {
   it("uses the default until a width has been saved", () => {
@@ -18,5 +25,22 @@ describe("loadInteraction", () => {
     expect(loadInteraction({ getItem: () => null }).mouse).toBe(true);
     expect(loadInteraction({ getItem: () => "{" }).mouse).toBe(true);
     expect(loadInteraction({ getItem: () => JSON.stringify({ mouse: false }) }).mouse).toBe(false);
+  });
+});
+
+describe("zoom", () => {
+  it("defaults to overview and clamps what was saved", () => {
+    expect(loadZoom({ getItem: () => null })).toBe(0);
+    expect(loadZoom({ getItem: () => "nope" })).toBe(0);
+    expect(loadZoom({ getItem: () => "1" })).toBe(1);
+    expect(loadZoom({ getItem: () => "9" })).toBe(1);
+    expect(loadZoom({ getItem: () => "-3" })).toBe(0);
+    expect(clampZoom(Number.NaN)).toBe(0);
+  });
+
+  it("saves a clamped step", () => {
+    const set = vi.fn();
+    saveZoom(7, { setItem: set });
+    expect(set).toHaveBeenCalledWith("rook.teamsZoom", "1");
   });
 });

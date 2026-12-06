@@ -1,6 +1,7 @@
 import type { AgentEvent } from "@rook/protocol";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, describe as group, it, vi } from "vitest";
+import { MainFocusContext, type MainKeyHandler } from "./mainFocus.ts";
 import { Timeline } from "./Timeline.tsx";
 import { stubLayout } from "./testing.ts";
 import { merge, type Page, parsePage, type StoredEvent } from "./timeline.ts";
@@ -75,6 +76,44 @@ group("Timeline", () => {
       await vi.advanceTimersByTimeAsync(2000);
     });
     expect(texts()).toEqual(["one", "two"]);
+  });
+
+  it("walks the steps from the keyboard while the main region has the focus", async () => {
+    const bus: { current: MainKeyHandler | null } = { current: null };
+    const page: Page = {
+      events: [msg(1, "one"), msg(2, "two"), msg(3, "three"), msg(4, "four")],
+      nextBefore: null,
+    };
+    const fetcher = async () => page;
+    const view = (active: boolean) => (
+      <MainFocusContext.Provider value={{ active, bus }}>
+        <Timeline sessionId="s1" live={false} fetcher={fetcher} />
+      </MainFocusContext.Provider>
+    );
+    const { rerender } = render(view(false));
+    await act(async () => {});
+    const press = (action: Parameters<MainKeyHandler>[0]) =>
+      act(() => {
+        expect(bus.current?.(action)).toBe(true);
+      });
+    const marked = () =>
+      document
+        .querySelector("[aria-current='step']")
+        ?.textContent?.match(/one|two|three|four/)?.[0];
+    press({ type: "move", by: -1 });
+    expect(marked()).toBeUndefined();
+    rerender(view(true));
+    await act(async () => {});
+    expect(marked()).toBe("three");
+    press({ type: "goto", where: "first" });
+    expect(marked()).toBe("one");
+    press({ type: "move", by: 2 });
+    expect(marked()).toBe("three");
+    press({ type: "page", by: 8 });
+    expect(marked()).toBe("four");
+    press({ type: "goto", where: 2 });
+    expect(marked()).toBe("two");
+    expect(bus.current?.({ type: "open" })).toBe(false);
   });
 
   it("explains an empty history and errors", async () => {

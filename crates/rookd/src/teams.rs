@@ -247,6 +247,7 @@ pub fn stage_request(
         isolate: true,
         adapter: Some(adapter),
         prompt: Some(prompt),
+        assisted: false,
     })
 }
 

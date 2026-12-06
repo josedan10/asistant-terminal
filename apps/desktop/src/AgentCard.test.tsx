@@ -31,7 +31,7 @@ describe("AgentCard", () => {
         pendingApprovals: 2,
       }),
     );
-    render(<AgentCard store={store} id="s1" current />);
+    render(<AgentCard store={store} id="s1" cursor="s1" />);
     const el = screen.getByRole("article", { name: "claude session s1" });
     expect(el.textContent).toContain("running");
     expect(el.textContent).toContain("fix the build");
@@ -57,6 +57,22 @@ describe("AgentCard", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "open session s1" }));
     expect(onSelect).toHaveBeenCalledWith("s1");
+  });
+
+  it("marks an assisted session, and only that one", () => {
+    const store = storeWith(card("s1", { assisted: true }), card("s2"));
+    render(
+      <>
+        <AgentCard store={store} id="s1" />
+        <AgentCard store={store} id="s2" />
+      </>,
+    );
+    expect(
+      within(screen.getByRole("article", { name: "claude session s1" })).getByText("Assisted"),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByRole("article", { name: "claude session s2" })).queryByText("Assisted"),
+    ).toBeNull();
   });
 
   it("a failed session shows its error", () => {

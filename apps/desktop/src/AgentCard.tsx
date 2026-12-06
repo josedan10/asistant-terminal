@@ -58,19 +58,30 @@ const TreeNode = memo(function TreeNode({
   id,
   path,
   onSelect,
+  cursor,
 }: {
   store: BoardStore;
   id: string;
   path: readonly string[];
   onSelect?: Select;
+  cursor: string | null;
 }) {
   const card = useBoard(store, (s) => s.cards.get(id));
   if (!card) return null;
   const children = card.children.filter((c) => !path.includes(c));
+  const current = cursor === id;
   return (
-    <li className="mt-1">
+    <li
+      aria-current={current ? "true" : undefined}
+      className={`mt-1 ${current ? "border-l-2 border-hud-cyan bg-hud-cyan/10 pl-1" : ""}`}
+    >
       <div className="flex items-center gap-2 text-xs">
         <StateBadge card={card} />
+        {current && (
+          <span className="rounded bg-hud-cyan px-1 text-[10px] font-semibold text-black">
+            Current
+          </span>
+        )}
         {onSelect ? (
           <button
             type="button"
@@ -93,7 +104,14 @@ const TreeNode = memo(function TreeNode({
       {children.length > 0 && (
         <ul className="ml-3 border-l border-neutral-800 pl-2">
           {children.map((c) => (
-            <TreeNode key={c} store={store} id={c} path={[...path, id]} onSelect={onSelect} />
+            <TreeNode
+              key={c}
+              store={store}
+              id={c}
+              path={[...path, id]}
+              onSelect={onSelect}
+              cursor={cursor}
+            />
           ))}
         </ul>
       )}
@@ -109,28 +127,41 @@ export function SubagentTree({
   store,
   root,
   onSelect,
+  cursor = null,
 }: {
   store: BoardStore;
   root: SessionCard;
   onSelect?: Select;
+  /** The subagent the keyboard is on, if it is under this root. */
+  cursor?: string | null;
 }) {
   const summary = useBoard(store, (s) => subagentSummary(s.cards, root.id));
   const [open, setOpen] = useState(false);
+  const onChild = cursor !== null && cursor !== root.id;
+  const expanded = open || onChild;
   if (root.children.length === 0) return null;
   return (
     <div className="mt-1">
       <button
         type="button"
-        aria-expanded={open}
+        aria-expanded={expanded}
         onClick={() => setOpen((o) => !o)}
+        disabled={onChild}
         className="text-left text-[11px] text-neutral-400 hover:text-neutral-200"
       >
-        {open ? "▾" : "▸"} {summary}
+        {expanded ? "▾" : "▸"} {summary}
       </button>
-      {open && (
+      {expanded && (
         <ul aria-label="subagents">
           {root.children.map((c) => (
-            <TreeNode key={c} store={store} id={c} path={[root.id]} onSelect={onSelect} />
+            <TreeNode
+              key={c}
+              store={store}
+              id={c}
+              path={[root.id]}
+              onSelect={onSelect}
+              cursor={cursor}
+            />
           ))}
         </ul>
       )}
@@ -143,14 +174,15 @@ export const AgentCard = memo(function AgentCard({
   store,
   id,
   onSelect,
-  current = false,
+  cursor = null,
 }: {
   store: BoardStore;
   id: string;
   onSelect?: Select;
-  /** The session j and k are on. */
-  current?: boolean;
+  /** The session the keys are on when it is this card or one of its subagents (else null). */
+  cursor?: string | null;
 }) {
+  const current = cursor === id;
   const card = useBoard(store, (s) => s.cards.get(id));
   const pending = useBoard(store, (s) => pendingInTree(s.cards, id));
   if (!card) return null;
@@ -164,6 +196,14 @@ export const AgentCard = memo(function AgentCard({
       <header className="flex items-center gap-2">
         <span className="font-medium">{card.agent}</span>
         <StateBadge card={card} />
+        {card.assisted === true && (
+          <span
+            title="You work in a terminal of your own; the agent only reads, explains and suggests"
+            className="rounded border border-hud-cyan/60 px-1.5 text-xs text-hud-cyan"
+          >
+            Assisted
+          </span>
+        )}
         {pending > 0 && (
           <span className="rounded bg-amber-500 px-1.5 text-xs font-semibold text-black">
             {pending} pending
@@ -187,7 +227,7 @@ export const AgentCard = memo(function AgentCard({
       )}
       {card.step && <p className="truncate text-xs text-sky-300">{card.step}</p>}
       {card.lastError && <p className="truncate text-xs text-red-400">{card.lastError}</p>}
-      <SubagentTree store={store} root={card} onSelect={onSelect} />
+      <SubagentTree store={store} root={card} onSelect={onSelect} cursor={cursor} />
     </article>
   );
 });

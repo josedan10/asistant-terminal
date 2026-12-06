@@ -88,6 +88,7 @@ async fn start_sleeper(e: &Env, script: &str) -> String {
         isolate: true,
         adapter: None,
         prompt: None,
+        assisted: false,
     };
     e.sessions.start(req).await.unwrap().id.clone()
 }

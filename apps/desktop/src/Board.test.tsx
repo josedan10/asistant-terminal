@@ -98,4 +98,24 @@ describe("Board", () => {
     expect(mounted).toBeGreaterThan(0);
     expect(mounted).toBeLessThan(20);
   });
+
+  it("marks a subagent the keyboard is on, without a button when Mouse is off", () => {
+    const store = new BoardStore();
+    store.push({
+      type: "snapshot",
+      cards: [
+        card("s1", { children: ["s1:a"] }),
+        card("s1:a", { parentId: "s1", rootId: "s1", task: "explore" }),
+      ],
+      seq: 1,
+      version: null,
+    });
+    store.flush();
+    render(<Board store={store} cursorId="s1:a" />);
+    expect(screen.queryByRole("button", { name: "explore" })).toBeNull();
+    const marked = [...document.querySelectorAll("[aria-current='true']")];
+    expect(marked.map((el) => el.tagName)).toEqual(["LI"]);
+    expect(marked[0]?.textContent).toContain("explore");
+    expect(screen.getByRole("article").getAttribute("aria-current")).toBeNull();
+  });
 });

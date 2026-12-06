@@ -95,6 +95,7 @@ export function Launcher({
     model: "",
     worktree: true,
     base: "",
+    assisted: false,
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -238,6 +239,23 @@ export function Launcher({
             />
           </label>
         )}
+        <div className="flex flex-col gap-1">
+          <label className="flex items-center gap-2 text-sm text-neutral-300">
+            <input
+              type="checkbox"
+              checked={input.assisted}
+              onChange={(e) => set("assisted", e.target.checked)}
+            />
+            Assisted
+          </label>
+          {input.assisted && (
+            <p className="text-xs text-neutral-500">
+              You get a terminal of your own in the session's folder. The agent only reads, explains
+              and suggests: it can't run commands or change files. The terminal stays on this
+              computer, and the agent sees only what you share from it.
+            </p>
+          )}
+        </div>
         {error && (
           <p role="alert" className="text-xs text-red-400">
             {error}

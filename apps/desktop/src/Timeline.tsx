@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   type ChatItem,
   filterSpeakers,
@@ -8,6 +8,7 @@ import {
   type Tone,
   toItems,
 } from "./chat.ts";
+import { useMainKeys } from "./mainFocus.ts";
 import { type FetchPage, useTimeline } from "./timeline.ts";
 
 const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour12: false });
@@ -152,6 +153,27 @@ export function Timeline({
   });
   const lastKey = rows.at(-1)?.key;
   const stick = useRef(true);
+  // The step the keys are on. null follows the newest step.
+  const [step, setStep] = useState<number | null>(null);
+  const last = rows.length - 1;
+  const at = step === null ? null : Math.min(step, last);
+  const active = useMainKeys((action) => {
+    if (rows.length === 0) return false;
+    let next: number;
+    if (action.type === "move" || action.type === "page") {
+      next = Math.min(last, Math.max(0, (at ?? last) + action.by));
+    } else if (action.type === "goto") {
+      next =
+        action.where === "first"
+          ? 0
+          : action.where === "last"
+            ? last
+            : Math.min(rows.length, Math.max(1, action.where)) - 1;
+    } else return false;
+    setStep(next);
+    virtual.scrollToIndex(next, { align: "auto" });
+    return true;
+  });
   // Follow new events only while the reader is at the bottom (one scroll per change).
   useEffect(() => {
     if (lastKey !== undefined && stick.current)
@@ -195,7 +217,8 @@ export function Timeline({
                 key={item.key}
                 data-index={item.index}
                 ref={virtual.measureElement}
-                className="absolute left-0 w-full"
+                aria-current={active && item.index === at ? "step" : undefined}
+                className={`absolute left-0 w-full ${active && item.index === at ? "bg-hud-cyan/10 outline outline-1 -outline-offset-1 outline-hud-cyan/60" : ""}`}
                 style={{ transform: `translateY(${item.start}px)` }}
               >
                 <Row i={i} />

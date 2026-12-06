@@ -13,6 +13,7 @@ const input = (adapter: "claude" | "codex" | "grok") => ({
   model: "",
   worktree: false,
   base: "",
+  assisted: false,
 });
 
 describe("what the app sends to the daemon", () => {
@@ -35,6 +36,14 @@ describe("what the app sends to the daemon", () => {
     expect(invoke).toHaveBeenCalledWith("terminal_start", { cwd: "/w" });
     invoke.mockResolvedValue({});
     await expect(tauriLauncher.terminal("/w")).rejects.toThrow("session id");
+  });
+
+  it("asks for assisted mode only when the launch says so", async () => {
+    await tauriLauncher.launch(input("claude"));
+    await tauriLauncher.launch({ ...input("codex"), assisted: true });
+    const sent = invoke.mock.calls.map((c) => c[1].launch);
+    expect(sent.map((l) => l.assisted)).toEqual([false, true]);
+    expect(sent.every((l) => l.conversation === true)).toBe(true);
   });
 
   it("sends a reply to its own session", async () => {

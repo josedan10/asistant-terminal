@@ -1,25 +1,29 @@
 export const GROUPS: { title: string; rows: [string, string][] }[] = [
   {
-    title: "Sessions",
+    title: "Moving",
     rows: [
-      ["j  k  ↓ ↑", "Next and previous session"],
+      ["Ctrl-w w", "Change which region the keys drive: sessions or main"],
+      ["j  k  ↓ ↑", "Sessions: next and previous, then into their subagents. Main: step or scroll"],
       ["4j", "Move by a count"],
-      ["gg  G", "First and last session"],
-      ["0", "First session"],
-      ["Ctrl-d  Ctrl-u", "Move by 8"],
-      ["Ctrl-f  Ctrl-b", "Move by 16"],
-      ["l  Enter  →", "Open the current session"],
+      ["gg  G", "First and last"],
+      ["0", "First"],
+      ["Ctrl-d  Ctrl-u", "Move by 8 (in Changes, scroll the diff)"],
+      ["Ctrl-f  Ctrl-b", "Move by 16 (in Changes, scroll the diff)"],
+    ],
+  },
+  {
+    title: "Zoom",
+    rows: [
+      ["l  Enter  →", "Zoom into the highlighted agent or subagent"],
+      ["Ctrl-w >", "Zoom in: the highlighted one, or from main its first subagent"],
+      ["Ctrl-w <", "Zoom out: subagent, then its parent, then the board"],
+      ["Ctrl-w =", "Zoom all the way out to the board"],
       ["h  Esc  ←", "Close the session"],
     ],
   },
   {
     title: "Panes",
-    rows: [
-      ["Ctrl-w l  Ctrl-w h", "Open or close the side pane"],
-      ["Ctrl-w w", "Switch pane"],
-      ["Ctrl-w <  Ctrl-w >", "Widen the session list, or give that space to the chat"],
-      ["Ctrl-w =", "Reset the session list"],
-    ],
+    rows: [["Ctrl-w l  Ctrl-w h", "Open or close the side pane"]],
   },
   {
     title: "Chat",
@@ -28,6 +32,10 @@ export const GROUPS: { title: string; rows: [string, string][] }[] = [
       ["Enter", "Send the message"],
       ["Shift+Enter", "New line in the message"],
     ],
+  },
+  {
+    title: "Teams",
+    rows: [["+  -", "Zoom the teams canvas in and out"]],
   },
   {
     title: "Anywhere",

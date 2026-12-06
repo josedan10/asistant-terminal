@@ -14,6 +14,8 @@ export interface SharingApi {
   share(id: string, source: string, text: string): Promise<number>;
   shared(id: string): Promise<SharedItem[]>;
   clearShared(id: string): Promise<void>;
+  /** Turn assisted mode on or off: a shell of the person's own, and an agent that only reads. */
+  setAssisted(id: string, assisted: boolean): Promise<void>;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -42,5 +44,8 @@ export const tauriSharing: SharingApi = {
   },
   async clearShared(id) {
     await invoke("session_clear_shared", { sessionId: id });
+  },
+  async setAssisted(id, assisted) {
+    await invoke("session_set_assisted", { sessionId: id, assisted });
   },
 };

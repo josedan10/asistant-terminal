@@ -14,6 +14,7 @@ export function ConversationControls({
   version,
   sharing = tauriSharing,
   launcher,
+  assisted = false,
 }: {
   id: string;
   agent: string;
@@ -21,13 +22,65 @@ export function ConversationControls({
   version: number | string;
   sharing?: SharingApi;
   launcher?: Pick<LauncherApi, "models">;
+  /** Whether the session is in assisted mode now. */
+  assisted?: boolean;
 }) {
   return (
     <div className="flex flex-col gap-1">
+      <AssistedToggle id={id} assisted={assisted} sharing={sharing} />
       {hasModelChoice(agent) && (
         <ModelPicker id={id} agent={agent} sharing={sharing} launcher={launcher} />
       )}
       <SharedContext key={version} id={id} sharing={sharing} />
+    </div>
+  );
+}
+
+/**
+ * Assisted mode for a conversation that is already running: the person gets a terminal of their
+ * own in the session's folder, and the agent only reads, explains and suggests from its next turn.
+ * It can only be turned on between turns, which is where this is shown.
+ */
+export function AssistedToggle({
+  id,
+  assisted,
+  sharing = tauriSharing,
+}: {
+  id: string;
+  assisted: boolean;
+  sharing?: SharingApi;
+}) {
+  // What was just chosen, until the card catches up with it.
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the card changing is the reset
+  useEffect(() => setChosen(null), [assisted]);
+  const on = chosen ?? assisted;
+  const toggle = async (next: boolean) => {
+    setError(null);
+    try {
+      await sharing.setAssisted(id, next);
+      setChosen(next);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 font-hud text-[10px] tracking-[0.15em] text-hud-dim">
+      <label className="flex items-center gap-1">
+        <input type="checkbox" checked={on} onChange={(e) => void toggle(e.target.checked)} />
+        ASSISTED
+      </label>
+      <span className="text-hud-ice normal-case tracking-normal">
+        {on
+          ? "You work in the Terminal tab; the agent only reads, explains and suggests."
+          : "Work in a terminal of your own while the agent only reads and suggests."}
+      </span>
+      {error && (
+        <span role="alert" className="text-hud-red normal-case tracking-normal">
+          {error}
+        </span>
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import {
   type Changes,
   type ChangesApi,
@@ -8,6 +8,7 @@ import {
   tauriChanges,
 } from "./changes.ts";
 import { describeError } from "./errors.ts";
+import { scrollFor, useMainKeys } from "./mainFocus.ts";
 
 const STATUS: Record<FileDiff["status"], string> = {
   added: "A",
@@ -64,6 +65,26 @@ export function ChangesView({
 
   const files = useMemo(() => parsePatch(changes?.patch ?? ""), [changes]);
   const file = files.find((f) => f.path === picked) ?? files[0] ?? null;
+  const diff = useRef<HTMLElement>(null);
+  const active = useMainKeys((action) => {
+    // j, k, gg and G pick the file; the paging keys scroll its diff.
+    if (action.type === "page") return scrollFor(diff.current, action);
+    if (files.length === 0) return false;
+    const now = file ? files.indexOf(file) : 0;
+    let next: number;
+    if (action.type === "move") next = Math.min(files.length - 1, Math.max(0, now + action.by));
+    else if (action.type === "goto")
+      next =
+        action.where === "first"
+          ? 0
+          : action.where === "last"
+            ? files.length - 1
+            : Math.min(files.length, Math.max(1, action.where)) - 1;
+    else return false;
+    setPicked(files[next]?.path ?? null);
+    if (diff.current) diff.current.scrollTop = 0;
+    return true;
+  });
   const additions = files.reduce((n, f) => n + f.additions, 0);
   const deletions = files.reduce((n, f) => n + f.deletions, 0);
 
@@ -118,6 +139,7 @@ export function ChangesView({
                 key={f.path}
                 type="button"
                 aria-current={f === file ? "true" : undefined}
+                data-keys={active && f === file ? "true" : undefined}
                 onClick={() => setPicked(f.path)}
                 title={f.from ? `${f.from} → ${f.path}` : f.path}
                 className={`flex items-center gap-1 px-1 py-0.5 text-left ${f === file ? "bg-hud-cyan/10 text-hud-cyan" : "text-hud-ice hover:bg-hud-panel"}`}
@@ -129,16 +151,17 @@ export function ChangesView({
               </button>
             ))}
           </nav>
-          {file && <FileView file={file} />}
+          {file && <FileView file={file} scroller={diff} />}
         </div>
       )}
     </section>
   );
 }
 
-function FileView({ file }: { file: FileDiff }) {
+function FileView({ file, scroller }: { file: FileDiff; scroller: RefObject<HTMLElement | null> }) {
   return (
     <section
+      ref={scroller}
       aria-label={`diff of ${file.path}`}
       className="min-w-0 flex-1 overflow-auto bg-neutral-950 font-mono"
     >

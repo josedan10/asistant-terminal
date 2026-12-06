@@ -102,6 +102,14 @@ impl Default for Policy {
     }
 }
 
+/// Whether an assisted session (the person works in their own shell and the agent only reads,
+/// explains and suggests) must refuse this tool call, whatever the policy rules say. A tool is
+/// refused when it is one of the shell or write tools, or, for agents that report how risky a call
+/// is, when it is not a read.
+pub fn denied_when_assisted(tool: &str, risk: Option<rook_protocol::Risk>) -> bool {
+    rook_adapters::claude::WRITE_TOOLS.contains(&tool) || risk == Some(rook_protocol::Risk::High)
+}
+
 /// Longest tool name a rule may carry.
 pub const MAX_TOOL_NAME: usize = 128;
 
@@ -575,5 +583,38 @@ mod tests {
         assert!(!p.context7_for(&dir.path().join("relative/app")));
         assert!(!p.context7_for(&app.join("missing")));
         assert!(!Policy::default().context7_for(&app), "off by default");
+    }
+
+    #[test]
+    fn an_assisted_session_refuses_shell_and_write_tools_and_keeps_reads() {
+        use rook_protocol::Risk;
+        for tool in [
+            "Bash",
+            "Edit",
+            "Write",
+            "MultiEdit",
+            "NotebookEdit",
+            "KillShell",
+        ] {
+            assert!(denied_when_assisted(tool, None), "{tool}");
+            assert!(
+                denied_when_assisted(tool, Some(Risk::Low)),
+                "a low risk label does not lift the ban on {tool}"
+            );
+        }
+        for tool in [
+            "Read",
+            "Grep",
+            "Glob",
+            "WebFetch",
+            "mcp__rook-context__search",
+        ] {
+            assert!(!denied_when_assisted(tool, None), "{tool}");
+        }
+        assert!(!denied_when_assisted("read_file", Some(Risk::Low)));
+        assert!(
+            denied_when_assisted("run_command", Some(Risk::High)),
+            "an agent that reports a call as more than a read is refused"
+        );
     }
 }

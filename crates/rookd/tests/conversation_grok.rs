@@ -109,6 +109,7 @@ fn req(e: &Env) -> StartRequest {
         isolate: true,
         adapter: Some(Adapter::Grok),
         prompt: Some("first".into()),
+        assisted: false,
     }
 }
 

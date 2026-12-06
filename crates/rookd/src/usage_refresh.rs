@@ -45,6 +45,7 @@ pub fn claude_request(dir: &Path, model: &str) -> StartRequest {
         isolate: true,
         adapter: Some(Adapter::Claude),
         prompt: Some(PROMPT.into()),
+        assisted: false,
     }
 }
 

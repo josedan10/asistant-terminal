@@ -67,6 +67,10 @@ pub struct Launch {
     /// Keep the session open between turns, so it can be replied to (Claude Code only).
     #[serde(default)]
     pub conversation: bool,
+    /// Assisted mode: a shell of the person's own beside the agent, which only reads, explains and
+    /// suggests. Goes with a conversation.
+    #[serde(default)]
+    pub assisted: bool,
 }
 
 /// `sessions.start` params for a launch running in `cwd`.
@@ -87,6 +91,10 @@ pub fn start_params(l: &Launch, cwd: &str) -> Value {
     }
     if l.conversation {
         p["conversation"] = true.into();
+    }
+    // Assisted needs the session to stay open: the daemon refuses it otherwise.
+    if l.assisted && l.conversation {
+        p["assisted"] = true.into();
     }
     p
 }
@@ -218,6 +226,7 @@ mod tests {
             worktree: false,
             base: None,
             conversation: false,
+            assisted: false,
         };
         assert!(start_params(&l, "/w").get("conversation").is_none());
         l.conversation = true;
@@ -227,6 +236,24 @@ mod tests {
             serde_json::from_value(json!({ "adapter": "codex", "prompt": "p", "dir": "/w" }))
                 .unwrap();
         assert!(!parsed.conversation);
+    }
+
+    #[test]
+    fn a_launch_asks_for_assisted_mode_only_with_a_conversation() {
+        let mut l = launch_req(false);
+        assert!(start_params(&l, "/w").get("assisted").is_none());
+        l.assisted = true;
+        assert!(
+            start_params(&l, "/w").get("assisted").is_none(),
+            "a single run cannot be assisted"
+        );
+        l.conversation = true;
+        assert_eq!(start_params(&l, "/w")["assisted"], json!(true));
+        let parsed: Launch = serde_json::from_value(
+            json!({ "adapter": "codex", "prompt": "p", "dir": "/w", "assisted": true }),
+        )
+        .unwrap();
+        assert!(parsed.assisted);
     }
 
     #[test]
@@ -322,6 +349,7 @@ mod tests {
             worktree,
             base: None,
             conversation: false,
+            assisted: false,
         }
     }
 

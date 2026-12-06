@@ -434,3 +434,30 @@ fn a_permission_prompt_tool_is_added_once_and_the_prompt_stays_after_p() {
     );
     assert!(with_permission_prompt(&[]).len() == 2);
 }
+
+#[test]
+fn an_assisted_run_removes_the_shell_and_write_tools_and_never_stacks_the_flag() {
+    use rook_adapters::claude::{WRITE_TOOLS, resume_argv, without_write_tools};
+    let first = argv("claude", "explain this", None);
+    let once = without_write_tools(&first);
+    assert_eq!(
+        &once[..3],
+        ["claude", "--disallowedTools", &WRITE_TOOLS.join(",")]
+    );
+    assert_eq!(&once[3..], &first[1..], "everything else stays as it was");
+    assert!(WRITE_TOOLS.contains(&"Bash") && WRITE_TOOLS.contains(&"Edit"));
+
+    assert_eq!(
+        without_write_tools(&once),
+        once,
+        "applying it twice changes nothing"
+    );
+    let resumed = resume_argv(&once, "abc", "next").unwrap();
+    assert_eq!(
+        without_write_tools(&resumed)
+            .iter()
+            .filter(|a| *a == "--disallowedTools")
+            .count(),
+        1
+    );
+}

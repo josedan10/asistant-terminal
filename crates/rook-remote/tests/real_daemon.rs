@@ -145,6 +145,7 @@ impl Chain {
             isolate: true,
             adapter: None,
             prompt: None,
+            assisted: false,
         };
         self.sessions.start(req).await.unwrap().id.clone()
     }

@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { BoardStore } from "./board.ts";
+import { tauriTeams } from "./teams.ts";
 import { card, stubLayout } from "./testing.ts";
+import type { FetchPage } from "./timeline.ts";
 
 stubLayout();
 
@@ -26,6 +28,7 @@ describe("App", () => {
     localStorage.removeItem("rook.interaction");
     localStorage.removeItem("rook.paneWidth");
     localStorage.removeItem("rook.sessionsWidth");
+    localStorage.removeItem("rook.teamsZoom");
   });
   afterEach(cleanup);
 
@@ -79,6 +82,7 @@ describe("App", () => {
     await act(async () => {});
     expect(screen.getByRole("region", { name: "session s1" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "plans" })).toBeNull();
+    expect(screen.getByRole("region", { name: "teams" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "close session" }));
     await act(async () => {});
     expect(screen.getByRole("region", { name: "plans" })).toBeTruthy();
@@ -443,7 +447,8 @@ describe("App", () => {
     expect(screen.queryByRole("region", { name: "session s1" })).toBeNull();
 
     fireEvent.keyDown(window, { key: "?" });
-    expect(screen.getByRole("dialog", { name: "keyboard shortcuts" })).toBeTruthy();
+    const help = screen.getByRole("dialog", { name: "keyboard shortcuts" });
+    expect(within(help).getByRole("row", { name: /zoom the teams canvas/i })).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "keyboard shortcuts" })).toBeNull();
 
@@ -496,12 +501,14 @@ describe("App", () => {
     expect(screen.getByRole("region", { name: "session s2" })).toBeTruthy();
     expect(sep().getAttribute("aria-valuenow")).toBe("376");
 
+    // Zoom keys never resize the panes.
     fireEvent.keyDown(window, { key: "w", ctrlKey: true });
     fireEvent.keyDown(window, { key: ">" });
-    expect(sep().getAttribute("aria-valuenow")).toBe("328");
     fireEvent.keyDown(window, { key: "w", ctrlKey: true });
     fireEvent.keyDown(window, { key: "=" });
-    expect(sep().getAttribute("aria-valuenow")).toBe("300");
+    expect(sep().getAttribute("aria-valuenow")).toBe("376");
+    fireEvent.keyDown(window, { key: "l" });
+    await act(async () => {});
 
     fireEvent.keyDown(window, { key: "h" });
     await act(async () => {});
@@ -513,7 +520,7 @@ describe("App", () => {
     fireEvent.pointerDown(sep(), { button: 0, clientX: 200 });
     fireEvent.pointerMove(window, { clientX: 40 });
     fireEvent.pointerUp(window);
-    expect(sep().getAttribute("aria-valuenow")).toBe("300");
+    expect(sep().getAttribute("aria-valuenow")).toBe("376");
     fireEvent.keyDown(window, { key: "Enter" });
     await act(async () => {});
     expect(screen.getByRole("region", { name: "session s2" })).toBeTruthy();
@@ -546,5 +553,277 @@ describe("App", () => {
     const bar = screen.getByRole("region", { name: "current directory" });
     expect(bar.textContent).toContain("/repo");
     expect(bar.textContent).toContain("Unavailable");
+  });
+
+  describe("focus and zoom", () => {
+    async function mount(
+      timelineFetcher: FetchPage = async () => ({ events: [], nextBefore: null }),
+    ) {
+      let store: BoardStore | undefined;
+      render(
+        <App
+          start={async (s) => {
+            store = s;
+          }}
+          plansFetcher={noPlans}
+          timelineFetcher={timelineFetcher}
+        />,
+      );
+      act(() => {
+        store?.push({
+          type: "snapshot",
+          cards: [
+            card("s1", { children: ["s1:a"], updatedAt: 2 }),
+            card("s1:a", { parentId: "s1", rootId: "s1", task: "explore", children: ["s1:b"] }),
+            card("s1:b", { parentId: "s1:a", rootId: "s1", task: "dig" }),
+            card("s2", { updatedAt: 1 }),
+          ],
+          seq: 1,
+          version: null,
+        });
+        store?.flush();
+      });
+      await act(async () => {});
+    }
+    const key = (k: string, ctrlKey = false) => fireEvent.keyDown(window, { key: k, ctrlKey });
+    const chord = (k: string) => {
+      key("w", true);
+      key(k, k === "w");
+    };
+    const current = () =>
+      document
+        .querySelector("[aria-current='true'], [aria-current='step']")
+        ?.getAttribute("aria-label") ??
+      document.querySelector("li[aria-current='true']")?.textContent;
+    const mark = (region: string) =>
+      document.querySelector(`[data-region='${region}']`)?.getAttribute("data-focused");
+
+    it("walks into the subagents with j and zooms in and out with Mouse off", async () => {
+      await mount();
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Mouse opens sessions and drags pane edges" }),
+      );
+      expect(screen.queryByRole("button", { name: "explore" })).toBeNull();
+      expect(current()).toBe("claude session s1");
+      key("j");
+      expect(current()).toContain("explore");
+      key("j");
+      expect(current()).toContain("dig");
+      key("j");
+      expect(current()).toBe("claude session s2");
+      key("g");
+      key("g");
+      expect(current()).toBe("claude session s1");
+      key("G");
+      expect(current()).toBe("claude session s2");
+      key("k");
+      key("Enter");
+      await act(async () => {});
+      expect(screen.getByRole("region", { name: "session s1:b" })).toBeTruthy();
+      expect(screen.getByText(/Subagent of claude/)).toBeTruthy();
+
+      chord("<");
+      await act(async () => {});
+      expect(screen.getByRole("region", { name: "session s1:a" })).toBeTruthy();
+      chord("<");
+      await act(async () => {});
+      expect(screen.getByRole("region", { name: "session s1" })).toBeTruthy();
+      chord("<");
+      await act(async () => {});
+      expect(screen.queryByRole("region", { name: /^session / })).toBeNull();
+      expect(screen.getByRole("region", { name: "sessions" })).toBeTruthy();
+      // Back on the board, the mark followed the zoom.
+      expect(current()).toBe("claude session s1");
+
+      chord(">");
+      await act(async () => {});
+      expect(screen.getByRole("region", { name: "session s1" })).toBeTruthy();
+      // From the main region, zooming in goes to the first subagent.
+      chord("w");
+      chord(">");
+      await act(async () => {});
+      expect(screen.getByRole("region", { name: "session s1:a" })).toBeTruthy();
+      chord("=");
+      await act(async () => {});
+      expect(screen.queryByRole("region", { name: /^session / })).toBeNull();
+    });
+
+    it("changes the region the keys drive with Ctrl-w w, and marks it", async () => {
+      await mount();
+      expect(mark("sessions")).toBe("true");
+      expect(mark("main")).toBeNull();
+      key("l");
+      await act(async () => {});
+      chord("w");
+      expect(mark("main")).toBe("true");
+      expect(mark("sessions")).toBeNull();
+      expect(screen.getByText("main")).toBeTruthy();
+      // j no longer moves the session cursor; it belongs to the main region now.
+      key("j");
+      expect(current()).toBe("claude session s1");
+      chord("w");
+      expect(mark("sessions")).toBe("true");
+      key("j");
+      expect(current()).toContain("explore");
+    });
+
+    it("uses counted session navigation and drives the selected subagent's steps from main", async () => {
+      const fetcher: FetchPage = async (id) => ({
+        events: [1, 2, 3].map((seq) => ({
+          seq,
+          event: {
+            sessionId: id,
+            agent: "claude",
+            ts: seq,
+            kind: { type: "message", role: "assistant", text: `${id} step ${seq}` },
+          },
+        })),
+        nextBefore: null,
+      });
+      await mount(fetcher);
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Mouse opens sessions and drags pane edges" }),
+      );
+      key("2");
+      key("j");
+      expect(current()).toContain("dig");
+      key("l");
+      await act(async () => {});
+      expect(screen.getByText("s1:b step 1")).toBeTruthy();
+      expect(screen.queryByText("s1 step 1")).toBeNull();
+
+      chord("w");
+      key("g");
+      key("g");
+      const step = () => document.querySelector("[aria-current='step']")?.textContent;
+      expect(step()).toContain("s1:b step 1");
+      key("2");
+      key("j");
+      expect(step()).toContain("s1:b step 3");
+      expect(document.querySelector("li[aria-current='true']")?.textContent).toContain("dig");
+    });
+
+    it("switches to main when Ctrl is released before the second w", async () => {
+      await mount();
+      key("w", true);
+      key("w");
+      expect(mark("main")).toBe("true");
+    });
+
+    it("lets Enter activate a focused detail tab with Mouse off", async () => {
+      await mount();
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Mouse opens sessions and drags pane edges" }),
+      );
+      key("l");
+      await act(async () => {});
+      chord("w");
+      const changes = screen.getByRole("button", { name: "Changes" });
+      changes.focus();
+      // Native button activation needs the Enter keydown's default action.
+      expect(fireEvent.keyDown(changes, { key: "Enter" })).toBe(true);
+    });
+
+    it("scrolls the plans view from the keyboard when no session is open", async () => {
+      await mount();
+      chord("w");
+      const scroller = document.querySelector("[data-region='main'] .overflow-auto") as HTMLElement;
+      key("j");
+      expect(scroller.scrollTop).toBe(32);
+      key("k");
+      key("k");
+      expect(scroller.scrollTop).toBe(0);
+    });
+  });
+
+  it("opens a stage from the canvas and preserves the focused team and goal draft", async () => {
+    const team = {
+      id: "t1",
+      goal: "first goal",
+      profile: "balanced",
+      reason: "default",
+      status: "running" as const,
+      detail: null,
+      worktree: "/worktree",
+      roles: [],
+      stages: [],
+    };
+    const list = vi.spyOn(tauriTeams, "list").mockResolvedValue([
+      team,
+      {
+        ...team,
+        id: "t2",
+        goal: "second goal",
+        stages: [
+          {
+            role: "reviewer",
+            agent: "codex",
+            model: null,
+            sessionId: "r1",
+            detail: null,
+            state: "running",
+          },
+        ],
+      },
+    ]);
+    try {
+      localStorage.setItem("rook.teamsZoom", "1");
+      const timelineFetcher = vi.fn(async () => ({ events: [], nextBefore: null }));
+      render(
+        <App
+          start={async (store) => {
+            store.push({
+              type: "snapshot",
+              cards: [card("r1", { step: "checking changes" })],
+              seq: 1,
+              version: null,
+            });
+            store.flush();
+          }}
+          plansFetcher={noPlans}
+          timelineFetcher={timelineFetcher}
+        />,
+      );
+      const canvas = screen.getByRole("region", { name: "teams" });
+      const teams = within(canvas);
+      const focus = await teams.findByRole("button", { name: "focus team t2" });
+      expect(teams.getByText("detail")).toBeTruthy();
+      fireEvent.click(focus);
+      expect(teams.getByText("checking changes")).toBeTruthy();
+      const draft = teams.getByRole<HTMLTextAreaElement>("textbox", { name: "team goal" });
+      fireEvent.change(draft, { target: { value: "draft goal" } });
+      expect(timelineFetcher).not.toHaveBeenCalled();
+
+      fireEvent.click(teams.getByRole("button", { name: "Open reviewer session" }));
+      expect(await screen.findByRole("region", { name: "session r1" })).toBeTruthy();
+      expect(screen.getByRole("region", { name: "teams" })).toBe(canvas);
+      expect(focus.getAttribute("aria-pressed")).toBe("true");
+      expect(draft.value).toBe("draft goal");
+
+      fireEvent.click(teams.getByRole("button", { name: "zoom out" }));
+      expect(teams.getByText("overview")).toBeTruthy();
+      expect(screen.getByRole("region", { name: "session r1" })).toBeTruthy();
+      fireEvent.click(teams.getByRole("button", { name: "zoom in" }));
+      expect(focus.getAttribute("aria-pressed")).toBe("true");
+      expect(teams.getByText("checking changes")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "close session" }));
+      expect(screen.queryByRole("region", { name: "session r1" })).toBeNull();
+      expect(screen.getByRole("region", { name: "teams" })).toBe(canvas);
+      expect(draft.value).toBe("draft goal");
+    } finally {
+      list.mockRestore();
+    }
+  });
+
+  it("zooms the teams canvas from the keyboard and remembers it", async () => {
+    render(<App start={async () => {}} plansFetcher={noPlans} />);
+    expect(screen.getByText("overview")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "+" });
+    expect(screen.getByText("detail")).toBeTruthy();
+    expect(localStorage.getItem("rook.teamsZoom")).toBe("1");
+    fireEvent.keyDown(window, { key: "-" });
+    expect(screen.getByText("overview")).toBeTruthy();
+    expect(localStorage.getItem("rook.teamsZoom")).toBe("0");
   });
 });

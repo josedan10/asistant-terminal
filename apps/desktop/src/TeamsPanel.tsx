@@ -1,7 +1,10 @@
+import type { SessionCard } from "@rook/protocol";
 import { type FormEvent, useEffect, useState } from "react";
 import { type BoardStore, useBoard } from "./board.ts";
 import { ChangesView } from "./ChangesView.tsx";
 import { type Controls, tauriControls } from "./controls.ts";
+import { tokens } from "./format.ts";
+import { clampZoom, ZOOM_MAX, ZOOM_MIN } from "./interaction.ts";
 import {
   type AdapterId,
   type LauncherApi,
@@ -26,9 +29,10 @@ import {
 import type { FetchPage } from "./timeline.ts";
 
 const ENDED = new Set(["done", "failed", "stopped"]);
+const NO_CARDS: ReadonlyMap<string, SessionCard> = new Map();
 
 /**
- * Teams of agents on one goal: start one in the current project, see who takes each role, switch
+ * Every team of agents on one zoomable canvas: start one in the current project, see who takes each role, switch
  * an agent or model for a role that has not started, and stop a team. Lists refresh on a timer;
  * a list that cannot be read keeps the last one, and only a person's action shows an error.
  */
@@ -40,24 +44,40 @@ export function TeamsPanel({
   store,
   timelineFetcher,
   controls,
+  cards = NO_CARDS,
+  zoom = ZOOM_MIN,
+  onZoom,
+  onOpenSession,
 }: {
   /** The project a new team works in (a git repository). */
   cwd: string;
   api?: TeamsApi;
   launcher?: Pick<LauncherApi, "models">;
   every?: number;
-  /** The board, for a stage's session (its state, cost and reply box). Without it, only the diagram. */
+  /** The live board, to show each stage's session next to it. */
   store?: BoardStore;
   timelineFetcher?: FetchPage;
   controls?: Controls;
+  cards?: ReadonlyMap<string, SessionCard>;
+  /** 0 is one row per team; 1 opens the focused team in place. */
+  zoom?: number;
+  onZoom?: (by: 1 | -1) => void;
+  /** Open a stage's session. The canvas stays on screen. */
+  onOpenSession?: (sessionId: string) => void;
 }) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [models, setModels] = useState<Models>(NO_MODELS);
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [teamId, setTeamId] = useState<string | null>(null);
-  const [focus, setFocus] = useState<NodeKey | null>(null);
+  const [focus, setFocus] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ teamId: string; node: NodeKey } | null>(null);
+  const level = clampZoom(zoom);
+  const focused = teams.find((t) => t.id === focus)?.id ?? teams[0]?.id ?? null;
+
+  const selectedTeam =
+    level >= 1 && selection?.teamId === focused ? teams.find((t) => t.id === focused) : undefined;
+  const stage = selectedTeam && selection ? stageOf(selectedTeam, selection.node) : undefined;
 
   useEffect(() => {
     let gone = false;
@@ -103,6 +123,8 @@ export function TeamsPanel({
     try {
       const team = await api.start(goal.trim(), cwd);
       setTeams((cur) => [team, ...cur]);
+      setFocus(team.id);
+      setSelection(null);
       setGoal("");
     } catch (err) {
       setError(String(err));
@@ -111,14 +133,33 @@ export function TeamsPanel({
     }
   };
 
-  const team = teams.find((t) => t.id === teamId) ?? teams[0];
-  const stage = team && focus ? stageOf(team, focus) : undefined;
-  const sessionId = stage?.sessionId ?? null;
-
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
       <section aria-label="teams" className="flex min-w-0 flex-1 flex-col gap-3 p-4">
-        <h2 className="font-hud text-[11px] tracking-[0.2em] text-hud-cyan">TEAMS</h2>
+        <header className="flex items-center gap-2">
+          <h2 className="font-hud text-[11px] tracking-[0.2em] text-hud-cyan">TEAMS</h2>
+          <span className="ml-auto flex items-center gap-1 text-xs text-hud-dim">
+            <button
+              type="button"
+              aria-label="zoom out"
+              disabled={level <= ZOOM_MIN}
+              onClick={() => onZoom?.(-1)}
+              className="border border-hud-line px-1.5 hover:text-hud-ice disabled:opacity-40"
+            >
+              −
+            </button>
+            <span>{level >= 1 ? "detail" : "overview"}</span>
+            <button
+              type="button"
+              aria-label="zoom in"
+              disabled={level >= ZOOM_MAX}
+              onClick={() => onZoom?.(1)}
+              className="border border-hud-line px-1.5 hover:text-hud-ice disabled:opacity-40"
+            >
+              +
+            </button>
+          </span>
+        </header>
         <form
           aria-label="start team"
           onSubmit={(e) => void start(e)}
@@ -155,64 +196,173 @@ export function TeamsPanel({
         {teams.length === 0 ? (
           <p className="text-xs text-hud-dim">No teams yet.</p>
         ) : (
-          <>
-            <ul aria-label="team list" className="flex flex-col gap-1">
-              {teams.map((t) => (
-                <li key={t.id} aria-label={`team ${t.id}`}>
-                  <button
-                    type="button"
-                    aria-pressed={t.id === team?.id}
-                    onClick={() => {
-                      setTeamId(t.id);
-                      setFocus(null);
-                    }}
-                    className={`flex w-full items-center gap-2 border px-2 py-1 text-left text-sm ${t.id === team?.id ? "border-hud-cyan/60 bg-hud-cyan/5" : "border-hud-line bg-hud-panel/60"}`}
-                  >
-                    <span className="font-hud text-[10px] tracking-[0.15em] text-hud-gold uppercase">
-                      {t.status}
-                    </span>
-                    <span className="truncate text-hud-ice">{t.goal}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {team && (
-              <TeamFlow
+          <ul aria-label="team list" className="flex flex-col gap-3">
+            {teams.map((team) => (
+              <TeamCard
+                key={team.id}
                 team={team}
                 models={models}
-                focus={focus}
-                onFocus={setFocus}
+                cards={cards}
+                detail={level >= 1 && team.id === focused}
+                onFocus={() => {
+                  if (focused !== team.id) setSelection(null);
+                  setFocus(team.id);
+                }}
+                node={selection?.teamId === team.id ? selection.node : null}
+                onNode={(node) => setSelection({ teamId: team.id, node })}
+                onOpenSession={onOpenSession}
                 onRole={(role, agent, model) =>
                   void act(() => api.setRole(team.id, role, agent, model))
                 }
                 onStop={() => void act(() => api.stop(team.id))}
               />
-            )}
-            {team && focus && (
-              <StageDetails
-                key={`${team.id}:${focus}`}
-                team={team}
-                focus={focus}
-                stage={stage}
-                store={store}
-                fetcher={timelineFetcher}
-              />
-            )}
-          </>
+            ))}
+          </ul>
+        )}
+        {selectedTeam && selection && (
+          <StageDetails
+            key={selectedTeam.id + selection.node}
+            team={selectedTeam}
+            focus={selection.node}
+            stage={stage}
+            store={store}
+            fetcher={timelineFetcher}
+          />
         )}
       </section>
-      {team && focus && (
+      {selectedTeam && selection && (
         <StageChat
-          key={`${team.id}:${focus}:chat`}
-          focus={focus}
+          key={selectedTeam.id + selection.node}
+          focus={selection.node}
           stage={stage}
-          sessionId={sessionId}
+          sessionId={stage?.sessionId ?? null}
           store={store}
           fetcher={timelineFetcher}
           controls={controls}
         />
       )}
     </div>
+  );
+}
+
+function TeamCard({
+  team,
+  models,
+  cards,
+  detail,
+  node,
+  onNode,
+  onFocus,
+  onOpenSession,
+  onRole,
+  onStop,
+}: {
+  team: Team;
+  models: Models;
+  cards: ReadonlyMap<string, SessionCard>;
+  detail: boolean;
+  node: NodeKey | null;
+  onNode: (key: NodeKey) => void;
+  onFocus: () => void;
+  onOpenSession?: (sessionId: string) => void;
+  onRole: (role: StageRole, agent: string | null, model: string | null) => void;
+  onStop: () => void;
+}) {
+  const ended = ENDED.has(team.status);
+  return (
+    <li
+      aria-label={`team ${team.id}`}
+      className="border border-hud-line bg-hud-panel/60 p-2 text-sm"
+    >
+      <header className="flex items-center gap-2">
+        <span className="font-hud text-[10px] tracking-[0.15em] text-hud-gold uppercase">
+          {team.status}
+        </span>
+        <button
+          type="button"
+          aria-label={`focus team ${team.id}`}
+          aria-pressed={detail}
+          onClick={onFocus}
+          className="truncate text-left text-hud-ice hover:text-hud-cyan"
+        >
+          {team.goal}
+        </button>
+        {!ended && (
+          <button
+            type="button"
+            onClick={onStop}
+            className="ml-auto text-xs text-hud-dim hover:text-hud-red"
+          >
+            Stop team
+          </button>
+        )}
+      </header>
+      {team.detail && <p className="text-xs text-hud-gold">{team.detail}</p>}
+      {detail ? (
+        <>
+          <p className="text-xs text-hud-dim">
+            {team.profile} profile · {team.reason}
+          </p>
+          <ol aria-label="stages" className="mt-2 flex flex-col items-stretch gap-1">
+            {STAGE_ROLES.map((role, n) => {
+              const lines = team.roles.filter((l) => l.role === role);
+              const stages = team.stages.filter((s) => s.role === role);
+              const count = Math.max(lines.length, stages.length, 1);
+              const locked = ended || stages.length > 0;
+              return (
+                <li key={role} className="flex flex-col items-center gap-1">
+                  {n > 0 && (
+                    <span aria-hidden="true" className="text-hud-dim">
+                      ↓
+                    </span>
+                  )}
+                  <div className="flex w-full flex-wrap justify-center gap-2">
+                    {Array.from({ length: count }, (_, i) => (
+                      <FlowNode
+                        key={nodeKey(role, i)}
+                        role={role}
+                        line={lines[i]}
+                        stage={stages[i]}
+                        models={models}
+                        locked={locked}
+                        selected={node === nodeKey(role, i)}
+                        onFocus={() => onNode(nodeKey(role, i))}
+                        card={stages[i]?.sessionId ? cards.get(stages[i].sessionId) : undefined}
+                        onOpenSession={onOpenSession}
+                        onRole={onRole}
+                      />
+                    ))}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </>
+      ) : (
+        <ol aria-label="pipeline" className="mt-1 flex flex-wrap items-center gap-1 text-xs">
+          {STAGE_ROLES.map((role) => {
+            const stages = team.stages.filter((s) => s.role === role);
+            const line = team.roles.find((l) => l.role === role);
+            return (
+              <li key={role} className="flex items-center gap-1 text-hud-dim">
+                <span className="font-hud text-[10px] tracking-[0.15em] text-hud-cyan uppercase">
+                  {role}
+                </span>
+                {stages.length > 0
+                  ? stages.map((s, i) => (
+                      // A role can have several stages (reviewers run side by side).
+                      // biome-ignore lint/suspicious/noArrayIndexKey: stages have no id
+                      <span key={i} className="text-hud-ice">
+                        {s.state}
+                      </span>
+                    ))
+                  : (line?.agent ?? "no candidate")}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </li>
   );
 }
 
@@ -224,79 +374,6 @@ const nodeKey = (role: StageRole, index: number): NodeKey => `${role}:${index}`;
 function stageOf(team: Team, key: NodeKey): Stage | undefined {
   const [role, index] = key.split(":");
   return team.stages.filter((s) => s.role === role)[Number(index)];
-}
-
-function TeamFlow({
-  team,
-  models,
-  focus,
-  onFocus,
-  onRole,
-  onStop,
-}: {
-  team: Team;
-  models: Models;
-  focus: NodeKey | null;
-  onFocus: (key: NodeKey) => void;
-  onRole: (role: StageRole, agent: string | null, model: string | null) => void;
-  onStop: () => void;
-}) {
-  const over = ENDED.has(team.status);
-  return (
-    <fieldset aria-label={`flow ${team.id}`} className="border border-hud-line bg-hud-panel/60 p-2">
-      <header className="flex items-center gap-2 text-sm">
-        <span className="font-hud text-[10px] tracking-[0.15em] text-hud-gold uppercase">
-          {team.status}
-        </span>
-        <span className="truncate text-hud-ice">{team.goal}</span>
-        {!over && (
-          <button
-            type="button"
-            onClick={onStop}
-            className="ml-auto text-xs text-hud-dim hover:text-hud-red"
-          >
-            Stop team
-          </button>
-        )}
-      </header>
-      <p className="text-xs text-hud-dim">
-        {team.profile} profile · {team.reason}
-      </p>
-      {team.detail && <p className="text-xs text-hud-gold">{team.detail}</p>}
-      <ol aria-label="stages" className="mt-2 flex flex-col items-stretch gap-1">
-        {STAGE_ROLES.map((role, n) => {
-          const lines = team.roles.filter((l) => l.role === role);
-          const stages = team.stages.filter((s) => s.role === role);
-          const count = Math.max(lines.length, stages.length, 1);
-          const locked = over || stages.length > 0;
-          return (
-            <li key={role} className="flex flex-col items-center gap-1">
-              {n > 0 && (
-                <span aria-hidden="true" className="text-hud-dim">
-                  ↓
-                </span>
-              )}
-              <div className="flex w-full flex-wrap justify-center gap-2">
-                {Array.from({ length: count }, (_, i) => (
-                  <FlowNode
-                    key={nodeKey(role, i)}
-                    role={role}
-                    line={lines[i]}
-                    stage={stages[i]}
-                    models={models}
-                    locked={locked}
-                    selected={focus === nodeKey(role, i)}
-                    onFocus={() => onFocus(nodeKey(role, i))}
-                    onRole={onRole}
-                  />
-                ))}
-              </div>
-            </li>
-          );
-        })}
-      </ol>
-    </fieldset>
-  );
 }
 
 const STATE_TEXT: Record<string, string> = {
@@ -313,6 +390,8 @@ function FlowNode({
   models,
   locked,
   selected,
+  card,
+  onOpenSession,
   onFocus,
   onRole,
 }: {
@@ -322,14 +401,18 @@ function FlowNode({
   models: Models;
   locked: boolean;
   selected: boolean;
+  card?: SessionCard;
+  onOpenSession?: (sessionId: string) => void;
   onFocus: () => void;
   onRole: (role: StageRole, agent: string | null, model: string | null) => void;
 }) {
   const agent = stage?.agent ?? line?.agent ?? null;
   const model = stage ? stage.model : (line?.model ?? null);
+  const sessionId = stage?.sessionId;
   const choices: AdapterId[] = [...STAGE_AGENTS];
   return (
-    <div
+    <fieldset
+      aria-label={`${role} node`}
       className={`flex min-w-44 flex-col gap-1 border p-2 text-xs ${selected ? "border-hud-cyan bg-hud-cyan/10" : "border-hud-line"}`}
     >
       <button
@@ -352,6 +435,25 @@ function FlowNode({
           <span className="text-hud-dim">not started</span>
         )}
       </button>
+      {line && <span className="text-hud-dim">({line.source})</span>}
+      {card?.step && <span className="truncate text-sky-300">{card.step}</span>}
+      {card && (
+        <span className="text-hud-dim">
+          {tokens(card.tokens.input)} in · {tokens(card.tokens.output)} out
+        </span>
+      )}
+      {card && card.pendingApprovals > 0 && (
+        <span className="text-hud-gold">{card.pendingApprovals} approvals</span>
+      )}
+      {sessionId && onOpenSession && (
+        <button
+          type="button"
+          onClick={() => onOpenSession(sessionId)}
+          className="ml-auto text-hud-cyan hover:underline"
+        >
+          Open {role} session
+        </button>
+      )}
       {!locked && (
         <>
           <select
@@ -384,7 +486,7 @@ function FlowNode({
           )}
         </>
       )}
-    </div>
+    </fieldset>
   );
 }
 

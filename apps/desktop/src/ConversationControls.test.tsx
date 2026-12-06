@@ -15,12 +15,14 @@ const models: Models = {
 function sharing(items: { source: string; chars: number }[] = []): SharingApi & {
   setModel: ReturnType<typeof vi.fn>;
   clearShared: ReturnType<typeof vi.fn>;
+  setAssisted: ReturnType<typeof vi.fn>;
 } {
   return {
     setModel: vi.fn(async () => undefined),
     share: vi.fn(async () => 1),
     shared: vi.fn(async () => items),
     clearShared: vi.fn(async () => undefined),
+    setAssisted: vi.fn(async () => undefined),
   };
 }
 
@@ -51,6 +53,38 @@ describe("ConversationControls", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Clear" })));
     expect(api.clearShared).toHaveBeenCalledWith("s1");
     await waitFor(() => expect(screen.queryByText(/SHARED SELECTION/)).toBeNull());
+  });
+
+  it("turns assisted mode on for a running conversation, and off again", async () => {
+    const api = sharing();
+    const { rerender } = render(
+      <ConversationControls id="s1" agent="claude" version={1} sharing={api} assisted={false} />,
+    );
+    const box = screen.getByLabelText("ASSISTED") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    await act(async () => fireEvent.click(box));
+    expect(api.setAssisted).toHaveBeenLastCalledWith("s1", true);
+    expect(box.checked).toBe(true);
+    expect(screen.getByText(/only reads, explains and suggests/)).toBeTruthy();
+
+    // The card catches up, then the person turns it off.
+    rerender(
+      <ConversationControls id="s1" agent="claude" version={2} sharing={api} assisted={true} />,
+    );
+    expect(box.checked).toBe(true);
+    await act(async () => fireEvent.click(box));
+    expect(api.setAssisted).toHaveBeenLastCalledWith("s1", false);
+    expect(box.checked).toBe(false);
+  });
+
+  it("keeps the choice where it was and says why when the daemon refuses", async () => {
+    const api = sharing();
+    api.setAssisted.mockRejectedValue("wait until the agent's turn ends");
+    render(<ConversationControls id="s1" agent="codex" version={1} sharing={api} />);
+    const box = screen.getByLabelText("ASSISTED") as HTMLInputElement;
+    await act(async () => fireEvent.click(box));
+    expect(box.checked).toBe(false);
+    expect(screen.getByRole("alert").textContent).toContain("wait until the agent's turn ends");
   });
 
   it("offers no model choice for Grok, which picks its own", () => {

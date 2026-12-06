@@ -33,6 +33,7 @@ export function SessionDetail({
   id,
   onClose,
   onOpen,
+  onTab,
   controls,
   fetcher,
   terminalApi,
@@ -47,6 +48,8 @@ export function SessionDetail({
   onClose: () => void;
   /** Open another session (the new one after a restart). */
   onOpen: (id: string) => void;
+  /** Tells the window which tab is up (null once closed), so the keys know where they are. */
+  onTab?: (tab: Tab | null) => void;
   controls?: Controls;
   fetcher?: FetchPage;
   terminalApi?: TerminalApi;
@@ -60,7 +63,13 @@ export function SessionDetail({
   const card = useBoard(store, (s) => s.cards.get(id));
   const cards = useBoard(store, (s) => s.cards);
   const targets = useMemo(() => conversationTargets(cards), [cards]);
-  const [tab, setTab] = useState<Tab>(initialTab);
+  // An assisted session is worked in its terminal, so that is where it opens.
+  const [tab, setTab] = useState<Tab>(card?.assisted ? "terminal" : initialTab);
+  useEffect(() => {
+    onTab?.(tab);
+    return () => onTab?.(null);
+  }, [tab, onTab]);
+  const parent = useBoard(store, (s) => (card?.parentId ? s.cards.get(card.parentId) : undefined));
   const live = card ? !ended(card.state) : false;
   // A conversation between turns (Claude Code, Codex or Grok): the next message goes here.
   const waiting =
@@ -146,6 +155,11 @@ export function SessionDetail({
           ×
         </button>
       </header>
+      {parent && (
+        <p className="font-hud text-xs text-hud-dim">
+          Subagent of {parent.agent} · {parent.task ?? parent.id}. Ctrl-w &lt; goes back up.
+        </p>
+      )}
       {loadDirectories && card && (
         <SessionDirectory cwd={card.cwd} card={card} load={loadDirectories} />
       )}
@@ -167,7 +181,10 @@ export function SessionDetail({
           </p>
         ) : (
           <TerminalView
+            // Attaching decides whether keystrokes are sent, so a change of mode attaches again.
+            key={card?.assisted ? "shell" : "agent"}
             sessionId={id}
+            assisted={card?.assisted === true}
             api={terminalApi}
             create={createTerminal}
             shareTargets={targets}
@@ -195,6 +212,7 @@ export function SessionDetail({
             agent={card.agent}
             version={`${card.updatedAt}:${sharedVersion}`}
             sharing={sharing}
+            assisted={card.assisted === true}
           />
           <ReplyBox onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
         </div>

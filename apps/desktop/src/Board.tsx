@@ -1,7 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef } from "react";
 import { AgentCard, type Select } from "./AgentCard.tsx";
-import { type BoardStore, rootsByCwd, useBoard } from "./board.ts";
+import { type BoardStore, rootOf, rootsByCwd, useBoard } from "./board.ts";
 import {
   type DirectoryLoader,
   type DirectoryPhase,
@@ -48,7 +48,7 @@ export function Board({
   onSelect?: Select;
   /** When set, each project group shows its branch, changes and pull request. */
   loadDirectories?: DirectoryLoader;
-  /** The session keyboard motions are on. */
+  /** The session (root or subagent) keyboard motions are on. */
   cursorId?: string | null;
 }) {
   const cards = useBoard(store, (s) => s.cards);
@@ -76,8 +76,10 @@ export function Board({
     },
     overscan: 4,
   });
-  const cursorIndex = cursorId
-    ? rows.findIndex((row) => row.kind === "card" && row.id === cursorId)
+  // The cursor may sit on a subagent; the row to keep in view is the root card it is under.
+  const cursorRoot = cursorId ? rootOf(cards, cursorId) : null;
+  const cursorIndex = cursorRoot
+    ? rows.findIndex((row) => row.kind === "card" && row.id === cursorRoot)
     : -1;
   const scrollerApi = useRef(virtual);
   scrollerApi.current = virtual;
@@ -117,7 +119,7 @@ export function Board({
                   store={store}
                   id={row.id}
                   onSelect={onSelect}
-                  current={row.id === cursorId}
+                  cursor={row.id === cursorRoot ? (cursorId ?? null) : null}
                 />
               )}
             </div>

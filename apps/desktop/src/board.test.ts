@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { BoardStore, INITIAL, reduce, rootsByCwd, watchBoard } from "./board.ts";
+import { BoardStore, INITIAL, navOrder, reduce, rootOf, rootsByCwd, watchBoard } from "./board.ts";
 import { card } from "./testing.ts";
 
 describe("reduce", () => {
@@ -115,5 +115,24 @@ describe("rootsByCwd", () => {
       ["/y", ["b", "orphan"]],
       ["/x", ["a", "c"]],
     ]);
+  });
+});
+
+describe("navOrder and rootOf", () => {
+  const cards = new Map(
+    [
+      card("r1", { children: ["r1:a"] }),
+      card("r1:a", { parentId: "r1", children: ["r1:b", "r1"] }),
+      card("r1:b", { parentId: "r1:a" }),
+      card("r2"),
+    ].map((c) => [c.id, c]),
+  );
+  it("lists each root then its subagents depth first, cutting cycles", () => {
+    expect(navOrder(cards, ["r1", "r2"])).toEqual(["r1", "r1:a", "r1:b", "r2"]);
+  });
+  it("finds the root a subagent sits under", () => {
+    expect(rootOf(cards, "r1:b")).toBe("r1");
+    expect(rootOf(cards, "r2")).toBe("r2");
+    expect(rootOf(cards, "gone")).toBe("gone");
   });
 });

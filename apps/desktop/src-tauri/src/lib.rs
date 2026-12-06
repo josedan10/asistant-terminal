@@ -179,6 +179,20 @@ async fn session_set_model(
     .await
 }
 
+/// Turn assisted mode on or off for a conversation (`sessions.setAssisted`): the person's own
+/// shell beside an agent that only reads, explains and suggests.
+#[tauri::command]
+async fn session_set_assisted(
+    session_id: String,
+    assisted: bool,
+) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sessions.setAssisted",
+        serde_json::json!({ "sessionId": session_id, "assisted": assisted }),
+    )
+    .await
+}
+
 /// Queue a selection of text for a conversation's next message (`sessions.share`).
 #[tauri::command]
 async fn session_share(
@@ -579,6 +593,7 @@ pub fn run() {
             terminal_start,
             session_reply,
             session_set_model,
+            session_set_assisted,
             session_share,
             session_shared,
             session_changes,

@@ -50,7 +50,12 @@ rssBytes?: number, cpuPct?: number,
 /**
  * Whether the agent runs with an isolated profile (running sessions only).
  */
-isolated?: boolean, lastError?: string, 
+isolated?: boolean, 
+/**
+ * Assisted mode: the person works in a shell of their own beside the agent, and the agent
+ * only reads, explains and suggests. Set while the session is live.
+ */
+assisted?: boolean, lastError?: string, 
 /**
  * Subagent session ids, in the order they started.
  */
