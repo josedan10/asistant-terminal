@@ -46,24 +46,30 @@ describe("reduceKey", () => {
     expect(reduceKey(EMPTY_KEYS, key("Enter"), 0).action).toEqual({ type: "open" });
     expect(reduceKey(EMPTY_KEYS, key("h"), 0).action).toEqual({ type: "close" });
     expect(reduceKey(EMPTY_KEYS, key("d", { ctrl: true }), 0).action).toEqual({
-      type: "move",
+      type: "page",
       by: 8,
     });
     expect(reduceKey(EMPTY_KEYS, key("u", { ctrl: true }), 0).action).toEqual({
-      type: "move",
+      type: "page",
       by: -8,
+    });
+    expect(reduceKey(EMPTY_KEYS, key("f", { ctrl: true }), 0).action).toEqual({
+      type: "page",
+      by: 16,
     });
   });
 
-  it("resizes and cycles panes after Ctrl-w", () => {
+  it("zooms and changes focus after Ctrl-w", () => {
     const leader = reduceKey(EMPTY_KEYS, key("w", { ctrl: true }), 0);
     expect(leader.prevent).toBe(true);
-    expect(reduceKey(leader.state, key(">"), 10).action).toEqual({ type: "resize", by: 48 });
-    expect(reduceKey(leader.state, key("="), 10).action).toEqual({ type: "resize-reset" });
+    expect(reduceKey(leader.state, key(">"), 10).action).toEqual({ type: "zoom", to: "in" });
+    expect(reduceKey(leader.state, key("<"), 10).action).toEqual({ type: "zoom", to: "out" });
+    expect(reduceKey(leader.state, key("="), 10).action).toEqual({ type: "zoom", to: "board" });
     expect(reduceKey(leader.state, key("h"), 10).action).toEqual({ type: "close" });
     expect(reduceKey(leader.state, key("w", { ctrl: true }), 10).action).toEqual({
       type: "cycle-pane",
     });
+    expect(reduceKey(leader.state, key("w"), 10).action).toEqual({ type: "cycle-pane" });
   });
 
   it("leaves command chords and bare modifiers alone", () => {
@@ -72,11 +78,12 @@ describe("reduceKey", () => {
     expect(reduceKey(EMPTY_KEYS, key("?"), 0).action).toEqual({ type: "help" });
   });
 
-  it("zooms with + and = in and - out, and keeps Ctrl-w - for the pane", () => {
-    expect(reduceKey(EMPTY_KEYS, key("+"), 0).action).toEqual({ type: "zoom", by: 1 });
-    expect(reduceKey(EMPTY_KEYS, key("="), 0).action).toEqual({ type: "zoom", by: 1 });
-    expect(reduceKey(EMPTY_KEYS, key("-"), 0).action).toEqual({ type: "zoom", by: -1 });
+  it("zooms the teams canvas with + and = in and - out, and keeps Ctrl-w - for agent zoom", () => {
+    expect(reduceKey(EMPTY_KEYS, key("+"), 0).action).toEqual({ type: "canvas-zoom", by: 1 });
+    expect(reduceKey(EMPTY_KEYS, key("="), 0).action).toEqual({ type: "canvas-zoom", by: 1 });
+    expect(reduceKey(EMPTY_KEYS, key("-"), 0).action).toEqual({ type: "canvas-zoom", by: -1 });
     const w = reduceKey(EMPTY_KEYS, key("w", { ctrl: true }), 0);
-    expect(reduceKey(w.state, key("-"), 10).action).toEqual({ type: "resize", by: -48 });
+    expect(reduceKey(w.state, key("-"), 10).action).toEqual({ type: "zoom", to: "out" });
+    expect(reduceKey(w.state, key("="), 10).action).toEqual({ type: "zoom", to: "board" });
   });
 });

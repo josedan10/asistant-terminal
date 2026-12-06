@@ -10,7 +10,14 @@ import { ApprovalsPanel } from "./ApprovalsPanel.tsx";
 import { configFromEnv, tauriAccount } from "./account.ts";
 import type { Fetcher } from "./approvals.ts";
 import { Board } from "./Board.tsx";
-import { type BoardStore, rootsByCwd, BoardStore as Store, useBoard, watchBoard } from "./board.ts";
+import {
+  type BoardStore,
+  navOrder,
+  rootsByCwd,
+  BoardStore as Store,
+  useBoard,
+  watchBoard,
+} from "./board.ts";
 import { CommandBar } from "./CommandBar.tsx";
 import { CurrentDirectory } from "./CurrentDirectory.tsx";
 import { buildCommands } from "./commands.ts";
@@ -24,16 +31,16 @@ import {
   loadInteraction,
   loadPane,
   loadZoom,
-  PANE_DEFAULT,
   PANE_MAX,
   PANE_MIN,
   saveInteraction,
   savePane,
   saveZoom,
 } from "./interaction.ts";
-import { type Action, EMPTY_KEYS, isTypingTarget, reduceKey } from "./keys.ts";
+import { type Action, EMPTY_KEYS, isActivatable, isTypingTarget, reduceKey } from "./keys.ts";
 import { Launcher } from "./Launcher.tsx";
 import type { LauncherApi } from "./launcher.ts";
+import { MainFocusContext, type MainKeyHandler, scrollFor } from "./mainFocus.ts";
 import { NotificationSettings } from "./NotificationSettings.tsx";
 import {
   loadPrefs,
@@ -121,7 +128,11 @@ export function App({
   const [zoom, setZoom] = useState(() => loadZoom());
   const [help, setHelp] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
+  const [focus, setFocus] = useState<"sessions" | "main">("sessions");
+  const [tab, setTab] = useState<string | null>(null);
   const keys = useRef(EMPTY_KEYS);
+  const mainBus = useRef<MainKeyHandler | null>(null);
+  const plansScroll = useRef<HTMLDivElement>(null);
   useNotifications(store, prefs, notifier);
   const first = useBoard(store, (s) => {
     for (const c of s.cards.values()) if (!c.parentId && !ended(c.state)) return c.id;
@@ -132,7 +143,11 @@ export function App({
   }, [autoOpen, first]);
   const cards = useBoard(store, (s) => s.cards);
   const roots = useMemo(() => rootsByCwd(cards).flatMap(([, ids]) => ids), [cards]);
-  const cursorId = cursor && roots.includes(cursor) ? cursor : (roots[0] ?? null);
+  // The keys walk the roots and the subagents under them, in the order the board draws them.
+  const nav = useMemo(() => navOrder(cards, roots), [cards, roots]);
+  const cursorId = cursor && nav.includes(cursor) ? cursor : (roots[0] ?? null);
+  // The terminal takes every key itself, so it is its own region while it is on screen.
+  const region = focus === "main" && selected && tab === "terminal" ? "terminal" : focus;
   const cwd = (cursorId && cards.get(cursorId)?.cwd) || "";
   const directory = useDirectoryStatuses(cwd ? [cwd] : [], loadDirectories);
   const commands = useMemo(
@@ -150,6 +165,10 @@ export function App({
       }),
     [cards, controls],
   );
+  const zoomTo = (id: string | null) => {
+    if (id) setCursor(id);
+    setSelected(id);
+  };
   const zoomBy = (by: number) =>
     setZoom((cur) => {
       const next = clampZoom(cur + by);
@@ -157,39 +176,42 @@ export function App({
       return next;
     });
   const runKey = (action: Action) => {
-    if (action.type === "move") {
-      setCursor((cur) => {
-        if (roots.length === 0) return null;
-        const current = cur && roots.includes(cur) ? cur : (roots[0] as string);
-        const index = roots.indexOf(current);
-        return roots[Math.min(roots.length - 1, Math.max(0, index + action.by))] ?? null;
-      });
-    } else if (action.type === "goto") {
-      if (roots.length === 0) return;
-      if (action.where === "first") setCursor(roots[0] ?? null);
-      else if (action.where === "last") setCursor(roots[roots.length - 1] ?? null);
-      else setCursor(roots[Math.min(roots.length, Math.max(1, action.where)) - 1] ?? null);
-    } else if (action.type === "open") {
-      if (cursorId) setSelected(cursorId);
-    } else if (action.type === "cycle-pane") {
-      setSelected((open) => (open ? null : cursorId));
+    if (action.type === "cycle-pane") {
+      setFocus((cur) => (cur === "sessions" ? "main" : "sessions"));
+    } else if (action.type === "zoom") {
+      const open = selected ? cards.get(selected) : undefined;
+      if (action.to === "board") setSelected(null);
+      else if (action.to === "in") {
+        // From the list: the highlighted agent or subagent. From the main region: its first subagent.
+        if (focus === "sessions" || !open) zoomTo(cursorId);
+        else zoomTo(open.children.find((c) => cards.has(c)) ?? selected);
+      } else if (open?.parentId && cards.has(open.parentId)) zoomTo(open.parentId);
+      else setSelected(null);
     } else if (action.type === "close") {
       setHelp(false);
       setSelected(null);
       setLaunching(false);
       setBarOpen(false);
-    } else if (action.type === "resize") {
-      setPane((width) => {
-        // A positive step gives width to the chat, so the session list gets narrower.
-        const next = clampPane(width - action.by);
-        savePane(next);
-        return next;
+    } else if (action.type === "help") setHelp((open) => !open);
+    else if (action.type === "canvas-zoom") zoomBy(action.by);
+    else if (focus === "main" && action.type !== "open") {
+      // j, k, gg, G and paging drive whatever the main region shows.
+      if (!mainBus.current?.(action)) scrollFor(plansScroll.current, action);
+    } else if (action.type === "move" || action.type === "page") {
+      setCursor((cur) => {
+        if (nav.length === 0) return null;
+        const current = cur && nav.includes(cur) ? cur : (cursorId ?? (nav[0] as string));
+        const index = nav.indexOf(current);
+        return nav[Math.min(nav.length - 1, Math.max(0, index + action.by))] ?? null;
       });
-    } else if (action.type === "resize-reset") {
-      setPane(PANE_DEFAULT);
-      savePane(PANE_DEFAULT);
-    } else if (action.type === "zoom") zoomBy(action.by);
-    else if (action.type === "help") setHelp((open) => !open);
+    } else if (action.type === "goto") {
+      if (nav.length === 0) return;
+      if (action.where === "first") setCursor(nav[0] ?? null);
+      else if (action.where === "last") setCursor(nav[nav.length - 1] ?? null);
+      else setCursor(nav[Math.min(nav.length, Math.max(1, action.where)) - 1] ?? null);
+    } else if (action.type === "open") {
+      if (cursorId) setSelected(cursorId);
+    }
   };
   const runKeyRef = useRef(runKey);
   runKeyRef.current = runKey;
@@ -216,7 +238,9 @@ export function App({
         keys.current = EMPTY_KEYS;
         return;
       }
-      if (launching || barOpen || isTypingTarget(e.target)) return;
+      if (launching || barOpen || isTypingTarget(e.target) || isActivatable(e.target, e.key)) {
+        return;
+      }
       const result = reduceKey(
         keys.current,
         { key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey },
@@ -233,6 +257,7 @@ export function App({
     void start(store);
     return () => store.dispose();
   }, [store, start]);
+  const mainFocus = useMemo(() => ({ active: focus === "main", bus: mainBus }), [focus]);
   return (
     <main className="hud-grid flex h-screen flex-col text-hud-ice">
       <header className="flex items-baseline justify-between px-6 pt-5 pb-3">
@@ -241,6 +266,9 @@ export function App({
         </h1>
         <div className="flex items-center gap-4">
           <StatusLine store={store} />
+          <p className="font-hud text-xs uppercase tracking-[0.15em] text-hud-dim">
+            Keys: <span className="text-hud-cyan">{region}</span>
+          </p>
           <InteractionSettings
             mouse={mouse}
             onChange={(on) => {
@@ -301,6 +329,7 @@ export function App({
       <ApprovalsPanel store={store} fetcher={approvalsFetcher} />
       <PaneSplit
         mouse={mouse}
+        focus={region}
         width={pane}
         onWidth={(width) => {
           const next = clampPane(width);
@@ -323,41 +352,51 @@ export function App({
           />
         }
         chat={
-          <div className="flex min-h-0 flex-1 flex-col gap-2">
-            <div className={selected ? "max-h-[45%] shrink-0 overflow-auto" : "overflow-auto"}>
-              {!selected && <PlansPanel fetcher={plansFetcher} />}
-              <TeamsPanel
-                cwd={cwd}
-                cards={cards}
-                zoom={zoom}
-                onZoom={zoomBy}
-                onOpenSession={(id) => {
-                  setCursor(id);
-                  setSelected(id);
-                }}
-              />
+          <MainFocusContext.Provider value={mainFocus}>
+            <div className="flex min-h-0 flex-1 flex-col gap-2">
+              <div
+                ref={plansScroll}
+                className={selected ? "max-h-[45%] shrink-0 overflow-auto" : "overflow-auto"}
+              >
+                {!selected && <PlansPanel fetcher={plansFetcher} />}
+                <TeamsPanel
+                  cwd={cwd}
+                  cards={cards}
+                  zoom={zoom}
+                  onZoom={zoomBy}
+                  onOpenSession={(id) => {
+                    setCursor(id);
+                    setSelected(id);
+                  }}
+                />
+              </div>
+              {selected && (
+                <SessionDetail
+                  key={selected}
+                  onTab={setTab}
+                  store={store}
+                  id={selected}
+                  onClose={() => setSelected(null)}
+                  onOpen={(id) => {
+                    setCursor(id);
+                    setSelected(id);
+                  }}
+                  controls={controls}
+                  fetcher={timelineFetcher}
+                  loadDirectories={loadDirectories}
+                />
+              )}
             </div>
-            {selected && (
-              <SessionDetail
-                key={selected}
-                store={store}
-                id={selected}
-                onClose={() => setSelected(null)}
-                onOpen={(id) => {
-                  setCursor(id);
-                  setSelected(id);
-                }}
-                controls={controls}
-                fetcher={timelineFetcher}
-                loadDirectories={loadDirectories}
-              />
-            )}
-          </div>
+          </MainFocusContext.Provider>
         }
       />
     </main>
   );
 }
+
+/** The mark on the region the keys drive: a cyan edge, so it reads without color alone too. */
+const MARK = (on: boolean) =>
+  on ? "border-l-2 border-hud-cyan pl-1" : "border-l-2 border-transparent pl-1";
 
 /** The chat keeps at least this many pixels when the session list grows or the window shrinks. */
 const CHAT_MIN = 400;
@@ -370,12 +409,15 @@ function paneCap(frame: HTMLElement | null): number {
 
 function PaneSplit({
   mouse,
+  focus,
   width,
   onWidth,
   sessions,
   chat,
 }: {
   mouse: boolean;
+  /** The region the keys drive; it gets a visible mark. */
+  focus: "sessions" | "main" | "terminal";
   /** Width of the session list. */
   width: number;
   onWidth: (width: number) => void;
@@ -412,7 +454,12 @@ function PaneSplit({
   };
   return (
     <div ref={frame} className="flex min-h-0 flex-1 px-6 pb-6">
-      <div className="flex h-full min-h-0 shrink-0 flex-col overflow-hidden" style={{ width }}>
+      <div
+        data-region="sessions"
+        data-focused={focus === "sessions" ? "true" : undefined}
+        className={`flex h-full min-h-0 shrink-0 flex-col overflow-hidden ${MARK(focus === "sessions")}`}
+        style={{ width }}
+      >
         {sessions}
       </div>
       <hr
@@ -432,7 +479,13 @@ function PaneSplit({
         }}
         className={`mx-2 w-1.5 shrink-0 self-stretch border-0 ${mouse ? "cursor-col-resize bg-hud-line hover:bg-hud-cyan" : "bg-hud-panel"}`}
       />
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{chat}</div>
+      <div
+        data-region="main"
+        data-focused={focus !== "sessions" ? "true" : undefined}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col ${MARK(focus !== "sessions")}`}
+      >
+        {chat}
+      </div>
     </div>
   );
 }
