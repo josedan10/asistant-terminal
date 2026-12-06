@@ -20,13 +20,16 @@ import { ended } from "./format.ts";
 import { InteractionSettings } from "./InteractionSettings.tsx";
 import {
   clampPane,
+  clampZoom,
   loadInteraction,
   loadPane,
+  loadZoom,
   PANE_DEFAULT,
   PANE_MAX,
   PANE_MIN,
   saveInteraction,
   savePane,
+  saveZoom,
 } from "./interaction.ts";
 import { type Action, EMPTY_KEYS, isTypingTarget, reduceKey } from "./keys.ts";
 import { Launcher } from "./Launcher.tsx";
@@ -115,6 +118,7 @@ export function App({
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
   const [mouse, setMouse] = useState(() => loadInteraction().mouse);
   const [pane, setPane] = useState(() => loadPane());
+  const [zoom, setZoom] = useState(() => loadZoom());
   const [help, setHelp] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const keys = useRef(EMPTY_KEYS);
@@ -146,6 +150,12 @@ export function App({
       }),
     [cards, controls],
   );
+  const zoomBy = (by: number) =>
+    setZoom((cur) => {
+      const next = clampZoom(cur + by);
+      saveZoom(next);
+      return next;
+    });
   const runKey = (action: Action) => {
     if (action.type === "move") {
       setCursor((cur) => {
@@ -178,7 +188,8 @@ export function App({
     } else if (action.type === "resize-reset") {
       setPane(PANE_DEFAULT);
       savePane(PANE_DEFAULT);
-    } else if (action.type === "help") setHelp((open) => !open);
+    } else if (action.type === "zoom") zoomBy(action.by);
+    else if (action.type === "help") setHelp((open) => !open);
   };
   const runKeyRef = useRef(runKey);
   runKeyRef.current = runKey;
@@ -312,26 +323,36 @@ export function App({
           />
         }
         chat={
-          selected ? (
-            <SessionDetail
-              key={selected}
-              store={store}
-              id={selected}
-              onClose={() => setSelected(null)}
-              onOpen={(id) => {
-                setCursor(id);
-                setSelected(id);
-              }}
-              controls={controls}
-              fetcher={timelineFetcher}
-              loadDirectories={loadDirectories}
-            />
-          ) : (
-            <div className="overflow-auto">
-              <PlansPanel fetcher={plansFetcher} />
-              <TeamsPanel cwd={cwd} />
+          <div className="flex min-h-0 flex-1 flex-col gap-2">
+            <div className={selected ? "max-h-[45%] shrink-0 overflow-auto" : "overflow-auto"}>
+              {!selected && <PlansPanel fetcher={plansFetcher} />}
+              <TeamsPanel
+                cwd={cwd}
+                cards={cards}
+                zoom={zoom}
+                onZoom={zoomBy}
+                onOpenSession={(id) => {
+                  setCursor(id);
+                  setSelected(id);
+                }}
+              />
             </div>
-          )
+            {selected && (
+              <SessionDetail
+                key={selected}
+                store={store}
+                id={selected}
+                onClose={() => setSelected(null)}
+                onOpen={(id) => {
+                  setCursor(id);
+                  setSelected(id);
+                }}
+                controls={controls}
+                fetcher={timelineFetcher}
+                loadDirectories={loadDirectories}
+              />
+            )}
+          </div>
         }
       />
     </main>

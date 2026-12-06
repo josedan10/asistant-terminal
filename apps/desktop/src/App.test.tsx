@@ -26,6 +26,7 @@ describe("App", () => {
     localStorage.removeItem("rook.interaction");
     localStorage.removeItem("rook.paneWidth");
     localStorage.removeItem("rook.sessionsWidth");
+    localStorage.removeItem("rook.teamsZoom");
   });
   afterEach(cleanup);
 
@@ -79,6 +80,7 @@ describe("App", () => {
     await act(async () => {});
     expect(screen.getByRole("region", { name: "session s1" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "plans" })).toBeNull();
+    expect(screen.getByRole("region", { name: "teams" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "close session" }));
     await act(async () => {});
     expect(screen.getByRole("region", { name: "plans" })).toBeTruthy();
@@ -468,5 +470,16 @@ describe("App", () => {
     const bar = screen.getByRole("region", { name: "current directory" });
     expect(bar.textContent).toContain("/repo");
     expect(bar.textContent).toContain("Unavailable");
+  });
+
+  it("zooms the teams canvas from the keyboard and remembers it", async () => {
+    render(<App start={async () => {}} plansFetcher={noPlans} />);
+    expect(screen.getByText("overview")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "+" });
+    expect(screen.getByText("detail")).toBeTruthy();
+    expect(localStorage.getItem("rook.teamsZoom")).toBe("1");
+    fireEvent.keyDown(window, { key: "-" });
+    expect(screen.getByText("overview")).toBeTruthy();
+    expect(localStorage.getItem("rook.teamsZoom")).toBe("0");
   });
 });
