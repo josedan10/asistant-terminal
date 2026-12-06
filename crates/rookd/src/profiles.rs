@@ -50,6 +50,30 @@ impl Profiles {
         }
     }
 
+    /// The server that carries Claude Code's permission prompts to the daemon at `socket`
+    /// (`rookd permission-mcp`), for one session. `None` without the `rookd` binary.
+    pub fn permission_server(
+        &self,
+        socket: &Path,
+        session: &str,
+        secret: &str,
+    ) -> Option<McpServer> {
+        let exe = self.context_exe.as_ref()?;
+        Some(McpServer::stdio(
+            rook_adapters::claude::PERMISSION_SERVER,
+            &exe.display().to_string(),
+            &[
+                "permission-mcp",
+                "--socket",
+                &socket.display().to_string(),
+                "--session",
+                session,
+                "--secret",
+                secret,
+            ],
+        ))
+    }
+
     /// The MCP servers for an agent working in `cwd`.
     pub fn servers(&self, cwd: &Path, context7: bool) -> Vec<McpServer> {
         let mut servers = Vec::new();

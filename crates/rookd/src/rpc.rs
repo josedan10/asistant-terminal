@@ -199,6 +199,15 @@ struct AllowParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AskParams {
+    session_id: String,
+    secret: String,
+    tool: String,
+    input: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ResolveParams {
     id: String,
     allow: bool,
@@ -658,6 +667,24 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
         "approvals.list" => {
             let NoParams {} = params(p)?;
             Ok(json!({ "approvals": ctx.sessions.approvals().list() }))
+        }
+        // For `rookd permission-mcp`, Claude Code's permission prompt: waits for the answer.
+        "approvals.ask" => {
+            let AskParams {
+                session_id,
+                secret,
+                tool,
+                input,
+            } = params(p)?;
+            if tool.is_empty() || tool.len() > 200 || tool.chars().any(char::is_control) {
+                return Err(RpcError::new(INVALID_PARAMS, "bad tool name"));
+            }
+            let allow = ctx
+                .sessions
+                .permission_ask(&session_id, &secret, &tool, &input)
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "allow": allow }))
         }
         "approvals.resolve" => {
             let ResolveParams { id, allow } = params(p)?;

@@ -935,3 +935,27 @@ async fn replies_and_conversations_are_validated() {
     assert_eq!(code(&h.call("sessions.start", p).await), INVALID_PARAMS);
     h.ctx.bus.store().close().await;
 }
+
+// A permission prompt from Claude Code is refused before it can reach the inbox unless it names a
+// real tool and a live session with the right secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn permission_asks_are_validated() {
+    let mut h = harness();
+    h.hello().await;
+    let ask = |tool: &str| json!({ "sessionId": "s1", "secret": "x", "tool": tool, "input": {} });
+    for tool in ["", "bad\u{1b}name", &"t".repeat(201)] {
+        assert_eq!(
+            code(&h.call("approvals.ask", ask(tool)).await),
+            INVALID_PARAMS,
+            "{tool:?}"
+        );
+    }
+    assert_eq!(
+        code(&h.call("approvals.ask", json!({ "sessionId": "s1" })).await),
+        INVALID_PARAMS
+    );
+    assert_eq!(
+        code(&h.call("approvals.ask", ask("Edit")).await),
+        UNKNOWN_SESSION
+    );
+}
