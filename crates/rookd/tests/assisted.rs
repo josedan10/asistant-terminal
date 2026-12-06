@@ -161,7 +161,10 @@ fn disallowed(args: &[String]) -> Option<&str> {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_assisted_session_has_the_persons_shell_and_the_agent_loses_its_write_tools() {
     let e = turns();
-    let live = e.m.start_conversation(req(&e, true)).await.unwrap();
+    let mut request = req(&e, true);
+    request.env.insert("SHELL".into(), "/bin/false".into());
+    request.env.insert("SESSION_ONLY".into(), "injected".into());
+    let live = e.m.start_conversation(request).await.unwrap();
     assert!(live.is_assisted());
     waiting(&e.m, &live.id).await;
 
@@ -174,16 +177,17 @@ async fn an_assisted_session_has_the_persons_shell_and_the_agent_loses_its_write
     let mut term = e.m.attach(&live.id).unwrap();
     e.m.input(
         &live.id,
-        b"pwd; echo n-$((6*7)); echo token=$SECRET_TOKEN\n",
+        b"pwd; printf 'shell=%s token=%s extra=%s n-%s\\n' \"$SHELL\" \"${SECRET_TOKEN-unset}\" \"${SESSION_ONLY-unset}\" \"$((6*7))\"\n",
     )
     .unwrap();
     let seen = see(&mut term, "n-42").await;
     assert!(seen.contains(e.root.to_str().unwrap()), "{seen}");
     assert!(
-        !seen.contains("hunter2"),
-        "the daemon's secrets stay out: {seen}"
+        seen.contains("shell=/bin/sh token=unset extra=unset n-42"),
+        "{seen}"
     );
-    assert!(seen.contains("token="), "{seen}");
+    let reattached = e.m.attach(&live.id).unwrap();
+    assert!(String::from_utf8_lossy(&reattached.replay).contains("n-42"));
 
     // Nothing the person typed is in what the agent saw: it only gets what is shared.
     let timeline = e.bus.store().tail(Some(&live.id), 500).unwrap();

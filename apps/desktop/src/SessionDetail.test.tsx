@@ -113,6 +113,38 @@ describe("SessionDetail", () => {
     expect(api.attach).toHaveBeenCalledTimes(2);
   });
 
+  it("shares only the selected shell text with the assisted conversation", async () => {
+    const { term, api } = fakes();
+    term.selection = () => "2 tests failed";
+    const share = vi.fn(async () => 1);
+    const shared = vi.fn(async () => []);
+    render(
+      <SessionDetail
+        store={storeWith(card("s1", { assisted: true, state: "waiting_input", task: "Run tests" }))}
+        id="s1"
+        onClose={vi.fn()}
+        onOpen={vi.fn()}
+        fetcher={noEvents}
+        terminalApi={api}
+        createTerminal={async () => term}
+        sharing={{
+          setModel: vi.fn(),
+          share,
+          shared,
+          clearShared: vi.fn(),
+          setAssisted: vi.fn(),
+        }}
+      />,
+    );
+    await act(async () => {});
+    expect(share).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Share selection" }));
+    });
+    expect(share).toHaveBeenCalledExactlyOnceWith("s1", "terminal · Run tests", "2 tests failed");
+  });
+
   it("explains that subagents have no terminal of their own", async () => {
     const { api } = fakes();
     render(
