@@ -2,7 +2,9 @@ import type { SessionCard } from "@rook/protocol";
 import { useMemo, useState } from "react";
 import { StateBadge } from "./AgentCard.tsx";
 import { type BoardStore, useBoard } from "./board.ts";
+import { ChangesView } from "./ChangesView.tsx";
 import { ConversationControls } from "./ConversationControls.tsx";
+import type { ChangesApi } from "./changes.ts";
 import { type Controls, tauriControls } from "./controls.ts";
 import {
   type DirectoryLoader,
@@ -18,10 +20,10 @@ import { Timeline } from "./Timeline.tsx";
 import type { TermHandle, TerminalApi } from "./terminal.ts";
 import type { FetchPage } from "./timeline.ts";
 
-type Tab = "timeline" | "terminal";
+type Tab = "timeline" | "terminal" | "changes";
 
 /**
- * One session up close: its timeline, or its raw terminal. Only the open tab is mounted, so a
+ * One session up close: its timeline, its raw terminal, or what it changed in its folder. Only the open tab is mounted, so a
  * terminal (and its daemon connection) exists only while it is on screen.
  */
 export function SessionDetail({
@@ -35,6 +37,7 @@ export function SessionDetail({
   createTerminal,
   loadDirectories,
   sharing = tauriSharing,
+  changesApi,
 }: {
   store: BoardStore;
   id: string;
@@ -47,6 +50,7 @@ export function SessionDetail({
   createTerminal?: () => Promise<TermHandle>;
   loadDirectories?: DirectoryLoader;
   sharing?: SharingApi;
+  changesApi?: ChangesApi;
 }) {
   const card = useBoard(store, (s) => s.cards.get(id));
   const cards = useBoard(store, (s) => s.cards);
@@ -92,10 +96,14 @@ export function SessionDetail({
       <nav className="flex gap-1">
         {tabButton("timeline", "Timeline")}
         {tabButton("terminal", "Terminal")}
+        {tabButton("changes", "Changes")}
       </nav>
       <div className="min-h-0 flex-1">
         {tab === "timeline" ? (
           <Timeline sessionId={id} live={live} fetcher={fetcher} />
+        ) : tab === "changes" ? (
+          // Read again when the session changes state (a turn ends, it finishes), not on every event.
+          <ChangesView sessionId={id} version={card?.state ?? ""} api={changesApi} />
         ) : card?.parentId ? (
           <p className="text-xs text-hud-dim">
             Subagents run inside their parent's process; open the parent session for its terminal.
