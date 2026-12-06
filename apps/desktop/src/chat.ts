@@ -91,9 +91,14 @@ export function toItems(events: StoredEvent[]): ChatItem[] {
     const agent = e.event.agent.toUpperCase();
     switch (k.type) {
       case "message":
-        out.push(
-          k.role === "user" ? item(e, "you", "YOU", k.text) : item(e, "agent", agent, k.text),
-        );
+        if (k.role === "user" && e.event.parentId) {
+          // A subagent's prompt: written by the agent that spawned it, not by you.
+          out.push(item(e, "action", "TASK", k.text));
+        } else {
+          out.push(
+            k.role === "user" ? item(e, "you", "YOU", k.text) : item(e, "agent", agent, k.text),
+          );
+        }
         break;
       case "tool_call": {
         const ok = results.get(k.id);

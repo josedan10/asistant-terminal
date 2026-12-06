@@ -4,7 +4,7 @@ use std::path::Path;
 
 use rook_adapters::claude::{ClaudeParser, argv};
 use rook_adapters::{Context, Out, StreamParser};
-use rook_protocol::{EventKind, PlanWindow, SessionState, UsageSource, Validate};
+use rook_protocol::{EventKind, PlanWindow, Role, SessionState, UsageSource, Validate};
 
 /// 2026-11-28T00:00:00Z: before the fixtures' reset times, so plan windows keep them.
 fn clock() -> u64 {
@@ -212,6 +212,25 @@ fn rate_limits_become_plan_snapshots_without_repeats() {
         .find(|p| p.window == PlanWindow::Weekly)
         .unwrap();
     assert!((week.used_pct.unwrap() - 74.0).abs() < 1e-3);
+}
+
+// The prompt the parent gave a subagent is the first thing its session shows, after it starts.
+#[test]
+fn a_subagent_session_starts_with_the_prompt_it_was_given() {
+    let out = run("subagent");
+    let (child, _) = out
+        .iter()
+        .find_map(|o| match &o.kind {
+            EventKind::SubagentSpawned { child_id, task } => Some((child_id.clone(), task.clone())),
+            _ => None,
+        })
+        .expect("subagent spawned");
+    let ck = kinds(&out, &child);
+    assert!(
+        matches!(ck[2], EventKind::Message { role: Role::User, text } if text.starts_with("In the repository at")),
+        "{:?}",
+        ck[2]
+    );
 }
 
 // S2.7: totals come from the last cumulative modelUsage, subagents included, counted once.

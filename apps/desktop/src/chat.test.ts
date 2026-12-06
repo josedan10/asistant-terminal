@@ -25,6 +25,22 @@ group("toItems", () => {
     ]);
   });
 
+  it("labels a subagent's prompt as the task it was given, not as yours", () => {
+    const child: StoredEvent = {
+      seq: 1,
+      event: {
+        sessionId: "s1:a1",
+        parentId: "s1",
+        agent: "claude",
+        ts: 1_795_824_000_000,
+        kind: { type: "message", role: "user", text: "find the add function" },
+      },
+    };
+    expect(toItems([child]).map((i) => [i.speaker, i.label, i.text])).toEqual([
+      ["action", "TASK", "find the add function"],
+    ]);
+  });
+
   it("puts a tool's outcome on its own line instead of a second one", () => {
     const calls = (result?: boolean) =>
       toItems([
