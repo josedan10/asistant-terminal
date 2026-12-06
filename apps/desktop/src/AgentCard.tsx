@@ -165,6 +165,14 @@ export const AgentCard = memo(function AgentCard({
       <header className="flex items-center gap-2">
         <span className="font-medium">{card.agent}</span>
         <StateBadge card={card} />
+        {card.assisted === true && (
+          <span
+            title="You work in a terminal of your own; the agent only reads, explains and suggests"
+            className="rounded border border-hud-cyan/60 px-1.5 text-xs text-hud-cyan"
+          >
+            Assisted
+          </span>
+        )}
         {current && (
           <span className="rounded bg-hud-cyan px-1.5 text-xs font-semibold text-black">
             Current

@@ -17,7 +17,8 @@ pub const BATCH: Duration = Duration::from_millis(16);
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TermMsg {
-    /// Attached. `input` tells whether keystrokes reach the session (PTY sessions only).
+    /// Attached. `input` tells whether keystrokes reach a program: a PTY session, or the person's
+    /// own shell in an assisted session. Other structured sessions are read-only.
     Attached {
         state: Value,
         input: bool,
@@ -42,6 +43,13 @@ pub enum TermMsg {
 pub enum Control {
     Input(String),
     Detach,
+}
+
+/// Whether keystrokes go anywhere for this live session. A PTY session takes them. A structured
+/// one (an adapter on pipes) does not, unless it is assisted: then the terminal is the person's
+/// own shell, and the daemon sends their keystrokes there and nowhere else.
+fn takes_input(live: &Value) -> bool {
+    live["adapter"].is_null() || live["assisted"] == true
 }
 
 /// Run one attachment until the session ends, the view detaches, or nobody listens.
@@ -69,7 +77,6 @@ pub fn run(
             return;
         }
     };
-    // Structured sessions (an adapter on pipes) take no input; PTY sessions do.
     let input = c
         .call("sessions.live", Value::Null)
         .ok()
@@ -77,7 +84,7 @@ pub fn run(
             live.as_array()?
                 .iter()
                 .find(|l| l["id"] == session_id)
-                .map(|l| l["adapter"].is_null())
+                .map(takes_input)
         })
         .unwrap_or(false);
     let state = attached.get("state").cloned().unwrap_or(Value::Null);
@@ -172,7 +179,7 @@ mod tests {
 
     /// A stand-in daemon: answers by method, streams two output chunks after attach and exits
     /// when it receives the text "exit\n". Records every input it gets.
-    fn fake_daemon(socket: &Path, adapter: Value) -> mpsc::Receiver<String> {
+    fn fake_daemon(socket: &Path, adapter: Value, assisted: bool) -> mpsc::Receiver<String> {
         let listener = UnixListener::bind(socket).unwrap();
         let (inputs, got) = mpsc::channel();
         std::thread::spawn(move || {
@@ -193,7 +200,9 @@ mod tests {
                 let result = match req["method"].as_str().unwrap() {
                     "rook.hello" => json!({ "daemonVersion": "0", "protocolVersion": 1 }),
                     "sessions.attach" => json!({ "state": "running", "replay": "cmVwbGF5" }),
-                    "sessions.live" => json!([{ "id": "s1", "adapter": adapter }]),
+                    "sessions.live" => {
+                        json!([{ "id": "s1", "adapter": adapter, "assisted": assisted }])
+                    }
                     "sessions.input" => {
                         let text = req["params"]["text"].as_str().unwrap().to_string();
                         inputs.send(text.clone()).unwrap();
@@ -264,7 +273,7 @@ mod tests {
     fn replays_streams_batches_sends_input_and_reports_exit() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("d.sock");
-        let inputs = fake_daemon(&socket, Value::Null);
+        let inputs = fake_daemon(&socket, Value::Null, false);
         let (ctl, msgs, t) = start(&socket);
         assert_eq!(
             next(&msgs),
@@ -315,7 +324,7 @@ mod tests {
     fn structured_sessions_are_read_only_and_detach_ends_the_attachment() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("d.sock");
-        let _inputs = fake_daemon(&socket, json!("claude"));
+        let _inputs = fake_daemon(&socket, json!("claude"), false);
         let (ctl, msgs, t) = start(&socket);
         assert_eq!(
             next(&msgs),
@@ -326,6 +335,40 @@ mod tests {
         );
         ctl.send(Control::Detach).unwrap();
         t.join().unwrap();
+    }
+
+    #[test]
+    fn an_assisted_session_has_a_writable_terminal_and_its_keystrokes_go_to_the_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let inputs = fake_daemon(&socket, json!("claude"), true);
+        let (ctl, msgs, t) = start(&socket);
+        assert_eq!(
+            next(&msgs),
+            TermMsg::Attached {
+                state: json!("running"),
+                input: true
+            }
+        );
+        ctl.send(Control::Input("ls\n".into())).unwrap();
+        assert_eq!(inputs.recv_timeout(Duration::from_secs(5)).unwrap(), "ls\n");
+        ctl.send(Control::Detach).unwrap();
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn only_a_pty_or_an_assisted_session_takes_input() {
+        assert!(takes_input(&json!({ "id": "a", "adapter": null })));
+        assert!(takes_input(
+            &json!({ "id": "a", "adapter": "codex", "assisted": true })
+        ));
+        assert!(!takes_input(
+            &json!({ "id": "a", "adapter": "codex", "assisted": false })
+        ));
+        assert!(!takes_input(&json!({ "id": "a", "adapter": "grok" })));
+        assert!(!takes_input(
+            &json!({ "id": "a", "adapter": "claude", "assisted": "yes" })
+        ));
     }
 
     #[test]

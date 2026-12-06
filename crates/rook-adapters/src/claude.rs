@@ -65,6 +65,33 @@ pub fn with_permission_prompt(argv: &[String]) -> Vec<String> {
     v
 }
 
+/// Tools that run a command or change a file. An assisted session never gets them.
+pub const WRITE_TOOLS: &[&str] = &[
+    "Bash",
+    "BashOutput",
+    "KillShell",
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+];
+
+/// `argv` with `--disallowedTools` right after the program: the tools above are removed from the
+/// model's reach, whatever the user's own settings would have allowed. Already there: replaced.
+pub fn without_write_tools(argv: &[String]) -> Vec<String> {
+    let mut v = argv.to_vec();
+    while let Some(at) = v.iter().position(|a| a == "--disallowedTools") {
+        let end = (at + 2).min(v.len());
+        v.drain(at..end);
+    }
+    let at = usize::from(!v.is_empty());
+    v.splice(
+        at..at,
+        ["--disallowedTools".to_string(), WRITE_TOOLS.join(",")],
+    );
+    v
+}
+
 /// A one-line description of a tool call for the inbox: the path, command or pattern, never file
 /// contents.
 pub fn describe_input(input: &Value) -> String {

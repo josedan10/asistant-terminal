@@ -67,6 +67,7 @@ fn resources(sessions: &Manager) -> HashMap<String, Resources> {
                 rss_bytes: sampled.then_some(l.usage.rss_bytes),
                 cpu_pct: sampled.then_some(l.usage.cpu_pct),
                 isolated: l.isolated,
+                assisted: l.assisted,
             };
             (l.id, r)
         })

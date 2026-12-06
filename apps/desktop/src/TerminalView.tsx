@@ -13,8 +13,8 @@ const exited = (state: unknown) => `\r\n\x1b[2m[session ${String(state)}]\x1b[0m
 
 /**
  * The session's raw terminal. It exists only while shown: mounting attaches (replay, then live
- * output), unmounting detaches and frees xterm.js. Keystrokes go to PTY sessions; structured
- * sessions are read-only.
+ * output), unmounting detaches and frees xterm.js. Keystrokes go to PTY sessions and to the
+ * person's own shell in an assisted session; other structured sessions are read-only.
  */
 export function TerminalView({
   sessionId,
@@ -23,8 +23,11 @@ export function TerminalView({
   shareTargets,
   onShare,
   selectionRef,
+  assisted = false,
 }: {
   sessionId: string;
+  /** The session is assisted: this terminal is the person's own shell, not the agent's output. */
+  assisted?: boolean;
   api?: TerminalApi;
   create?: () => Promise<TermHandle>;
   /** Conversations a selection can be shared into. */
@@ -122,10 +125,14 @@ export function TerminalView({
   const note =
     error ??
     (ended
-      ? `Session ${ended}.`
-      : input === false
-        ? "Read-only: this agent runs in structured mode."
-        : null);
+      ? assisted
+        ? `Shell ${ended}. Turn Assisted off and on again to get a new one.`
+        : `Session ${ended}.`
+      : assisted && input
+        ? "Your own shell, on this computer only. The agent can't run commands; share a selection to show it something."
+        : input === false
+          ? "Read-only: this agent runs in structured mode."
+          : null);
   return (
     <div className="flex h-full min-h-0 flex-col gap-1">
       {onShare && (

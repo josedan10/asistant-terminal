@@ -250,6 +250,7 @@ impl Daemon {
             isolate: true,
             adapter: None,
             prompt: None,
+            assisted: false,
         };
         self.sessions.start(req).await.unwrap().id.clone()
     }
@@ -629,6 +630,7 @@ async fn enabling_through_the_service_syncs_and_disabling_stops_it() {
         isolate: true,
         adapter: None,
         prompt: None,
+        assisted: false,
     };
     let id = sessions.start(started).await.unwrap().id.clone();
 
@@ -666,6 +668,7 @@ async fn start_in(d: &Daemon, cwd: &std::path::Path, task: &str) -> String {
         isolate: true,
         adapter: None,
         prompt: None,
+        assisted: false,
     };
     d.sessions.start(req).await.unwrap().id.clone()
 }

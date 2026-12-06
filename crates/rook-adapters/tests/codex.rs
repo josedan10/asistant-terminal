@@ -448,3 +448,27 @@ fn a_later_turn_does_not_count_the_whole_threads_log_total_again() {
     // ...but a later one would count the earlier turns too, so it records none.
     assert_eq!(tokens(true), 0);
 }
+
+#[test]
+fn an_assisted_run_pins_the_sandbox_to_read_only_in_both_command_shapes() {
+    use rook_adapters::codex::{read_only, resume_argv};
+    let first = argv("codex", "x", Some("gpt-5"), Sandbox::WorkspaceWrite);
+    let pinned = read_only(&first);
+    let at = pinned.iter().position(|a| a == "--sandbox").unwrap();
+    assert_eq!(pinned[at + 1], "read-only");
+    assert_eq!(pinned.len(), first.len());
+    assert_eq!(pinned.last(), first.last(), "the prompt is untouched");
+
+    // A resumed turn carries the sandbox as a config override.
+    let resumed = resume_argv(&first, THREAD, "next").unwrap();
+    assert!(resumed.contains(&"sandbox_mode=\"workspace-write\"".to_string()));
+    let pinned = read_only(&resumed);
+    assert!(pinned.contains(&"sandbox_mode=\"read-only\"".to_string()));
+    assert!(!pinned.iter().any(|a| a.contains("workspace-write")));
+
+    // A prompt that looks like a flag is never rewritten.
+    let odd = argv("codex", "--sandbox", None, Sandbox::WorkspaceWrite);
+    let pinned = read_only(&odd);
+    assert_eq!(pinned.last().map(String::as_str), Some("--sandbox"));
+    assert!(!pinned.iter().any(|a| a == "workspace-write"));
+}

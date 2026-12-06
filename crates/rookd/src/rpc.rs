@@ -182,6 +182,17 @@ struct StartParams {
     /// A structured Claude Code session that continues across turns (`sessions.reply`).
     #[serde(default)]
     conversation: bool,
+    /// Assisted mode (needs `conversation`): the person gets a shell of their own in `cwd` and
+    /// the agent only reads, explains and suggests.
+    #[serde(default)]
+    assisted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetAssistedParams {
+    session_id: String,
+    assisted: bool,
 }
 
 #[derive(Deserialize)]
@@ -449,9 +460,11 @@ fn session_error(e: SessionError) -> RpcError {
         SessionError::StillRunning(_)
         | SessionError::NoRecipe(_)
         | SessionError::NoModel(_)
+        | SessionError::NotAssistable(..)
         | SessionError::Shared(_) => INVALID_PARAMS,
         SessionError::Env(_) => INVALID_PARAMS,
         SessionError::Spawn(_)
+        | SessionError::Shell(_)
         | SessionError::Io(_)
         | SessionError::Process(_)
         | SessionError::Store(_) => INTERNAL_ERROR,
@@ -513,6 +526,9 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
             )
         }
     };
+    if p.assisted && !(p.conversation && p.adapter.is_some()) {
+        return bad("assisted needs a conversation with an adapter (claude, codex or grok)");
+    }
     if argv.is_empty() || argv.iter().any(|a| a.contains('\0')) {
         return bad("command must be a non-empty list without NUL bytes");
     }
@@ -535,6 +551,7 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
         isolate: p.isolate.unwrap_or(true),
         adapter: p.adapter,
         prompt: p.adapter.and(prompt),
+        assisted: p.assisted,
     })
 }
 
@@ -725,6 +742,7 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 "pid": live.pid,
                 "isolated": live.isolated,
                 "adapter": live.adapter,
+                "assisted": live.is_assisted(),
             }))
         }
         "usage.plans" => {
@@ -1032,6 +1050,17 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .await
                 .map_err(session_error)?;
             Ok(json!({ "sessionId": session_id, "model": model }))
+        }
+        "sessions.setAssisted" => {
+            let SetAssistedParams {
+                session_id,
+                assisted,
+            } = params(p)?;
+            ctx.sessions
+                .set_assisted(&session_id, assisted)
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "sessionId": session_id, "assisted": assisted }))
         }
         "sessions.share" => {
             let ShareParams {

@@ -56,7 +56,8 @@ export function SessionDetail({
   const card = useBoard(store, (s) => s.cards.get(id));
   const cards = useBoard(store, (s) => s.cards);
   const targets = useMemo(() => conversationTargets(cards), [cards]);
-  const [tab, setTab] = useState<Tab>("timeline");
+  // An assisted session is worked in its terminal, so that is where it opens.
+  const [tab, setTab] = useState<Tab>(card?.assisted ? "terminal" : "timeline");
   const live = card ? !ended(card.state) : false;
   // A conversation between turns (Claude Code, Codex or Grok): the next message goes here.
   const waiting =
@@ -162,7 +163,10 @@ export function SessionDetail({
           </p>
         ) : (
           <TerminalView
+            // Attaching decides whether keystrokes are sent, so a change of mode attaches again.
+            key={card?.assisted ? "shell" : "agent"}
             sessionId={id}
+            assisted={card?.assisted === true}
             api={terminalApi}
             create={createTerminal}
             shareTargets={targets}
@@ -190,6 +194,7 @@ export function SessionDetail({
             agent={card.agent}
             version={`${card.updatedAt}:${sharedVersion}`}
             sharing={sharing}
+            assisted={card.assisted === true}
           />
           <ReplyBox onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
         </div>

@@ -29,6 +29,7 @@ pub mod server;
 pub mod service;
 pub mod sessions;
 pub mod shared_context;
+pub mod shell;
 pub mod state;
 pub mod store;
 pub mod sync;

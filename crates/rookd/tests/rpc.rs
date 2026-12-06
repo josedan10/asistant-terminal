@@ -1120,3 +1120,48 @@ async fn session_changes_diff_the_sessions_own_folder() {
     assert_eq!(c["against"], "head");
     assert!(c["patch"].as_str().unwrap().contains("-one\n+two\n"), "{r}");
 }
+
+// Assisted mode over RPC: it only goes with a structured conversation, the call takes exactly a
+// session and a flag, and an unknown session is -32012.
+#[tokio::test(flavor = "multi_thread")]
+async fn assisted_mode_is_only_for_structured_conversations() {
+    let mut h = harness();
+    h.hello().await;
+    let dir = h._dir.path().to_path_buf();
+    for p in [
+        // A terminal command, a single run, and no adapter at all.
+        json!({ "agent": "generic", "command": ["sleep", "30"], "cwd": dir, "assisted": true }),
+        json!({ "agent": "generic", "command": ["sleep", "30"], "cwd": dir,
+                "conversation": true, "assisted": true }),
+        json!({ "adapter": "claude", "prompt": "hi", "cwd": dir, "assisted": true }),
+    ] {
+        assert_eq!(
+            code(&h.call("sessions.start", p.clone()).await),
+            INVALID_PARAMS,
+            "{p}"
+        );
+    }
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.setAssisted",
+                json!({ "sessionId": "nope", "assisted": true })
+            )
+            .await
+        ),
+        UNKNOWN_SESSION
+    );
+    for bad in [
+        json!({ "sessionId": "s1" }),
+        json!({ "assisted": true }),
+        json!({ "sessionId": "s1", "assisted": "yes" }),
+        json!({ "sessionId": "s1", "assisted": true, "shell": "/bin/zsh" }),
+    ] {
+        assert_eq!(
+            code(&h.call("sessions.setAssisted", bad.clone()).await),
+            INVALID_PARAMS,
+            "{bad}"
+        );
+    }
+    h.ctx.bus.store().close().await;
+}
