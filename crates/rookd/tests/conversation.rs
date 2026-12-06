@@ -487,3 +487,140 @@ async fn a_restarted_conversation_can_be_attached_to_as_it_waits() {
     let again = restarted.resolve(&live.id).await.unwrap();
     assert!(Arc::ptr_eq(&back, &again));
 }
+
+// Switching the model and sharing context: a model choice survives a daemon restart (it is in the
+// stored continuation), shared text goes out with the next message in a block, and the timeline
+// keeps only what the person typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_switch_and_shared_context_go_with_the_next_message() {
+    let e = env();
+    fake_claude(
+        &e.bin,
+        &format!(
+            r#"n=$(ls "{root}"/argv.* 2>/dev/null | wc -l | tr -d ' ')
+printf '%s\n' "$@" > "{root}/argv.$n"
+cat "{stream}""#,
+            root = e.root.display(),
+            stream = fixture("basic-tool-call"),
+        ),
+    );
+    let live = e.m.start_conversation(conv_req(&e, &[])).await.unwrap();
+    assert_eq!(
+        waiting_or_ended(&e.m, &live.id).await,
+        SessionState::WaitingInput
+    );
+    e.m.set_model(&live.id, Some("claude-opus-5-5".into()))
+        .await
+        .unwrap();
+
+    // The daemon restarts before the next message: the model choice came back from the store.
+    let (restarted, bus) = manager(&e.root, &e.bin);
+    let selection = "error[E0308]: mismatched types";
+    let pending = restarted
+        .share(&live.id, "terminal · cargo test", selection)
+        .await
+        .unwrap();
+    assert_eq!(pending, 1);
+    assert_eq!(
+        restarted.shared(&live.id).await.unwrap(),
+        vec![(
+            "terminal · cargo test".to_string(),
+            selection.chars().count()
+        )]
+    );
+
+    let text = "why does this fail?";
+    restarted.reply(&live.id, text).await.unwrap();
+    assert_eq!(
+        waiting_or_ended(&restarted, &live.id).await,
+        SessionState::WaitingInput
+    );
+
+    let raw = std::fs::read_to_string(e.root.join("argv.1")).unwrap();
+    assert!(
+        raw.contains("--model\nclaude-opus-5-5\n"),
+        "the chosen model runs: {raw}"
+    );
+    assert!(
+        raw.contains(
+            "<shared source=\"terminal · cargo test\">\nerror[E0308]: mismatched types\n</shared>"
+        ),
+        "the shared text goes with the message: {raw}"
+    );
+    assert!(raw.contains("Their message:\nwhy does this fail?"), "{raw}");
+    assert!(
+        restarted.shared(&live.id).await.unwrap().is_empty(),
+        "sent once"
+    );
+
+    let typed: Vec<String> = bus
+        .store()
+        .tail(Some(&live.id), 100)
+        .unwrap()
+        .into_iter()
+        .filter_map(|s| match s.event.kind {
+            EventKind::Message {
+                role: rook_protocol::Role::User,
+                text,
+            } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        typed,
+        vec![text.to_string()],
+        "the timeline keeps what was typed"
+    );
+}
+
+// Only conversations take a model choice or shared context, and a shared selection is checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_and_model_choice_are_refused_where_they_cannot_apply() {
+    let e = env();
+    fake_claude(&e.bin, &format!("cat \"{}\"", fixture("basic-tool-call")));
+    // A single run, not a conversation: it has no next message to share into.
+    let single = e.m.start(conv_req(&e, &[])).await.unwrap();
+    assert!(matches!(
+        e.m.share(&single.id, "t", "x").await,
+        Err(SessionError::NoConversation(_))
+    ));
+    assert!(matches!(
+        e.m.set_model(&single.id, Some("claude-opus-5-5".into()))
+            .await,
+        Err(SessionError::NoConversation(_))
+    ));
+
+    let live = e.m.start_conversation(conv_req(&e, &[])).await.unwrap();
+    waiting_or_ended(&e.m, &live.id).await;
+    assert!(matches!(
+        e.m.share(&live.id, "t", "AKIA1234567890ABCDEF").await,
+        Err(SessionError::Shared(_))
+    ));
+    assert_eq!(e.m.clear_shared(&live.id).await.unwrap(), 0);
+}
+
+// The model flag is replaced, never stacked, and the prompt stays where each agent reads it.
+#[test]
+fn switching_the_model_replaces_the_flag_for_each_agent() {
+    use rookd::sessions::Adapter;
+    let claude = Adapter::Claude.argv("hi", Some("claude-sonnet-5-5"), None);
+    let v = Adapter::Claude
+        .with_model(&claude, Some("claude-opus-5-5"))
+        .unwrap();
+    assert_eq!(v.iter().filter(|a| *a == "--model").count(), 1);
+    assert!(v.windows(2).any(|w| w == ["--model", "claude-opus-5-5"]));
+    let cleared = Adapter::Claude.with_model(&v, None).unwrap();
+    assert!(!cleared.iter().any(|a| a == "--model"));
+
+    let codex = Adapter::Codex.argv("hi", Some("gpt-6-luna"), None);
+    let w = Adapter::Codex
+        .with_model(&codex, Some("gpt-6.2-sol"))
+        .unwrap();
+    assert_eq!(w.last().unwrap(), "hi", "the prompt stays last");
+    assert!(w.windows(2).any(|x| x == ["--model", "gpt-6.2-sol"]));
+    let flag = w.iter().position(|a| a == "--model").unwrap();
+    assert!(flag < w.iter().rposition(|a| a == "--").unwrap());
+    assert_eq!(w.iter().filter(|a| *a == "--model").count(), 1);
+
+    assert!(Adapter::Grok.with_model(&[], Some("grok-4")).is_none());
+}

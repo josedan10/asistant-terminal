@@ -23,6 +23,7 @@ pub mod projects;
 pub mod pty;
 pub mod ring;
 pub mod rpc;
+pub mod shared_context;
 pub mod server;
 pub mod service;
 pub mod sessions;

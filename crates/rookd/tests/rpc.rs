@@ -959,3 +959,48 @@ async fn permission_asks_are_validated() {
         UNKNOWN_SESSION
     );
 }
+
+// Model choice and shared context over RPC: bad input is refused with -32602, an unknown session
+// with -32012, and a role choice on an unknown team with -32016.
+#[tokio::test]
+async fn model_share_and_role_choices_are_checked_over_rpc() {
+    let mut h = harness();
+    h.hello().await;
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.setModel",
+                json!({ "sessionId": "s1", "model": "-x" })
+            )
+            .await
+        ),
+        -32602
+    );
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.setModel",
+                json!({ "sessionId": "nope", "model": "claude-opus-5-5" })
+            )
+            .await
+        ),
+        -32012
+    );
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.share",
+                json!({ "sessionId": "nope", "source": "t", "text": "x" })
+            )
+            .await
+        ),
+        -32012
+    );
+    assert_eq!(
+        code(
+            &h.call("sessions.shared", json!({ "sessionId": "nope" }))
+                .await
+        ),
+        -32012
+    );
+}

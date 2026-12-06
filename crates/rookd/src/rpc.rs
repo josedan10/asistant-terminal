@@ -181,6 +181,29 @@ struct StartParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetModelParams {
+    session_id: String,
+    /// `null` returns the conversation to the agent's default model.
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ShareParams {
+    session_id: String,
+    /// Where the text came from, as the person sees it.
+    source: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionIdParams {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReplyParams {
     session_id: String,
     text: String,
@@ -376,7 +399,8 @@ fn session_error(e: SessionError) -> RpcError {
         | SessionError::NotWaiting(_) => NOT_RUNNING,
         SessionError::StillRunning(_)
         | SessionError::NoRecipe(_)
-=> INVALID_PARAMS,
+        | SessionError::NoModel(_)
+        | SessionError::Shared(_) => INVALID_PARAMS,
         SessionError::Env(_) => INVALID_PARAMS,
         SessionError::Spawn(_)
         | SessionError::Io(_)
@@ -872,6 +896,55 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .await
                 .map_err(session_error)?;
             Ok(json!({ "sessionId": live.id }))
+        }
+        "sessions.setModel" => {
+            let SetModelParams { session_id, model } = params(p)?;
+            if model.as_deref().is_some_and(|m| !valid_model(m)) {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "model must be an id like claude-sonnet-5-5",
+                ));
+            }
+            ctx.sessions
+                .set_model(&session_id, model.clone())
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "sessionId": session_id, "model": model }))
+        }
+        "sessions.share" => {
+            let ShareParams {
+                session_id,
+                source,
+                text,
+            } = params(p)?;
+            let pending = ctx
+                .sessions
+                .share(&session_id, &source, &text)
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "sessionId": session_id, "pending": pending }))
+        }
+        "sessions.shared" => {
+            let SessionIdParams { session_id } = params(p)?;
+            let items = ctx
+                .sessions
+                .shared(&session_id)
+                .await
+                .map_err(session_error)?;
+            let items: Vec<Value> = items
+                .into_iter()
+                .map(|(source, chars)| json!({ "source": source, "chars": chars }))
+                .collect();
+            Ok(json!({ "items": items }))
+        }
+        "sessions.clearShared" => {
+            let SessionIdParams { session_id } = params(p)?;
+            let cleared = ctx
+                .sessions
+                .clear_shared(&session_id)
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "sessionId": session_id, "cleared": cleared }))
         }
         "sessions.stop" => {
             let StopParams { session_id, force } = params(p)?;
