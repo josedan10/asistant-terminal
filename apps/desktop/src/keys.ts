@@ -74,7 +74,8 @@ export function reduceKey(prev: KeyState, input: KeyInput, now: number): KeyResu
     if (/^[1-9]$/.test(input.key) || (input.key === "0" && state.count !== "")) {
       return idle({ count: state.count + input.key, prefix: "w", at: now }, true);
     }
-    if (input.ctrl && input.key.toLowerCase() === "w") return done({ type: "cycle-pane" }, now);
+    // Ctrl-w w and Ctrl-w Ctrl-w both switch, so releasing Ctrl early still works.
+    if (input.key.toLowerCase() === "w") return done({ type: "cycle-pane" }, now);
     if (input.key === "h" || input.key === "ArrowLeft") return done({ type: "close" }, now);
     if (input.key === "l" || input.key === "ArrowRight") return done({ type: "open" }, now);
     if (input.key === "<" || input.key === "-") return done({ type: "zoom", to: "out" }, now);
@@ -124,6 +125,13 @@ export function reduceKey(prev: KeyState, input: KeyInput, now: number): KeyResu
   if (input.key === "?" && !input.ctrl) return done({ type: "help" }, now);
 
   return idle(state.count || state.prefix ? cleared(now) : state);
+}
+
+/** True for a focused control that Enter or Space activates natively, so motions leave it alone. */
+export function isActivatable(target: EventTarget | null, key: string): boolean {
+  if (key !== "Enter" && key !== " ") return false;
+  if (!(target instanceof HTMLElement)) return false;
+  return target.closest("button, a[href], summary, [role='button'], [role='tab']") !== null;
 }
 
 /** True while the user is typing into a field or the terminal, so motions stay out of it. */

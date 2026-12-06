@@ -69,6 +69,7 @@ describe("reduceKey", () => {
     expect(reduceKey(leader.state, key("w", { ctrl: true }), 10).action).toEqual({
       type: "cycle-pane",
     });
+    expect(reduceKey(leader.state, key("w"), 10).action).toEqual({ type: "cycle-pane" });
   });
 
   it("leaves command chords and bare modifiers alone", () => {
