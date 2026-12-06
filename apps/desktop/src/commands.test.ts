@@ -8,6 +8,7 @@ const actions = (): Actions => ({
   newSession: vi.fn(),
   reviewApprovals: vi.fn(),
   showBoard: vi.fn(),
+  showShortcuts: vi.fn(),
 });
 const board = (...cards: ReturnType<typeof card>[]) => new Map(cards.map((c) => [c.id, c]));
 
@@ -52,7 +53,9 @@ describe("buildCommands", () => {
       a,
     );
     const ids = cmds.map((c) => c.id);
-    expect(ids).toEqual(["new", "board", "open:s2", "open:s1", "stop:s1"]);
+    expect(ids).toEqual(["new", "board", "keys", "open:s2", "open:s1", "stop:s1"]);
+    cmds.find((c) => c.id === "keys")?.run();
+    expect(a.showShortcuts).toHaveBeenCalled();
     cmds.find((c) => c.id === "stop:s1")?.run();
     cmds.find((c) => c.id === "open:s2")?.run();
     expect(a.stopSession).toHaveBeenCalledWith("s1");

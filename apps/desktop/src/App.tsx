@@ -142,6 +142,7 @@ export function App({
         newSession: () => setLaunching(true),
         reviewApprovals: () => document.getElementById("approvals")?.focus(),
         showBoard: () => setSelected(null),
+        showShortcuts: () => setHelp(true),
       }),
     [cards, controls],
   );
@@ -249,6 +250,15 @@ export function App({
             account={tauriAccount}
             accountConfig={configFromEnv(import.meta.env)}
           />
+          <button
+            type="button"
+            onClick={() => setHelp((open) => !open)}
+            aria-label="show keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            className="border border-hud-line px-2 py-0.5 font-hud text-xs text-hud-dim hover:text-hud-ice"
+          >
+            Keys ?
+          </button>
           <button
             type="button"
             onClick={() => setLaunching(true)}
