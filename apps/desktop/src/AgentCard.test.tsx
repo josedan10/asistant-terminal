@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentCard } from "./AgentCard.tsx";
+import { AgentCard, subagentSummary } from "./AgentCard.tsx";
 import { BoardStore } from "./board.ts";
 import { card } from "./testing.ts";
 
@@ -77,6 +77,45 @@ describe("AgentCard", () => {
       "runningexplore1 approval",
       "donedeeper",
     ]);
+  });
+
+  it("says how many subagents there are and how many work, wait or finished", () => {
+    const cards = new Map(
+      [
+        card("s1", { children: ["s1:a", "s1:b", "s1:c", "s1:d"] }),
+        card("s1:a", { parentId: "s1", rootId: "s1", state: "running" }),
+        card("s1:b", { parentId: "s1", rootId: "s1", state: "needs_approval" }),
+        card("s1:c", { parentId: "s1", rootId: "s1", state: "done" }),
+        card("s1:d", { parentId: "s1", rootId: "s1", state: "failed", children: ["s1:a"] }),
+      ].map((c) => [c.id, c]),
+    );
+    expect(subagentSummary(cards, "s1")).toBe("4 subagents · 1 working · 1 waiting · 2 finished");
+    expect(subagentSummary(cards, "s1:c")).toBe("");
+  });
+
+  it("shows the summary, each subagent's task in full, and its time and tokens", () => {
+    const store = storeWith(
+      card("s1", { children: ["s1:a"] }),
+      card("s1:a", {
+        parentId: "s1",
+        rootId: "s1",
+        task: "general-purpose: Survey every module in the repository for dead code",
+        state: "running",
+        tokens: { input: 1500, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      }),
+    );
+    render(<AgentCard store={store} id="s1" />);
+    expect(screen.getByText("1 subagent · 1 working")).toBeTruthy();
+    const task = screen.getByText(
+      "general-purpose: Survey every module in the repository for dead code",
+    );
+    expect(task.className).not.toContain("truncate");
+    expect(task.getAttribute("title")).toBe(
+      "general-purpose: Survey every module in the repository for dead code",
+    );
+    expect(screen.getByRole("list", { name: "subagents" }).textContent).toContain(
+      "1.5k in · 200 out",
+    );
   });
 
   it("updates when its card changes and renders nothing for an unknown id", () => {
