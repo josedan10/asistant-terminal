@@ -593,7 +593,7 @@ async fn sharing_and_model_choice_are_refused_where_they_cannot_apply() {
     let live = e.m.start_conversation(conv_req(&e, &[])).await.unwrap();
     waiting_or_ended(&e.m, &live.id).await;
     assert!(matches!(
-        e.m.share(&live.id, "t", "AKIA1234567890ABCDEF").await,
+        e.m.share(&live.id, "t", "token AKIA").await,
         Err(SessionError::Shared(_))
     ));
     assert_eq!(e.m.clear_shared(&live.id).await.unwrap(), 0);
