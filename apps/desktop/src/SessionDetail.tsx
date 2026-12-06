@@ -209,7 +209,7 @@ function LiveElapsed({ from }: { from: number }) {
 }
 
 /** What the session list leaves out: id, time, tokens, cost, memory and model. */
-function SessionStats({ card }: { card: SessionCard }) {
+export function SessionStats({ card }: { card: SessionCard }) {
   const t = card.tokens;
   return (
     <dl aria-label="session stats" className="flex flex-wrap gap-x-4 text-xs text-neutral-400">

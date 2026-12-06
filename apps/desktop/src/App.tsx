@@ -359,7 +359,12 @@ export function App({
           ) : (
             <div className="overflow-auto">
               <PlansPanel fetcher={plansFetcher} />
-              <TeamsPanel cwd={cwd} />
+              <TeamsPanel
+                cwd={cwd}
+                store={store}
+                timelineFetcher={timelineFetcher}
+                controls={controls}
+              />
             </div>
           )
         }

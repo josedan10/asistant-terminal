@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LauncherApi, Models } from "./launcher.ts";
 import { TeamsPanel } from "./TeamsPanel.tsx";
 import type { Team, TeamsApi } from "./teams.ts";
+import { stubLayout } from "./testing.ts";
+import type { Page } from "./timeline.ts";
+
+stubLayout(800, 600, 22);
 
 const models: Models = {
   claude: [{ id: "claude-opus-5-5", label: "Opus 5.5", source: "builtin" }],
@@ -55,8 +59,80 @@ function api(
   } as never;
 }
 
+const ev = (seq: number, kind: unknown) => ({
+  seq,
+  event: { ts: seq, agent: "claude", sessionId: "s1", kind },
+});
+const page: Page = {
+  nextBefore: null,
+  events: [
+    ev(1, { type: "message", role: "user", text: "please plan" }),
+    ev(2, { type: "message", role: "assistant", text: "here is the plan" }),
+    ev(3, { type: "tool_call", id: "c1", name: "Read", summary: "src/lib.rs" }),
+  ] as never,
+};
+
 describe("TeamsPanel", () => {
   afterEach(cleanup);
+
+  it("draws every role as a node, and several reviewers side by side", async () => {
+    const t = team({
+      roles: [
+        ...team().roles,
+        { role: "reviewer", agent: "claude", model: null, source: "routed", reason: null },
+      ],
+    });
+    const a = api([t]);
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    expect(await screen.findByRole("button", { name: "planner stage" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "reviewer stage" })).toHaveLength(2);
+    expect(screen.getAllByText("not started").length).toBe(5);
+  });
+
+  it("keeps the conversation in the side panel and the actions in the main view", async () => {
+    const started = team({
+      stages: [
+        {
+          role: "planner",
+          agent: "claude",
+          model: null,
+          sessionId: "s1",
+          detail: "ran long",
+          state: "done",
+        },
+      ],
+    });
+    const fetcher = vi.fn(async () => page);
+    const a = api([started]);
+    render(
+      <TeamsPanel
+        cwd="/repo"
+        api={a}
+        launcher={launcher}
+        every={60_000}
+        timelineFetcher={fetcher}
+      />,
+    );
+    const node = await screen.findByRole("button", { name: "planner stage" });
+    await act(async () => fireEvent.click(node));
+    const side = await screen.findByLabelText("planner conversation");
+    const main = screen.getByLabelText("planner details");
+    await waitFor(() => expect(side.textContent).toContain("here is the plan"));
+    expect(side.textContent).toContain("please plan");
+    expect(side.textContent).not.toContain("src/lib.rs");
+    await waitFor(() => expect(main.textContent).toContain("src/lib.rs"));
+    expect(main.textContent).not.toContain("here is the plan");
+    expect(main.textContent).toContain("ran long");
+  });
+
+  it("says a stage that has not started has no conversation", async () => {
+    const a = api();
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    const node = await screen.findByRole("button", { name: "tester stage" });
+    await act(async () => fireEvent.click(node));
+    expect(screen.getByText("This stage has not started.")).toBeTruthy();
+    expect(screen.getByText("No conversation yet.")).toBeTruthy();
+  });
 
   it("starts a team on a goal in the current project", async () => {
     const a = api([]);
@@ -88,7 +164,14 @@ describe("TeamsPanel", () => {
   it("locks a role once its stage has started, and stops a running team", async () => {
     const started = team({
       stages: [
-        { role: "planner", agent: "claude", model: null, sessionId: "s1", state: "running" },
+        {
+          role: "planner",
+          agent: "claude",
+          model: null,
+          sessionId: "s1",
+          detail: null,
+          state: "running",
+        },
       ],
     });
     const a = api([started]);
@@ -98,7 +181,7 @@ describe("TeamsPanel", () => {
     expect(screen.getByLabelText("reviewer agent")).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop team" })));
     expect(a.stop).toHaveBeenCalledWith("t1");
-    await waitFor(() => expect(screen.getByText("stopped")).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText("stopped").length).toBeGreaterThan(0));
   });
 
   it("shows why a team waits, and a refused change as an alert", async () => {
