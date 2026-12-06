@@ -374,7 +374,9 @@ fn session_error(e: SessionError) -> RpcError {
         | SessionError::NoInput(_)
         | SessionError::NoConversation(_)
         | SessionError::NotWaiting(_) => NOT_RUNNING,
-        SessionError::StillRunning(_) => INVALID_PARAMS,
+        SessionError::StillRunning(_)
+        | SessionError::NoRecipe(_)
+=> INVALID_PARAMS,
         SessionError::Env(_) => INVALID_PARAMS,
         SessionError::Spawn(_)
         | SessionError::Io(_)

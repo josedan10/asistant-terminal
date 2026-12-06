@@ -176,6 +176,9 @@ pub enum SessionError {
     NoConversation(String),
     #[error("session {0} is not waiting for a reply")]
     NotWaiting(String),
+    /// Ended, but it was started before the daemon kept how it was started, so it cannot be run again.
+    #[error("session {0} was started before its command was kept; start a new session instead")]
+    NoRecipe(String),
     #[error(transparent)]
     Env(#[from] env::EnvError),
     #[error("spawn failed: {0}")]
@@ -233,6 +236,56 @@ impl Continuation {
             isolate: self.isolate,
             adapter: Some(self.adapter),
             prompt: None,
+        }
+    }
+}
+
+/// How a session was started, kept in the store so `sessions.restart` can run it again after the
+/// daemon restarts. The environment is left out (it may carry values), so a restart from the store
+/// runs with the daemon's own environment, as a resumed conversation does.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Recipe {
+    pub agent: AgentKind,
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    pub worktree: Option<PathBuf>,
+    pub task: Option<String>,
+    pub rows: u16,
+    pub cols: u16,
+    pub isolate: bool,
+    pub adapter: Option<Adapter>,
+    pub prompt: Option<String>,
+}
+
+impl Recipe {
+    fn of(req: &StartRequest) -> Self {
+        Self {
+            agent: req.agent,
+            argv: req.argv.clone(),
+            cwd: req.cwd.clone(),
+            worktree: req.worktree.clone(),
+            task: req.task.clone(),
+            rows: req.rows,
+            cols: req.cols,
+            isolate: req.isolate,
+            adapter: req.adapter,
+            prompt: req.prompt.clone(),
+        }
+    }
+
+    fn request(self) -> StartRequest {
+        StartRequest {
+            agent: self.agent,
+            argv: self.argv,
+            cwd: self.cwd,
+            worktree: self.worktree,
+            env: BTreeMap::new(),
+            task: self.task,
+            rows: self.rows,
+            cols: self.cols,
+            isolate: self.isolate,
+            adapter: self.adapter,
+            prompt: self.prompt,
         }
     }
 }
@@ -896,6 +949,24 @@ impl Manager {
         lock(&self.sessions).insert(id.clone(), live.clone());
         self.awake.session_started();
         tracing::info!(session = %id, pid = live.pid, "session started");
+        // Before any event of this session, so the store has its recipe from the start. A later
+        // turn keeps the first one (its argv is the resume command, not the request).
+        if !matches!(&mode, Launch::Conversation { resume: Some(_) }) {
+            let recipe = serde_json::to_string(&Recipe::of(&req))
+                .map_err(|e| SessionError::Store(e.to_string()));
+            let stored = match recipe {
+                Ok(json) => self
+                    .bus
+                    .store()
+                    .set_recipe(id.clone(), req.agent, now_ms() as i64, json)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            if let Err(e) = stored {
+                tracing::warn!(session = %id, error = %e, "could not store how the session was started");
+            }
+        }
 
         let cwd = req.cwd.display().to_string();
         let continuing = matches!(&mode, Launch::Conversation { resume: Some(_) });
@@ -1109,14 +1180,44 @@ impl Manager {
         Ok(level)
     }
 
-    /// Start a new session from how `id` was started. Only for sessions this daemon ran (the
-    /// start request is not stored on disk) and only once they have ended.
+    /// Start a new session from how `id` was started, once it has ended. An ended session this
+    /// daemon no longer holds (it ran before a restart) is started from the store's recipe.
     pub async fn restart(&self, id: &str) -> Result<Arc<Live>, SessionError> {
-        let live = self.get(id)?;
-        if live.is_running() {
-            return Err(SessionError::StillRunning(id.into()));
-        }
-        self.start(live.request.clone()).await
+        let request = match self.get(id) {
+            Ok(live) => {
+                if live.is_running() {
+                    return Err(SessionError::StillRunning(id.into()));
+                }
+                live.request.clone()
+            }
+            Err(SessionError::Unknown(_)) => self.recipe_of_ended(id).await?,
+            Err(e) => return Err(e),
+        };
+        self.start(request).await
+    }
+
+    /// The request of a session the store knows as ended. A session that is not ended is unknown
+    /// here: its agent is not running under this daemon.
+    async fn recipe_of_ended(&self, id: &str) -> Result<StartRequest, SessionError> {
+        let row = self
+            .bus
+            .store()
+            .recipe_async(id.to_string())
+            .await
+            .map_err(|e| SessionError::Store(e.to_string()))?;
+        let (state, json) = match row {
+            Some((state, json)) if matches!(state.as_str(), "done" | "failed" | "stopped") => {
+                (state, json)
+            }
+            _ => return Err(SessionError::Unknown(id.into())),
+        };
+        let Some(json) = json else {
+            tracing::debug!(session = %id, %state, "ended session has no stored recipe");
+            return Err(SessionError::NoRecipe(id.into()));
+        };
+        let recipe: Recipe =
+            serde_json::from_str(&json).map_err(|e| SessionError::Store(e.to_string()))?;
+        Ok(recipe.request())
     }
 
     /// Stop every running session concurrently (daemon shutdown), so shutdown takes one

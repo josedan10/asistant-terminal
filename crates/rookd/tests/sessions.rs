@@ -378,3 +378,76 @@ async fn stop_all_stops_sessions_concurrently() {
     assert!(pids.iter().all(|p| !pid_alive(*p)));
     bus.store().close().await;
 }
+
+/// Wait until the store (not just memory) has `session` in `state`: the restart reads the store.
+async fn wait_stored(bus: &rookd::bus::Bus, session: &str, state: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if matches!(bus.store().recipe(session), Ok(Some((s, _))) if s == state) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("session {session} never reached {state} in the store");
+}
+
+// `sessions.restart` after the daemon restarted: an ended session runs again from the recipe the
+// store kept (same command and task), as a new session. The environment is not kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_session_restarts_after_the_daemon_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (m, bus) = manager(dir.path(), noop_awake());
+    let mut req = sh(dir.path(), "echo again");
+    req.env.insert("ROOK_TEST_NOTE".into(), "hunter2".into());
+    let first = m.start(req).await.unwrap();
+    wait_state(&m, &first.id, SessionState::Done).await;
+    wait_stored(&bus, &first.id, "done").await;
+    let (_, recipe) = bus.store().recipe(&first.id).unwrap().unwrap();
+    let recipe = recipe.expect("the recipe is stored when the session starts");
+    assert!(!recipe.contains("hunter2"), "the environment is not stored");
+    bus.store().close().await;
+
+    // The daemon restarts: the new one knows the session only from the store.
+    let (restarted, bus) = manager(dir.path(), noop_awake());
+    assert!(
+        restarted.get(&first.id).is_err(),
+        "not live after a restart"
+    );
+    let second = restarted.restart(&first.id).await.unwrap();
+    assert_ne!(second.id, first.id);
+    wait_state(&restarted, &second.id, SessionState::Done).await;
+    let tail = bus.store().tail(Some(&second.id), 20).unwrap();
+    assert!(tail.iter().any(|s| matches!(
+        &s.event.kind,
+        EventKind::Started { task: Some(t), .. } if t == "test"
+    )));
+    assert!(matches!(
+        restarted.restart("nope").await,
+        Err(SessionError::Unknown(_))
+    ));
+    bus.store().close().await;
+}
+
+// A session the store knows as ended, but that was started before its recipe was kept, cannot be
+// run again: the error says so instead of "unknown session".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_without_a_stored_recipe_cannot_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (m, bus) = manager(dir.path(), noop_awake());
+    bus.publish(rook_protocol::AgentEvent {
+        session_id: "s-old".into(),
+        parent_id: None,
+        agent: AgentKind::Generic,
+        ts: 1,
+        kind: EventKind::State {
+            state: SessionState::Done,
+        },
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        m.restart("s-old").await,
+        Err(SessionError::NoRecipe(id)) if id == "s-old"
+    ));
+    bus.store().close().await;
+}
