@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { BoardStore } from "./board.ts";
 import { card, stubLayout } from "./testing.ts";
+import type { FetchPage } from "./timeline.ts";
 
 stubLayout();
 
@@ -473,7 +474,9 @@ describe("App", () => {
   });
 
   describe("focus and zoom", () => {
-    async function mount() {
+    async function mount(
+      timelineFetcher: FetchPage = async () => ({ events: [], nextBefore: null }),
+    ) {
       let store: BoardStore | undefined;
       render(
         <App
@@ -481,7 +484,7 @@ describe("App", () => {
             store = s;
           }}
           plansFetcher={noPlans}
-          timelineFetcher={async () => ({ events: [], nextBefore: null })}
+          timelineFetcher={timelineFetcher}
         />,
       );
       act(() => {
@@ -580,6 +583,63 @@ describe("App", () => {
       expect(mark("sessions")).toBe("true");
       key("j");
       expect(current()).toContain("explore");
+    });
+
+    it("uses counted session navigation and drives the selected subagent's steps from main", async () => {
+      const fetcher: FetchPage = async (id) => ({
+        events: [1, 2, 3].map((seq) => ({
+          seq,
+          event: {
+            sessionId: id,
+            agent: "claude",
+            ts: seq,
+            kind: { type: "message", role: "assistant", text: `${id} step ${seq}` },
+          },
+        })),
+        nextBefore: null,
+      });
+      await mount(fetcher);
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Mouse opens sessions and drags pane edges" }),
+      );
+      key("2");
+      key("j");
+      expect(current()).toContain("dig");
+      key("l");
+      await act(async () => {});
+      expect(screen.getByText("s1:b step 1")).toBeTruthy();
+      expect(screen.queryByText("s1 step 1")).toBeNull();
+
+      chord("w");
+      key("g");
+      key("g");
+      const step = () => document.querySelector("[aria-current='step']")?.textContent;
+      expect(step()).toContain("s1:b step 1");
+      key("2");
+      key("j");
+      expect(step()).toContain("s1:b step 3");
+      expect(document.querySelector("li[aria-current='true']")?.textContent).toContain("dig");
+    });
+
+    it("switches to main when Ctrl is released before the second w", async () => {
+      await mount();
+      key("w", true);
+      key("w");
+      expect(mark("main")).toBe("true");
+    });
+
+    it("lets Enter activate a focused detail tab with Mouse off", async () => {
+      await mount();
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Mouse opens sessions and drags pane edges" }),
+      );
+      key("l");
+      await act(async () => {});
+      chord("w");
+      const changes = screen.getByRole("button", { name: "Changes" });
+      changes.focus();
+      // Native button activation needs the Enter keydown's default action.
+      expect(fireEvent.keyDown(changes, { key: "Enter" })).toBe(true);
     });
 
     it("scrolls the plans view from the keyboard when no session is open", async () => {
