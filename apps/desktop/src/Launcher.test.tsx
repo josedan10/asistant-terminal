@@ -43,6 +43,7 @@ describe("problem", () => {
     model: "",
     worktree: true,
     base: "",
+    assisted: false,
   } as const;
   it("flags what the daemon would refuse", () => {
     expect(problem(ok)).toBeNull();
@@ -213,6 +214,30 @@ describe("Launcher", () => {
       .getAllByRole("option")
       .map((o) => o.textContent);
     expect(names).toEqual(["Default (the agent's choice)", "Other…"]);
+  });
+
+  it("launches assisted only when asked, for any of the three agents", async () => {
+    const a = api();
+    render(<Launcher api={a} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    const box = screen.getByLabelText("Assisted") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(screen.queryByText(/only reads, explains/)).toBeNull();
+    fill("/repo", "explain the build");
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await act(async () => {});
+    expect(a.launch).toHaveBeenLastCalledWith(expect.objectContaining({ assisted: false }));
+
+    fireEvent.click(box);
+    expect(screen.getByText(/only reads, explains/)).toBeTruthy();
+    for (const agent of ["claude", "codex", "grok"]) {
+      fireEvent.change(screen.getByLabelText("Agent"), { target: { value: agent } });
+      expect((screen.getByLabelText("Assisted") as HTMLInputElement).checked).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      await act(async () => {});
+      expect(a.launch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ adapter: agent, assisted: true }),
+      );
+    }
   });
 
   it("can run without a worktree", async () => {

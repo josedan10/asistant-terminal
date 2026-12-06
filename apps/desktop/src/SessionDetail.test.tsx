@@ -73,6 +73,46 @@ describe("SessionDetail", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("opens an assisted session on its terminal, which attaches again when the mode changes", async () => {
+    const { term, api } = fakes();
+    const store = new BoardStore();
+    const push = (c: ReturnType<typeof card>) =>
+      act(() => {
+        store.push({ type: "snapshot", cards: [c], seq: 1, version: null });
+        store.flush();
+      });
+    push(card("s1", { state: "waiting_input", assisted: true }));
+    render(
+      <SessionDetail
+        store={store}
+        id="s1"
+        onClose={vi.fn()}
+        onOpen={vi.fn()}
+        fetcher={noEvents}
+        terminalApi={api}
+        createTerminal={async () => term}
+        sharing={{
+          setModel: vi.fn(),
+          share: vi.fn(async () => 1),
+          shared: vi.fn(async () => []),
+          clearShared: vi.fn(),
+          setAssisted: vi.fn(),
+        }}
+      />,
+    );
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Terminal" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(api.attach).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("ASSISTED")).toBeTruthy();
+
+    push(card("s1", { state: "waiting_input" }));
+    await act(async () => {});
+    expect(api.detach).toHaveBeenCalledWith("s1");
+    expect(api.attach).toHaveBeenCalledTimes(2);
+  });
+
   it("explains that subagents have no terminal of their own", async () => {
     const { api } = fakes();
     render(

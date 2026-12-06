@@ -15,6 +15,8 @@ export interface LaunchInput {
   model: string;
   worktree: boolean;
   base: string;
+  /** Assisted: the person works in a terminal of their own and the agent only reads and suggests. */
+  assisted: boolean;
 }
 
 export interface Worktree {
@@ -111,6 +113,7 @@ export const tauriLauncher: LauncherApi = {
         base: input.base || null,
         // Every agent the launcher offers stays open between turns so it can be replied to.
         conversation: true,
+        assisted: input.assisted,
       },
     });
     if (typeof r?.sessionId !== "string") throw new Error("the daemon did not return a session id");
