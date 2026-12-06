@@ -1,6 +1,13 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { memo, useEffect, useMemo, useRef } from "react";
-import { type ChatItem, type Status, type Tone, toItems } from "./chat.ts";
+import {
+  type ChatItem,
+  filterSpeakers,
+  type Speaker,
+  type Status,
+  type Tone,
+  toItems,
+} from "./chat.ts";
 import { type FetchPage, useTimeline } from "./timeline.ts";
 
 const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour12: false });
@@ -120,13 +127,21 @@ export function Timeline({
   sessionId,
   live,
   fetcher,
+  speakers,
 }: {
   sessionId: string;
   live: boolean;
   fetcher?: FetchPage;
+  /** Show only these speakers (all by default). */
+  speakers?: readonly Speaker[];
 }) {
   const t = useTimeline(sessionId, live, fetcher);
-  const rows = useMemo(() => toItems(t.events), [t.events]);
+  const only = speakers?.join(",");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `only` is the content of `speakers`
+  const rows = useMemo(() => {
+    const items = toItems(t.events);
+    return speakers ? filterSpeakers(items, speakers) : items;
+  }, [t.events, only]);
   const scroller = useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({
     count: rows.length,

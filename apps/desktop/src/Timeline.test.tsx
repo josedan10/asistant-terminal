@@ -35,6 +35,20 @@ group("Timeline", () => {
   /** The words of each message, in order. */
   const texts = () => screen.getAllByText(/^(one|two|three|four)$/).map((r) => r.textContent);
 
+  it("shows only the chosen speakers", async () => {
+    const page: Page = {
+      events: [
+        ev(1, { type: "message", role: "user", text: "one" }),
+        msg(2, "two"),
+        ev(3, { type: "tool_call", id: "c", name: "Read", summary: "three" }),
+      ],
+      nextBefore: null,
+    };
+    render(<Timeline sessionId="s1" live={false} fetcher={async () => page} speakers={["you"]} />);
+    await act(async () => {});
+    expect(texts()).toEqual(["one"]);
+  });
+
   it("shows the newest page and loads older pages on request", async () => {
     const newest: Page = { events: [msg(3, "three"), msg(4, "four")], nextBefore: 3 };
     const older: Page = { events: [msg(1, "one"), msg(2, "two")], nextBefore: null };

@@ -145,3 +145,8 @@ export function toItems(events: StoredEvent[]): ChatItem[] {
   }
   return out;
 }
+
+/** Only the lines said by these speakers, so one event list can feed a chat and a details pane. */
+export function filterSpeakers(items: ChatItem[], speakers: readonly Speaker[]): ChatItem[] {
+  return items.filter((i) => speakers.includes(i.speaker));
+}
