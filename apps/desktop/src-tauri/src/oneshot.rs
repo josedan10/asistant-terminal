@@ -98,6 +98,11 @@ pub fn start_params(l: &Launch, cwd: &str, prompt: &str) -> Value {
     if l.assisted && l.conversation {
         p["assisted"] = true.into();
     }
+    // Codex may edit the folder it runs in, as Claude Code may (under its permission settings).
+    // Without this it would start read-only. Assisted mode still pins it to read-only.
+    if l.adapter == "codex" {
+        p["sandbox"] = "workspace-write".into();
+    }
     p
 }
 
@@ -259,6 +264,18 @@ mod tests {
             serde_json::from_value(json!({ "adapter": "codex", "prompt": "p", "dir": "/w" }))
                 .unwrap();
         assert!(!parsed.conversation);
+    }
+
+    #[test]
+    fn codex_may_edit_its_folder_and_other_agents_send_no_sandbox() {
+        let mut l = launch_req(false);
+        l.adapter = "codex".into();
+        assert_eq!(
+            start_params(&l, "/w", &l.prompt)["sandbox"],
+            json!("workspace-write")
+        );
+        l.adapter = "claude".into();
+        assert!(start_params(&l, "/w", &l.prompt).get("sandbox").is_none());
     }
 
     #[test]
