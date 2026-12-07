@@ -4,13 +4,15 @@
 //! session that decides which roles the goal needs and the task of each one. A small goal (open
 //! the pull request, rename a function) gets one coder; a full feature gets the planner, coder,
 //! tester and reviewer. Only those stages run, in that order. When the orchestrator cannot plan
-//! (no candidate, it failed, or its reply is not a plan) every stage runs, as before.
+//! (no candidate, it failed, or its reply is not a plan) the coder alone works on the goal, and
+//! the team's `planNote` says why.
 //!
 //! Every stage's prompt starts with the four roles and the stage's own files, goal and duties. The
 //! reviewer ends with a verdict; open comments send the round back to the coder, tester and
 //! reviewer, in that order, until none is left (at most [`MAX_REVISIONS`] times).
 //!
-//! Only what a stage said (its summary) reaches the next one, never its transcript. Reviewers may
+//! Only what a stage said (its summary, or its last reply when that is longer) reaches the next
+//! one, never its transcript; each reviewer's is cut on its own. Reviewers may
 //! run side by side; every other role runs one candidate, so two agents never write to the
 //! worktree at once. A person can message a team at any time. A team that has ended starts a new
 //! round on the message at once; a team that is working queues it, and before its next step the
@@ -128,7 +130,8 @@ pub enum PlannedBy {
     Pending,
     /// The orchestrator chose the steps.
     Orchestrator,
-    /// The orchestrator could not plan, so every stage runs; `planNote` says why.
+    /// The orchestrator could not plan, so the coder alone works on the goal; `planNote` says why.
+    /// The name is kept for the wire.
     Every,
 }
 
@@ -172,7 +175,7 @@ pub struct Team {
     /// The current round's steps, in the order they run. Empty until it is planned.
     pub steps: Vec<Step>,
     pub planned_by: PlannedBy,
-    /// Why every stage runs, when the orchestrator could not plan.
+    /// Why the coder alone runs, when the orchestrator could not plan.
     pub plan_note: Option<String>,
     /// Goals given after the first one, oldest first. The current round works on the last.
     pub follow_ups: Vec<String>,
@@ -237,12 +240,15 @@ fn instruction(role: Role) -> &'static str {
     match role {
         Role::Planner => {
             "You are the planner for this goal in this repository. Research the code, then reply with \
-             a short plan: the files to change, the steps, and the risks. Do not edit files."
+             a short plan. Only the start of your reply reaches the coder, so begin with these, in \
+             this order: the files to change, the change to make in each, and how to verify it \
+             (the commands or tests to run). Put the risks after them. Do not edit files."
         }
         Role::Coder => {
-            "You are the coder for this goal. Do your task in this repository, following the plan \
-             where there is one; you have the last word on the implementation. When you change \
-             behaviour, add or update its tests. Reply with a short summary of what you did and why."
+            "You are the coder for this goal. Do your task in this repository. When the planner left \
+             a plan, start from it and open the files it names first; you have the last word on the \
+             implementation. When you change behaviour, add or update its tests. Reply with a short \
+             summary of what you did and why."
         }
         Role::Tester => {
             "You are the tester for this goal. Run the test suite, add the tests the change is \
@@ -259,10 +265,14 @@ fn instruction(role: Role) -> &'static str {
             "You are the orchestrator for this goal in this repository. Decide which roles the goal \
              needs and give each one its task. The roles, in the order they run: planner (researches \
              and plans, does not edit), coder (changes the code and runs git), tester (runs and adds \
-             tests), reviewer (reviews the change, does not edit). Choose only the roles the goal \
-             needs: a small or mechanical goal, such as a commit, a pull request or a rename, needs \
-             only the coder; a new feature needs all four. Do not edit files. Reply with only this \
-             JSON, no other text: {\"steps\":[{\"role\":\"coder\",\"task\":\"what the coder does\"}]}"
+             tests), reviewer (reviews the change, does not edit). Every role you add is a full \
+             session, so choose the smallest set of roles that gets the goal done: a small or \
+             mechanical goal, such as a commit, a pull request or a rename, needs only the coder. \
+             Add the planner, tester or reviewer only when it has its own deliverable, and name \
+             that deliverable in its task (for example: the files and steps for a change across \
+             modules; tests for a case the coder will not cover; a review of a security-sensitive \
+             change). Do not edit files. Reply with only this JSON, no other text: \
+             {\"steps\":[{\"role\":\"coder\",\"task\":\"what the coder does\"}]}"
         }
     }
 }
@@ -274,7 +284,8 @@ fn roles_brief(role: Role) -> String {
         Role::Planner => (
             "none. You are read-only: do not create, edit or delete any file.",
             "a plan the coder can follow without asking you anything.",
-            "Name the exact files to change, the steps in order, and the risks.",
+            "Start with the exact files to change, the change in each, and how to verify it; \
+             then the risks.",
         ),
         Role::Coder => (
             "the files the plan or your task names, and the tests that cover them. \
@@ -552,26 +563,29 @@ pub fn stage_request(
     })
 }
 
-/// What a finished stage left for the next one: its summary, else its last words.
+/// What a finished stage left for the next one: the longer of its finished summary and its last
+/// words. Some adapters cap the summary (Antigravity's is about 200 bytes), which would drop a
+/// plan before the handoff limit applies.
 fn summary_of(events: &[crate::store::StoredEvent]) -> String {
-    for e in events.iter().rev() {
-        if let EventKind::Finished {
+    let summary = events.iter().rev().find_map(|e| match &e.event.kind {
+        EventKind::Finished {
             summary: Some(text),
-        } = &e.event.kind
-        {
-            return text.clone();
-        }
-    }
-    for e in events.iter().rev() {
-        if let EventKind::Message {
+        } => Some(text),
+        _ => None,
+    });
+    let last = events.iter().rev().find_map(|e| match &e.event.kind {
+        EventKind::Message {
             role: Speaker::Assistant,
             text,
-        } = &e.event.kind
-        {
-            return text.clone();
-        }
+        } => Some(text),
+        _ => None,
+    });
+    match (summary, last) {
+        (Some(s), Some(l)) if l.chars().count() > s.chars().count() => l.clone(),
+        (Some(s), _) => s.clone(),
+        (None, Some(l)) => l.clone(),
+        (None, None) => String::new(),
     }
-    String::new()
 }
 
 struct Outcome {
@@ -964,8 +978,10 @@ impl Teams {
                     if step.role == Role::Reviewer {
                         last_review.clone_from(&replies);
                     }
+                    // One handoff per reply, so each reviewer is cut on its own and one long
+                    // review cannot crowd out another.
                     handoffs.retain(|(r, _)| *r != step.role);
-                    handoffs.push((step.role, replies.join("\n\n")));
+                    handoffs.extend(replies.into_iter().map(|r| (step.role, r)));
                 }
                 Err(end) => return Some(end),
             }
@@ -1052,26 +1068,23 @@ impl Teams {
         Ok(outcomes.into_iter().map(|o| o.summary).collect())
     }
 
-    /// The round's steps: the orchestrator's plan, or every stage (without a task) when it cannot
-    /// plan. The plan is written to the team, and role lines it left out are dropped. `None` when
-    /// the team is stopped meanwhile.
+    /// The round's steps: the orchestrator's plan, or the coder alone on the goal (without a task)
+    /// when it cannot plan. The plan is written to the team, and role lines it left out are
+    /// dropped. `None` when the team is stopped meanwhile.
     async fn decide(&self, run: &Run, plan: &Plan) -> Option<Vec<Planned>> {
-        let every = |why: String| {
-            let steps = STAGES
-                .iter()
-                .map(|r| Planned {
-                    role: *r,
-                    task: None,
-                })
-                .collect::<Vec<_>>();
+        let coder_alone = |why: String| {
+            let steps = vec![Planned {
+                role: Role::Coder,
+                task: None,
+            }];
             (
                 steps,
                 PlannedBy::Every,
-                Some(format!("{why}; every stage runs")),
+                Some(format!("{why}; the coder works on the goal alone")),
             )
         };
         let (steps, by, note) = match &plan.orchestrator {
-            Err(why) => every(why.clone()),
+            Err(why) => coder_alone(why.clone()),
             Ok(pick) => {
                 if run.stop.load(Ordering::SeqCst) {
                     return None;
@@ -1090,7 +1103,7 @@ impl Teams {
                 match outcome.state {
                     StageState::Stopped => return None,
                     StageState::Failed | StageState::Running => {
-                        every("the orchestrator failed".into())
+                        coder_alone("the orchestrator failed".into())
                     }
                     StageState::Done => match parse_steps(&outcome.summary) {
                         Ok(steps) => (
@@ -1104,7 +1117,7 @@ impl Teams {
                             PlannedBy::Orchestrator,
                             None,
                         ),
-                        Err(e) => every(format!("the orchestrator gave no plan ({e})")),
+                        Err(e) => coder_alone(format!("the orchestrator gave no plan ({e})")),
                     },
                 }
             }
@@ -1256,7 +1269,7 @@ struct Slot {
     round: u32,
 }
 
-/// A step as the driver runs it: no task when every stage runs without a plan.
+/// A step as the driver runs it: no task when the coder runs without a plan.
 struct Planned {
     role: Role,
     task: Option<String>,
@@ -1449,7 +1462,7 @@ mod tests {
                 Role::Planner,
                 "none",
                 "a plan the coder can follow",
-                "Name the exact files to change",
+                "Start with the exact files to change, the change in each, and how to verify",
             ),
             (
                 Role::Coder,
@@ -1556,6 +1569,41 @@ mod tests {
         assert!(p.contains("Goal:\nopen the pull request"));
         assert!(!p.contains("Earlier on this team"));
         assert!(!p.contains("new message"));
+        assert!(p.contains("the smallest set of roles"));
+        assert!(p.contains("only when it has its own deliverable"));
+        assert!(!p.contains("all four"), "no role set is the default");
+    }
+
+    #[test]
+    fn the_planner_leads_with_files_change_and_check_and_the_coder_starts_from_them() {
+        let p = stage_prompt(Role::Planner, "g", None, None, &[]);
+        let at = |needle: &str| p.find(needle).unwrap_or_else(|| panic!("{needle}: {p}"));
+        assert!(at("the files to change") < at("the change to make in each"));
+        assert!(at("the change to make in each") < at("how to verify it"));
+        assert!(at("how to verify it") < at("Put the risks after them"));
+        assert!(p.contains("Only the start of your reply reaches the coder"));
+        let c = stage_prompt(Role::Coder, "g", None, None, &[]);
+        assert!(c.contains("start from it and open the files it names first"));
+    }
+
+    #[test]
+    fn each_reviewer_is_cut_on_its_own() {
+        let a = "\u{3b1}".repeat(HANDOFF_MAX + 100);
+        let b = "\u{3b2}".repeat(HANDOFF_MAX + 100);
+        let p = stage_prompt(
+            Role::Coder,
+            "g",
+            None,
+            None,
+            &[(Role::Reviewer, a), (Role::Reviewer, b)],
+        );
+        assert_eq!(p.matches("From the reviewer:").count(), 2);
+        assert_eq!(p.matches('\u{3b1}').count(), HANDOFF_MAX);
+        assert_eq!(
+            p.matches('\u{3b2}').count(),
+            HANDOFF_MAX,
+            "the first did not use its budget"
+        );
     }
 
     #[test]
@@ -1702,7 +1750,7 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_is_the_finished_summary_else_the_last_words() {
+    fn the_summary_is_the_longer_of_the_finished_summary_and_the_last_words() {
         use rook_protocol::AgentEvent;
         let ev = |kind| crate::store::StoredEvent {
             seq: 1,
@@ -1729,5 +1777,20 @@ mod tests {
             }),
         ];
         assert_eq!(summary_of(&finished), "the plan");
+        let capped = vec![
+            ev(EventKind::Message {
+                role: Speaker::Assistant,
+                text: "files: a.rs, b.rs; change: add subtract; verify: cargo test".into(),
+            }),
+            ev(EventKind::Finished {
+                summary: Some("files: a.rs".into()),
+            }),
+        ];
+        assert_eq!(
+            summary_of(&capped),
+            "files: a.rs, b.rs; change: add subtract; verify: cargo test",
+            "a capped summary does not drop the longer reply"
+        );
+        assert_eq!(summary_of(&[]), "");
     }
 }
