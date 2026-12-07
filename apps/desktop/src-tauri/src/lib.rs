@@ -146,6 +146,15 @@ async fn session_launch(launch: oneshot::Launch) -> Result<serde_json::Value, St
         .map_err(|e| e.to_string())?
 }
 
+/// Start a login shell in a project folder (`sessions.start` with a `command`).
+#[tauri::command]
+async fn terminal_start(cwd: String) -> Result<serde_json::Value, String> {
+    let socket = socket()?;
+    tauri::async_runtime::spawn_blocking(move || oneshot::terminal(&socket, &cwd))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// The next message of a conversation that is waiting for one (`sessions.reply`).
 #[tauri::command]
 async fn session_reply(session_id: String, text: String) -> Result<serde_json::Value, String> {
@@ -591,6 +600,7 @@ pub fn run() {
             session_stop,
             session_restart,
             session_launch,
+            terminal_start,
             session_reply,
             session_set_model,
             session_set_assisted,

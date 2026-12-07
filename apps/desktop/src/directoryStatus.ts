@@ -139,6 +139,8 @@ function gitPhrase(status: DirectoryStatus): { text: string; pullRequestUrl?: st
 export function describeDirectory(input: {
   cwd: string;
   includePath?: boolean;
+  /** Only the git facts (branch, changes, pull request): no task, no who is working. */
+  compact?: boolean;
   status?: DirectoryStatus;
   phase: DirectoryPhase;
   tasks: readonly string[];
@@ -153,6 +155,7 @@ export function describeDirectory(input: {
     pullRequestUrl = git.pullRequestUrl;
   } else if (input.phase === "loading") parts.push("Checking git…");
   else if (input.phase === "failed") parts.push("Git status unavailable");
+  if (input.compact) return { text: parts.join(" · "), pullRequestUrl };
   parts.push(taskPhrase(input.tasks));
   const person = who(input.status?.user ?? "", input.workers);
   if (person) parts.push(person);

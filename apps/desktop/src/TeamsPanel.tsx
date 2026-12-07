@@ -1,5 +1,8 @@
 import type { SessionCard } from "@rook/protocol";
 import { type FormEvent, useEffect, useState } from "react";
+import { type BoardStore, useBoard } from "./board.ts";
+import { ChangesView } from "./ChangesView.tsx";
+import { type Controls, tauriControls } from "./controls.ts";
 import { tokens } from "./format.ts";
 import { clampZoom, ZOOM_MAX, ZOOM_MIN } from "./interaction.ts";
 import {
@@ -9,7 +12,12 @@ import {
   NO_MODELS,
   tauriLauncher,
 } from "./launcher.ts";
+import { ReplyBox } from "./ReplyBox.tsx";
+import { SessionStats } from "./SessionDetail.tsx";
+import { TerminalView } from "./TerminalView.tsx";
+import { Timeline } from "./Timeline.tsx";
 import {
+  type RoleLine,
   STAGE_AGENTS,
   STAGE_ROLES,
   type Stage,
@@ -18,6 +26,7 @@ import {
   type TeamsApi,
   tauriTeams,
 } from "./teams.ts";
+import type { FetchPage } from "./timeline.ts";
 
 const ENDED = new Set(["done", "failed", "stopped"]);
 const NO_CARDS: ReadonlyMap<string, SessionCard> = new Map();
@@ -32,6 +41,9 @@ export function TeamsPanel({
   api = tauriTeams,
   launcher = tauriLauncher,
   every = 2000,
+  store,
+  timelineFetcher,
+  controls,
   cards = NO_CARDS,
   zoom = ZOOM_MIN,
   onZoom,
@@ -43,6 +55,9 @@ export function TeamsPanel({
   launcher?: Pick<LauncherApi, "models">;
   every?: number;
   /** The live board, to show each stage's session next to it. */
+  store?: BoardStore;
+  timelineFetcher?: FetchPage;
+  controls?: Controls;
   cards?: ReadonlyMap<string, SessionCard>;
   /** 0 is one row per team; 1 opens the focused team in place. */
   zoom?: number;
@@ -56,8 +71,13 @@ export function TeamsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ teamId: string; node: NodeKey } | null>(null);
   const level = clampZoom(zoom);
   const focused = teams.find((t) => t.id === focus)?.id ?? teams[0]?.id ?? null;
+
+  const selectedTeam =
+    level >= 1 && selection?.teamId === focused ? teams.find((t) => t.id === focused) : undefined;
+  const stage = selectedTeam && selection ? stageOf(selectedTeam, selection.node) : undefined;
 
   useEffect(() => {
     let gone = false;
@@ -104,6 +124,7 @@ export function TeamsPanel({
       const team = await api.start(goal.trim(), cwd);
       setTeams((cur) => [team, ...cur]);
       setFocus(team.id);
+      setSelection(null);
       setGoal("");
     } catch (err) {
       setError(String(err));
@@ -113,82 +134,114 @@ export function TeamsPanel({
   };
 
   return (
-    <section aria-label="teams" className="flex flex-col gap-3 p-4">
-      <header className="flex items-center gap-2">
-        <h2 className="font-hud text-[11px] tracking-[0.2em] text-hud-cyan">TEAMS</h2>
-        <span className="ml-auto flex items-center gap-1 text-xs text-hud-dim">
-          <button
-            type="button"
-            aria-label="zoom out"
-            disabled={level <= ZOOM_MIN}
-            onClick={() => onZoom?.(-1)}
-            className="border border-hud-line px-1.5 hover:text-hud-ice disabled:opacity-40"
-          >
-            −
-          </button>
-          <span>{level >= 1 ? "detail" : "overview"}</span>
-          <button
-            type="button"
-            aria-label="zoom in"
-            disabled={level >= ZOOM_MAX}
-            onClick={() => onZoom?.(1)}
-            className="border border-hud-line px-1.5 hover:text-hud-ice disabled:opacity-40"
-          >
-            +
-          </button>
-        </span>
-      </header>
-      <form aria-label="start team" onSubmit={(e) => void start(e)} className="flex flex-col gap-1">
-        <textarea
-          aria-label="team goal"
-          value={goal}
-          rows={2}
-          onChange={(e) => setGoal(e.target.value)}
-          placeholder="A goal for a team of agents…"
-          className="resize-none border border-hud-line bg-hud-panel px-2 py-1 text-sm text-hud-ice"
-        />
-        <div className="flex items-center gap-2 text-xs text-hud-dim">
-          <button
-            type="submit"
-            disabled={busy || goal.trim() === "" || cwd === ""}
-            className="border border-hud-cyan/60 px-2 py-0.5 text-hud-cyan hover:bg-hud-cyan/10 disabled:opacity-40"
-          >
-            Start team
-          </button>
-          <span>
-            {cwd === ""
-              ? "Choose a project directory first."
-              : `Works in ${cwd} on its own branch.`}
+    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
+      <section aria-label="teams" className="flex min-w-0 flex-1 flex-col gap-3 p-4">
+        <header className="flex items-center gap-2">
+          <h2 className="font-hud text-[11px] tracking-[0.2em] text-hud-cyan">TEAMS</h2>
+          <span className="ml-auto flex items-center gap-1 text-xs text-hud-dim">
+            <button
+              type="button"
+              aria-label="zoom out"
+              disabled={level <= ZOOM_MIN}
+              onClick={() => onZoom?.(-1)}
+              className="border border-hud-line px-1.5 hover:text-hud-ice disabled:opacity-40"
+            >
+              −
+            </button>
+            <span>{level >= 1 ? "detail" : "overview"}</span>
+            <button
+              type="button"
+              aria-label="zoom in"
+              disabled={level >= ZOOM_MAX}
+              onClick={() => onZoom?.(1)}
+              className="border border-hud-line px-1.5 hover:text-hud-ice disabled:opacity-40"
+            >
+              +
+            </button>
           </span>
-        </div>
-      </form>
-      {error && (
-        <p role="alert" className="text-xs text-hud-red">
-          {error}
-        </p>
+        </header>
+        <form
+          aria-label="start team"
+          onSubmit={(e) => void start(e)}
+          className="flex flex-col gap-1"
+        >
+          <textarea
+            aria-label="team goal"
+            value={goal}
+            rows={2}
+            onChange={(e) => setGoal(e.target.value)}
+            placeholder="A goal for a team of agents…"
+            className="resize-none border border-hud-line bg-hud-panel px-2 py-1 text-sm text-hud-ice"
+          />
+          <div className="flex items-center gap-2 text-xs text-hud-dim">
+            <button
+              type="submit"
+              disabled={busy || goal.trim() === "" || cwd === ""}
+              className="border border-hud-cyan/60 px-2 py-0.5 text-hud-cyan hover:bg-hud-cyan/10 disabled:opacity-40"
+            >
+              Start team
+            </button>
+            <span>
+              {cwd === ""
+                ? "Choose a project directory first."
+                : `Works in ${cwd} on its own branch.`}
+            </span>
+          </div>
+        </form>
+        {error && (
+          <p role="alert" className="text-xs text-hud-red">
+            {error}
+          </p>
+        )}
+        {teams.length === 0 ? (
+          <p className="text-xs text-hud-dim">No teams yet.</p>
+        ) : (
+          <ul aria-label="team list" className="flex flex-col gap-3">
+            {teams.map((team) => (
+              <TeamCard
+                key={team.id}
+                team={team}
+                models={models}
+                cards={cards}
+                detail={level >= 1 && team.id === focused}
+                onFocus={() => {
+                  if (focused !== team.id) setSelection(null);
+                  setFocus(team.id);
+                }}
+                node={selection?.teamId === team.id ? selection.node : null}
+                onNode={(node) => setSelection({ teamId: team.id, node })}
+                onOpenSession={onOpenSession}
+                onRole={(role, agent, model) =>
+                  void act(() => api.setRole(team.id, role, agent, model))
+                }
+                onStop={() => void act(() => api.stop(team.id))}
+              />
+            ))}
+          </ul>
+        )}
+        {selectedTeam && selection && (
+          <StageDetails
+            key={selectedTeam.id + selection.node}
+            team={selectedTeam}
+            focus={selection.node}
+            stage={stage}
+            store={store}
+            fetcher={timelineFetcher}
+          />
+        )}
+      </section>
+      {selectedTeam && selection && (
+        <StageChat
+          key={selectedTeam.id + selection.node}
+          focus={selection.node}
+          stage={stage}
+          sessionId={stage?.sessionId ?? null}
+          store={store}
+          fetcher={timelineFetcher}
+          controls={controls}
+        />
       )}
-      {teams.length === 0 ? (
-        <p className="text-xs text-hud-dim">No teams yet.</p>
-      ) : (
-        <ul aria-label="team list" className="flex flex-col gap-3">
-          {teams.map((team) => (
-            <TeamCard
-              key={team.id}
-              team={team}
-              models={models}
-              cards={cards}
-              detail={level >= 1 && team.id === focused}
-              onFocus={() => setFocus(team.id)}
-              onOpenSession={onOpenSession}
-              onRole={(role, agent, model) =>
-                void act(() => api.setRole(team.id, role, agent, model))
-              }
-              onStop={() => void act(() => api.stop(team.id))}
-            />
-          ))}
-        </ul>
-      )}
-    </section>
+    </div>
   );
 }
 
@@ -197,6 +250,8 @@ function TeamCard({
   models,
   cards,
   detail,
+  node,
+  onNode,
   onFocus,
   onOpenSession,
   onRole,
@@ -206,6 +261,8 @@ function TeamCard({
   models: Models;
   cards: ReadonlyMap<string, SessionCard>;
   detail: boolean;
+  node: NodeKey | null;
+  onNode: (key: NodeKey) => void;
   onFocus: () => void;
   onOpenSession?: (sessionId: string) => void;
   onRole: (role: StageRole, agent: string | null, model: string | null) => void;
@@ -246,19 +303,39 @@ function TeamCard({
           <p className="text-xs text-hud-dim">
             {team.profile} profile · {team.reason}
           </p>
-          <ol aria-label="stages" className="mt-2 flex flex-col gap-1">
-            {STAGE_ROLES.map((role) => (
-              <RoleRows
-                key={role}
-                role={role}
-                team={team}
-                models={models}
-                cards={cards}
-                locked={ended}
-                onOpenSession={onOpenSession}
-                onRole={onRole}
-              />
-            ))}
+          <ol aria-label="stages" className="mt-2 flex flex-col items-stretch gap-1">
+            {STAGE_ROLES.map((role, n) => {
+              const lines = team.roles.filter((l) => l.role === role);
+              const stages = team.stages.filter((s) => s.role === role);
+              const count = Math.max(lines.length, stages.length, 1);
+              const locked = ended || stages.length > 0;
+              return (
+                <li key={role} className="flex flex-col items-center gap-1">
+                  {n > 0 && (
+                    <span aria-hidden="true" className="text-hud-dim">
+                      ↓
+                    </span>
+                  )}
+                  <div className="flex w-full flex-wrap justify-center gap-2">
+                    {Array.from({ length: count }, (_, i) => (
+                      <FlowNode
+                        key={nodeKey(role, i)}
+                        role={role}
+                        line={lines[i]}
+                        stage={stages[i]}
+                        models={models}
+                        locked={locked}
+                        selected={node === nodeKey(role, i)}
+                        onFocus={() => onNode(nodeKey(role, i))}
+                        card={stages[i]?.sessionId ? cards.get(stages[i].sessionId) : undefined}
+                        onOpenSession={onOpenSession}
+                        onRole={onRole}
+                      />
+                    ))}
+                  </div>
+                </li>
+              );
+            })}
           </ol>
         </>
       ) : (
@@ -289,48 +366,94 @@ function TeamCard({
   );
 }
 
-function RoleRows({
+/** A node of the flow: a role and which line of it (reviewers can run side by side). */
+type NodeKey = `${StageRole}:${number}`;
+
+const nodeKey = (role: StageRole, index: number): NodeKey => `${role}:${index}`;
+
+function stageOf(team: Team, key: NodeKey): Stage | undefined {
+  const [role, index] = key.split(":");
+  return team.stages.filter((s) => s.role === role)[Number(index)];
+}
+
+const STATE_TEXT: Record<string, string> = {
+  running: "text-hud-cyan",
+  done: "text-hud-green",
+  failed: "text-hud-red",
+  stopped: "text-hud-gold",
+};
+
+function FlowNode({
   role,
-  team,
+  line,
+  stage,
   models,
-  cards,
   locked,
+  selected,
+  card,
   onOpenSession,
+  onFocus,
   onRole,
 }: {
   role: StageRole;
-  team: Team;
+  line: RoleLine | undefined;
+  stage: Stage | undefined;
   models: Models;
-  cards: ReadonlyMap<string, SessionCard>;
   locked: boolean;
+  selected: boolean;
+  card?: SessionCard;
   onOpenSession?: (sessionId: string) => void;
+  onFocus: () => void;
   onRole: (role: StageRole, agent: string | null, model: string | null) => void;
 }) {
-  const line = team.roles.find((l) => l.role === role);
-  const stages = team.stages.filter((s) => s.role === role);
-  if (stages.length > 0) {
-    return (
-      <>
-        {stages.map((stage, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: stages have no id
-          <StageRow key={i} stage={stage} line={line} cards={cards} onOpenSession={onOpenSession} />
-        ))}
-      </>
-    );
-  }
-  const agent = line?.agent ?? null;
-  const model = line?.model ?? null;
+  const agent = stage?.agent ?? line?.agent ?? null;
+  const model = stage ? stage.model : (line?.model ?? null);
+  const sessionId = stage?.sessionId;
   const choices: AdapterId[] = [...STAGE_AGENTS];
   return (
-    <li className="flex flex-wrap items-center gap-2 text-xs">
-      <span className="w-16 font-hud text-[10px] tracking-[0.15em] text-hud-cyan uppercase">
-        {role}
-      </span>
-      <span className="text-hud-ice">
-        {agent ?? "no candidate"}
-        {model ? ` · ${model}` : ""}
-      </span>
+    <fieldset
+      aria-label={`${role} node`}
+      className={`flex min-w-44 flex-col gap-1 border p-2 text-xs ${selected ? "border-hud-cyan bg-hud-cyan/10" : "border-hud-line"}`}
+    >
+      <button
+        type="button"
+        aria-label={`${role} stage`}
+        aria-pressed={selected}
+        onClick={onFocus}
+        className="flex flex-col items-start gap-0.5 text-left"
+      >
+        <span className="font-hud text-[10px] tracking-[0.15em] text-hud-cyan uppercase">
+          {role}
+        </span>
+        <span className="text-hud-ice">
+          {agent ?? "no candidate"}
+          {model ? ` · ${model}` : ""}
+        </span>
+        {stage ? (
+          <span className={STATE_TEXT[stage.state]}>stage {stage.state}</span>
+        ) : (
+          <span className="text-hud-dim">not started</span>
+        )}
+      </button>
       {line && <span className="text-hud-dim">({line.source})</span>}
+      {card?.step && <span className="truncate text-sky-300">{card.step}</span>}
+      {card && (
+        <span className="text-hud-dim">
+          {tokens(card.tokens.input)} in · {tokens(card.tokens.output)} out
+        </span>
+      )}
+      {card && card.pendingApprovals > 0 && (
+        <span className="text-hud-gold">{card.pendingApprovals} approvals</span>
+      )}
+      {sessionId && onOpenSession && (
+        <button
+          type="button"
+          onClick={() => onOpenSession(sessionId)}
+          className="ml-auto text-hud-cyan hover:underline"
+        >
+          Open {role} session
+        </button>
+      )}
       {!locked && (
         <>
           <select
@@ -363,51 +486,148 @@ function RoleRows({
           )}
         </>
       )}
-    </li>
+    </fieldset>
   );
 }
 
-function StageRow({
+type DetailTab = "activity" | "terminal" | "changes";
+
+/** The main view of one stage: why it is where it is, its stats, its actions, terminal and changes. */
+function StageDetails({
+  team,
+  focus,
   stage,
-  line,
-  cards,
-  onOpenSession,
+  store,
+  fetcher,
 }: {
-  stage: Stage;
-  line: Team["roles"][number] | undefined;
-  cards: ReadonlyMap<string, SessionCard>;
-  onOpenSession?: (sessionId: string) => void;
+  team: Team;
+  focus: NodeKey;
+  stage: Stage | undefined;
+  store?: BoardStore;
+  fetcher?: FetchPage;
 }) {
-  const card = stage.sessionId ? cards.get(stage.sessionId) : undefined;
+  const [tab, setTab] = useState<DetailTab>("activity");
+  const role = focus.split(":")[0] as StageRole;
+  const line = team.roles.filter((l) => l.role === role)[Number(focus.split(":")[1])];
+  const id = stage?.sessionId ?? null;
   return (
-    <li className="flex flex-wrap items-center gap-2 text-xs">
-      <span className="w-16 font-hud text-[10px] tracking-[0.15em] text-hud-cyan uppercase">
-        {stage.role}
-      </span>
-      <span className="text-hud-ice">
-        {stage.agent}
-        {stage.model ? ` · ${stage.model}` : ""}
-      </span>
-      {line && <span className="text-hud-dim">({line.source})</span>}
-      <span className="text-hud-dim">stage {stage.state}</span>
-      {card?.step && <span className="truncate text-sky-300">{card.step}</span>}
-      {card && (
-        <span className="text-hud-dim">
-          {tokens(card.tokens.input)} in · {tokens(card.tokens.output)} out
-        </span>
+    <section
+      aria-label={`${role} details`}
+      className="flex min-h-0 flex-col gap-2 border-t border-hud-line pt-2"
+    >
+      <h3 className="font-hud text-[11px] tracking-[0.2em] text-hud-cyan uppercase">{role}</h3>
+      {!stage ? (
+        <p className="text-xs text-hud-dim">
+          This stage has not started.
+          {line?.reason ? ` ${line.reason}` : ""}
+        </p>
+      ) : (
+        <>
+          {stage.detail && <p className="text-xs text-hud-gold">{stage.detail}</p>}
+          {id === null ? (
+            <p className="text-xs text-hud-dim">This stage has no session.</p>
+          ) : (
+            <>
+              {store && <StageStats store={store} id={id} />}
+              <nav className="flex gap-1">
+                {(["activity", "terminal", "changes"] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    aria-pressed={tab === t}
+                    onClick={() => setTab(t)}
+                    className={`px-2 py-0.5 font-hud text-[10px] uppercase tracking-[0.2em] ${tab === t ? "border-b border-hud-cyan text-hud-cyan" : "text-hud-dim hover:text-hud-ice"}`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </nav>
+              <div className="h-80 min-h-0">
+                {tab === "activity" ? (
+                  <Timeline
+                    sessionId={id}
+                    live={stage.state === "running"}
+                    fetcher={fetcher}
+                    speakers={["action", "system"]}
+                  />
+                ) : tab === "changes" ? (
+                  <ChangesView sessionId={id} version={stage.state} />
+                ) : (
+                  <TerminalView sessionId={id} />
+                )}
+              </div>
+            </>
+          )}
+        </>
       )}
-      {card && card.pendingApprovals > 0 && (
-        <span className="text-hud-gold">{card.pendingApprovals} approvals</span>
-      )}
-      {stage.sessionId && onOpenSession && (
-        <button
-          type="button"
-          onClick={() => onOpenSession(stage.sessionId as string)}
-          className="ml-auto text-hud-cyan hover:underline"
-        >
-          Open {stage.role} session
-        </button>
-      )}
-    </li>
+    </section>
   );
+}
+
+function StageStats({ store, id }: { store: BoardStore; id: string }) {
+  const card = useBoard(store, (s) => s.cards.get(id));
+  return card ? <SessionStats card={card} /> : null;
+}
+
+/** The side panel: the stage's conversation (you and the agent), and a reply while it waits. */
+function StageChat({
+  focus,
+  stage,
+  sessionId,
+  store,
+  fetcher,
+  controls,
+}: {
+  focus: NodeKey;
+  stage: Stage | undefined;
+  sessionId: string | null;
+  store?: BoardStore;
+  fetcher?: FetchPage;
+  controls?: Controls;
+}) {
+  const role = focus.split(":")[0];
+  return (
+    <aside
+      aria-label={`${role} conversation`}
+      className="flex min-h-80 w-full min-w-0 flex-col gap-2 border-l border-hud-line p-4 lg:w-96"
+    >
+      <h3 className="font-hud text-[11px] tracking-[0.2em] text-hud-cyan uppercase">
+        {role} conversation
+      </h3>
+      {sessionId === null || !stage ? (
+        <p className="text-xs text-hud-dim">No conversation yet.</p>
+      ) : (
+        <>
+          <div className="min-h-0 flex-1">
+            <Timeline
+              sessionId={sessionId}
+              live={stage.state === "running"}
+              fetcher={fetcher}
+              speakers={["you", "agent"]}
+            />
+          </div>
+          {store && <StageReply store={store} id={sessionId} controls={controls} />}
+        </>
+      )}
+    </aside>
+  );
+}
+
+function StageReply({
+  store,
+  id,
+  controls,
+}: {
+  store: BoardStore;
+  id: string;
+  controls?: Controls;
+}) {
+  const card = useBoard(store, (s) => s.cards.get(id));
+  const waiting =
+    card?.state === "waiting_input" &&
+    (card.agent === "claude" || card.agent === "codex" || card.agent === "grok") &&
+    !card.parentId;
+  return waiting ? (
+    <ReplyBox onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
+  ) : null;
 }

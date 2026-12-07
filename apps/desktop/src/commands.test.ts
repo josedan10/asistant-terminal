@@ -6,6 +6,7 @@ const actions = (): Actions => ({
   openSession: vi.fn(),
   stopSession: vi.fn(),
   newSession: vi.fn(),
+  newTerminal: vi.fn(),
   reviewApprovals: vi.fn(),
   showBoard: vi.fn(),
   showShortcuts: vi.fn(),
@@ -53,7 +54,7 @@ describe("buildCommands", () => {
       a,
     );
     const ids = cmds.map((c) => c.id);
-    expect(ids).toEqual(["new", "board", "keys", "open:s2", "open:s1", "stop:s1"]);
+    expect(ids).toEqual(["new", "terminal", "board", "keys", "open:s2", "open:s1", "stop:s1"]);
     cmds.find((c) => c.id === "keys")?.run();
     expect(a.showShortcuts).toHaveBeenCalled();
     cmds.find((c) => c.id === "stop:s1")?.run();
@@ -68,5 +69,17 @@ describe("buildCommands", () => {
     );
     const waiting = buildCommands(board(card("s1", { pendingApprovals: 1 })), actions());
     expect(waiting.some((c) => c.id === "approvals")).toBe(true);
+  });
+});
+
+describe("New terminal", () => {
+  it("is offered, found by typing, and starts a terminal", () => {
+    const a = actions();
+    const cmds = buildCommands(board(), a);
+    expect(cmds.map((c) => c.id).slice(0, 2)).toEqual(["new", "terminal"]);
+    const found = filter(cmds, "terminal")[0];
+    expect(found?.label).toBe("New terminal");
+    found?.run();
+    expect(a.newTerminal).toHaveBeenCalledOnce();
   });
 });

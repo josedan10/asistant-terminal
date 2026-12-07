@@ -1,18 +1,7 @@
 import type { SessionCard } from "@rook/protocol";
-import { memo } from "react";
+import { memo, useState } from "react";
 import { type BoardStore, useBoard } from "./board.ts";
-import { useNow } from "./clock.ts";
-import { cost, duration, ended, mb, STATE_STYLE, stateLabel, tokens } from "./format.ts";
-
-/** Ticks once a second, and only for sessions still running. */
-function LiveElapsed({ from }: { from: number }) {
-  return <>{duration(useNow() - from)}</>;
-}
-
-function Elapsed({ card }: { card: SessionCard }) {
-  if (ended(card.state)) return <>{duration(card.updatedAt - card.createdAt)}</>;
-  return <LiveElapsed from={card.createdAt} />;
-}
+import { ended, STATE_STYLE, stateLabel } from "./format.ts";
 
 export function StateBadge({ card }: { card: SessionCard }) {
   return (
@@ -112,9 +101,6 @@ const TreeNode = memo(function TreeNode({
           <span className="text-amber-300">{card.pendingApprovals} approval</span>
         )}
       </div>
-      <div className="ml-1 text-[11px] text-neutral-500">
-        <Elapsed card={card} /> · {tokens(card.tokens.input)} in · {tokens(card.tokens.output)} out
-      </div>
       {children.length > 0 && (
         <ul className="ml-3 border-l border-neutral-800 pl-2">
           {children.map((c) => (
@@ -133,7 +119,10 @@ const TreeNode = memo(function TreeNode({
   );
 });
 
-/** The agent → subagent tree under a root card (cycles are cut, never followed). */
+/**
+ * The subagents under a root card: one summary line that opens the tree. Collapsed by default so
+ * the list stays about the work; open it to see each subagent's state, task and step.
+ */
 export function SubagentTree({
   store,
   root,
@@ -147,27 +136,40 @@ export function SubagentTree({
   cursor?: string | null;
 }) {
   const summary = useBoard(store, (s) => subagentSummary(s.cards, root.id));
+  const [open, setOpen] = useState(false);
+  const onChild = cursor !== null && cursor !== root.id;
+  const expanded = open || onChild;
   if (root.children.length === 0) return null;
   return (
-    <div className="mt-2">
-      <p className="text-[11px] text-neutral-400">{summary}</p>
-      <ul aria-label="subagents">
-        {root.children.map((c) => (
-          <TreeNode
-            key={c}
-            store={store}
-            id={c}
-            path={[root.id]}
-            onSelect={onSelect}
-            cursor={cursor}
-          />
-        ))}
-      </ul>
+    <div className="mt-1">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setOpen((o) => !o)}
+        disabled={onChild}
+        className="text-left text-[11px] text-neutral-400 hover:text-neutral-200"
+      >
+        {expanded ? "▾" : "▸"} {summary}
+      </button>
+      {expanded && (
+        <ul aria-label="subagents">
+          {root.children.map((c) => (
+            <TreeNode
+              key={c}
+              store={store}
+              id={c}
+              path={[root.id]}
+              onSelect={onSelect}
+              cursor={cursor}
+            />
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
 
-/** One root session: agent, task, state, current step, time, tokens, cost, memory, approvals. */
+/** One root session, kept to what you scan for: agent, state, task, current step, approvals, errors. */
 export const AgentCard = memo(function AgentCard({
   store,
   id,
@@ -184,12 +186,12 @@ export const AgentCard = memo(function AgentCard({
   const card = useBoard(store, (s) => s.cards.get(id));
   const pending = useBoard(store, (s) => pendingInTree(s.cards, id));
   if (!card) return null;
-  const t = card.tokens;
+  const task = card.task ?? "(no task)";
   return (
     <article
       aria-label={`${card.agent} session ${card.id}`}
       aria-current={current ? "true" : undefined}
-      className={`border bg-hud-panel/80 p-3 ${current ? "border-hud-cyan ring-1 ring-hud-cyan" : "border-hud-line"}`}
+      className={`border bg-hud-panel/80 px-3 py-2 ${current ? "border-hud-cyan ring-1 ring-hud-cyan" : "border-hud-line"}`}
     >
       <header className="flex items-center gap-2">
         <span className="font-medium">{card.agent}</span>
@@ -202,62 +204,29 @@ export const AgentCard = memo(function AgentCard({
             Assisted
           </span>
         )}
-        {current && (
-          <span className="rounded bg-hud-cyan px-1.5 text-xs font-semibold text-black">
-            Current
-          </span>
-        )}
         {pending > 0 && (
           <span className="rounded bg-amber-500 px-1.5 text-xs font-semibold text-black">
             {pending} pending
           </span>
         )}
-        <span className="ml-auto font-mono text-xs text-neutral-500">{card.id}</span>
-        {onSelect && (
-          <button
-            type="button"
-            aria-label={`open session ${card.id}`}
-            onClick={() => onSelect(card.id)}
-            className="rounded bg-neutral-800 px-2 text-xs text-neutral-200 hover:bg-neutral-700"
-          >
-            Open
-          </button>
-        )}
       </header>
-      <p className="mt-1 truncate text-sm">{card.task ?? "(no task)"}</p>
+      {onSelect ? (
+        <button
+          type="button"
+          aria-label={`open session ${card.id}`}
+          title={task}
+          onClick={() => onSelect(card.id)}
+          className="mt-1 block w-full truncate text-left text-sm hover:underline"
+        >
+          {task}
+        </button>
+      ) : (
+        <p title={task} className="mt-1 truncate text-sm">
+          {task}
+        </p>
+      )}
       {card.step && <p className="truncate text-xs text-sky-300">{card.step}</p>}
       {card.lastError && <p className="truncate text-xs text-red-400">{card.lastError}</p>}
-      <dl className="mt-2 flex flex-wrap gap-x-4 text-xs text-neutral-400">
-        <div>
-          <dt className="inline">time </dt>
-          <dd className="inline">
-            <Elapsed card={card} />
-          </dd>
-        </div>
-        <div>
-          <dt className="inline">tokens </dt>
-          <dd className="inline">
-            {tokens(t.input)} in · {tokens(t.output)} out
-            {t.cacheRead > 0 ? ` · ${tokens(t.cacheRead)} cached` : ""}
-          </dd>
-        </div>
-        <div>
-          <dt className="inline">cost </dt>
-          <dd className="inline">{cost(card)}</dd>
-        </div>
-        {card.rssBytes !== undefined && (
-          <div>
-            <dt className="inline">memory </dt>
-            <dd className="inline">{mb(card.rssBytes)}</dd>
-          </div>
-        )}
-        {card.model && (
-          <div>
-            <dt className="inline">model </dt>
-            <dd className="inline">{card.model}</dd>
-          </div>
-        )}
-      </dl>
       <SubagentTree store={store} root={card} onSelect={onSelect} cursor={cursor} />
     </article>
   );

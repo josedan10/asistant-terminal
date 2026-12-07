@@ -29,6 +29,8 @@ export interface Stage {
   agent: string;
   model: string | null;
   sessionId: string | null;
+  /** Why the stage failed or stopped, when the daemon says. */
+  detail: string | null;
   state: "running" | "done" | "failed" | "stopped";
   /** 0 for the team's goal, then 1, 2… for each follow-up. */
   round: number;
@@ -123,6 +125,7 @@ function parseStage(raw: unknown): Stage | null {
     agent: raw.agent,
     model: typeof raw.model === "string" ? raw.model : null,
     sessionId: typeof raw.sessionId === "string" ? raw.sessionId : null,
+    detail: typeof raw.detail === "string" ? raw.detail : null,
     state: state as Stage["state"],
     round: typeof raw.round === "number" && Number.isInteger(raw.round) ? raw.round : 0,
   };
