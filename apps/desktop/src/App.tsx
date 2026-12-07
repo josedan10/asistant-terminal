@@ -136,6 +136,8 @@ export function App({
   const keys = useRef(EMPTY_KEYS);
   const mainBus = useRef<MainKeyHandler | null>(null);
   const plansScroll = useRef<HTMLDivElement>(null);
+  // The team graph takes the main region's keys while no session is open over it.
+  const teamKeys = useRef<MainKeyHandler | null>(null);
   useNotifications(store, prefs, notifier);
   const first = useBoard(store, (s) => {
     for (const c of s.cards.values()) if (!c.parentId && !ended(c.state)) return c.id;
@@ -197,6 +199,7 @@ export function App({
       return next;
     });
   const runKey = (action: Action) => {
+    if (focus === "main" && !selected && teamKeys.current?.(action)) return;
     if (action.type === "cycle-pane") {
       setFocus((cur) => (cur === "sessions" ? "main" : "sessions"));
     } else if (action.type === "zoom") {
@@ -386,7 +389,6 @@ export function App({
               ref={plansScroll}
               className={selected ? "max-h-[45%] shrink-0 overflow-auto" : "overflow-auto"}
             >
-              {!selected && <PlansPanel fetcher={plansFetcher} />}
               <TeamsPanel
                 cwd={cwd}
                 cards={cards}
@@ -399,7 +401,9 @@ export function App({
                   setCursor(id);
                   setSelected(id);
                 }}
+                keys={teamKeys}
               />
+              {!selected && <PlansPanel fetcher={plansFetcher} />}
             </div>
             {selected && (
               <MainFocusContext.Provider value={mainFocus}>

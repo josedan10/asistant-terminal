@@ -9,9 +9,11 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rook_adapters::codex_log::plans_in_log;
+use rook_adapters::grok_log;
 use rook_protocol::{PlanUsageSnapshot, PlanWindow};
 use tokio::sync::watch;
 
@@ -85,13 +87,54 @@ pub fn codex_plans(home: &Path, now: u64) -> Vec<PlanUsageSnapshot> {
     plans
 }
 
-/// Check the logs every [`EVERY`] and store new readings, until `stop` fires.
+/// Grok's subscription reading, from the billing entries in its unified log under `home`
+/// (`~/.grok`). Only the newest entries are read; an entry is kept only while its period runs.
+pub fn grok_plans(home: &Path, now: u64) -> Vec<PlanUsageSnapshot> {
+    let path = home.join("logs").join("unified.jsonl");
+    for want in TAILS {
+        let Some((text, whole)) = read_tail(&path, want) else {
+            break;
+        };
+        let plans = grok_log::plans_in_log(&text, now);
+        if !plans.is_empty() || whole {
+            return plans;
+        }
+    }
+    Vec::new()
+}
+
+/// Check the Codex logs every [`EVERY`] and store new readings, until `stop` fires.
 pub async fn watch_codex(
     store: Store,
     home: PathBuf,
     every: Duration,
-    mut stop: watch::Receiver<bool>,
+    stop: watch::Receiver<bool>,
 ) {
+    watch_readings(store, "Codex", every, stop, move |now| {
+        codex_plans(&home, now)
+    })
+    .await;
+}
+
+/// Check Grok's log every [`EVERY`] and store new readings, until `stop` fires.
+pub async fn watch_grok(store: Store, home: PathBuf, every: Duration, stop: watch::Receiver<bool>) {
+    watch_readings(store, "Grok", every, stop, move |now| {
+        grok_plans(&home, now)
+    })
+    .await;
+}
+
+/// The loop both watchers share: read the readings now and then, and store each one that is new.
+async fn watch_readings<F>(
+    store: Store,
+    agent: &'static str,
+    every: Duration,
+    mut stop: watch::Receiver<bool>,
+    read: F,
+) where
+    F: Fn(u64) -> Vec<PlanUsageSnapshot> + Send + Sync + 'static,
+{
+    let read = Arc::new(read);
     let mut last: HashMap<String, (Option<u32>, Option<u64>, u64)> = HashMap::new();
     let mut tick = tokio::time::interval(every);
     loop {
@@ -99,9 +142,9 @@ pub async fn watch_codex(
             _ = tick.tick() => {}
             _ = stop.changed() => return,
         }
-        let h = home.clone();
+        let read = read.clone();
         let now = ms(SystemTime::now());
-        let Ok(plans) = tokio::task::spawn_blocking(move || codex_plans(&h, now)).await else {
+        let Ok(plans) = tokio::task::spawn_blocking(move || read(now)).await else {
             continue;
         };
         for plan in plans {
@@ -115,7 +158,7 @@ pub async fn watch_codex(
             }
             last.insert(key(plan.window), seen);
             if let Err(e) = store.record_plan(plan).await {
-                tracing::warn!(error = %e, "could not store a plan reading from the Codex logs");
+                tracing::warn!(error = %e, agent, "could not store a plan reading from the agent's logs");
             }
         }
     }
@@ -144,6 +187,25 @@ mod tests {
             .unwrap()
             .set_modified(UNIX_EPOCH + Duration::from_millis(modified_ms))
             .unwrap();
+    }
+
+    #[test]
+    fn grok_readings_come_from_its_unified_log_and_a_missing_one_gives_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("logs")).unwrap();
+        let billing = r#"{"ts":"2026-12-06T01:42:43.575Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":37.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-12-01T16:59:34Z","end":"2026-12-08T16:59:34Z"}}}}"#;
+        let other = r#"{"ts":"2026-12-06T01:43:00Z","msg":"unrelated"}"#;
+        std::fs::write(
+            home.path().join("logs").join("unified.jsonl"),
+            format!("{billing}\n{other}\n"),
+        )
+        .unwrap();
+        let plans = grok_plans(home.path(), 1_796_600_000_000);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].used_pct, Some(37.0));
+        assert_eq!(plans[0].provider, rook_protocol::Provider::Xai);
+        let nowhere = home.path().join("not-here");
+        assert!(grok_plans(&nowhere, 1_796_600_000_000).is_empty());
     }
 
     #[test]

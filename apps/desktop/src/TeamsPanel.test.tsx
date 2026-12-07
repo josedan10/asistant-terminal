@@ -12,6 +12,7 @@ const models: Models = {
   claude: [{ id: "claude-opus-5-5", label: "Opus 5.5", source: "builtin" }],
   codex: [],
   grok: [],
+  antigravity: [],
 };
 const launcher: Pick<LauncherApi, "models"> = { models: async () => models };
 
@@ -312,8 +313,8 @@ describe("TeamsPanel", () => {
         onOpenSession={open}
       />,
     );
-    expect(await screen.findByText("editing math.rs")).toBeTruthy();
-    expect(screen.getByText("12.3k in · 400 out")).toBeTruthy();
+    expect((await screen.findAllByText("editing math.rs")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("12.3k in · 400 out").length).toBeGreaterThan(0);
     expect(screen.getByText("2 approvals")).toBeTruthy();
     expect(screen.getAllByLabelText("stages")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Open coder session" }));

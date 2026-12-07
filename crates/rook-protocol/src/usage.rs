@@ -44,6 +44,8 @@ pub struct UsageEvent {
 pub enum Provider {
     Anthropic,
     Openai,
+    /// xAI, behind Grok.
+    Xai,
     Cursor,
     Google,
     Jetbrains,

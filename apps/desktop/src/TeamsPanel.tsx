@@ -1,5 +1,5 @@
 import type { SessionCard } from "@rook/protocol";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type MutableRefObject, useEffect, useRef, useState } from "react";
 import { type BoardStore, useBoard } from "./board.ts";
 import { ChangesView } from "./ChangesView.tsx";
 import { type Controls, tauriControls } from "./controls.ts";
@@ -12,11 +12,14 @@ import {
   NO_MODELS,
   tauriLauncher,
 } from "./launcher.ts";
+import type { MainKeyHandler } from "./mainFocus.ts";
 import { ReplyBox } from "./ReplyBox.tsx";
 import { SessionStats } from "./SessionDetail.tsx";
+import { TeamGraph } from "./TeamGraph.tsx";
 import { TerminalView } from "./TerminalView.tsx";
 import { Timeline } from "./Timeline.tsx";
 import {
+  type GraphNode,
   type RoleLine,
   STAGE_AGENTS,
   STAGE_ROLES,
@@ -48,6 +51,7 @@ export function TeamsPanel({
   zoom = ZOOM_MIN,
   onZoom,
   onOpenSession,
+  keys,
 }: {
   /** The project a new team works in (a git repository). */
   cwd: string;
@@ -64,7 +68,10 @@ export function TeamsPanel({
   onZoom?: (by: 1 | -1) => void;
   /** Open a stage's session. The canvas stays on screen. */
   onOpenSession?: (sessionId: string) => void;
+  /** Where the main region's keys go while the team graph is on screen. */
+  keys?: MutableRefObject<MainKeyHandler | null>;
 }) {
+  const ownKeys = useRef<MainKeyHandler | null>(null);
   const [teams, setTeams] = useState<Team[]>([]);
   const [models, setModels] = useState<Models>(NO_MODELS);
   const [goal, setGoal] = useState("");
@@ -74,6 +81,24 @@ export function TeamsPanel({
   const [selection, setSelection] = useState<{ teamId: string; node: NodeKey } | null>(null);
   const level = clampZoom(zoom);
   const focused = teams.find((t) => t.id === focus)?.id ?? teams[0]?.id ?? null;
+  const focusedTeam = teams.find((t) => t.id === focused);
+
+  // A box of the graph selects its stage, so the flow and the process pane show it. The
+  // orchestrator has no stage in the flow, so its session opens on the board instead.
+  const openNode = (team: Team, node: GraphNode) => {
+    if (!node.sessionId) return;
+    if (node.role === "orchestrator") {
+      onOpenSession?.(node.sessionId);
+      return;
+    }
+    const index = team.stages
+      .filter((s) => s.role === node.role)
+      .findIndex((s) => s.sessionId === node.sessionId);
+    if (index < 0) return;
+    setFocus(team.id);
+    setSelection({ teamId: team.id, node: nodeKey(node.role, index) });
+    if (level < 1) onZoom?.(1);
+  };
 
   const selectedTeam =
     level >= 1 && selection?.teamId === focused ? teams.find((t) => t.id === focused) : undefined;
@@ -192,6 +217,15 @@ export function TeamsPanel({
           <p role="alert" className="text-xs text-hud-red">
             {error}
           </p>
+        )}
+        {focusedTeam && (
+          <TeamGraph
+            key={focusedTeam.id}
+            team={focusedTeam}
+            cards={cards}
+            onOpen={(node) => openNode(focusedTeam, node)}
+            keys={keys ?? ownKeys}
+          />
         )}
         {teams.length === 0 ? (
           <p className="text-xs text-hud-dim">No teams yet.</p>

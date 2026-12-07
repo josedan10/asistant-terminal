@@ -20,6 +20,33 @@ pub const CODEX_BUILTIN: [&str; 6] = [
     "gpt-6-luna",
 ];
 
+/// Antigravity's models, as `agy models` listed them on 2026-12-06 (its Gemini 4 family, the
+/// Orchestrator, and Claude). Gemini models are reached only through Antigravity: Gemini CLI does
+/// not serve personal Google accounts. `agy models` is the source of truth; a newer list can be
+/// added in `models.json`.
+pub const ANTIGRAVITY_BUILTIN: [&str; 20] = [
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-low",
+    "gemini-4-carbon-medium",
+    "gemini-4-carbon-high",
+    "gemini-4-carbon-low",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-low",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-argon",
+    "claude-opus-5-5-high",
+    "claude-opus-5-5-medium",
+    "claude-opus-5-5-low",
+    "claude-sonnet-5-5-high",
+    "claude-sonnet-5-5-medium",
+    "claude-sonnet-5-5-low",
+];
+
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -50,6 +77,8 @@ pub struct Models {
     pub codex: Vec<ModelOption>,
     /// Grok chooses its own model, so there is nothing to pick.
     pub grok: Vec<ModelOption>,
+    /// Antigravity's models: Gemini 4 and the Orchestrator, and Claude through Antigravity.
+    pub antigravity: Vec<ModelOption>,
 }
 
 /// The user's additions: `{"claude": ["id", …], "codex": ["id", …]}`.
@@ -60,6 +89,8 @@ pub struct Custom {
     pub claude: Vec<String>,
     #[serde(default)]
     pub codex: Vec<String>,
+    #[serde(default)]
+    pub antigravity: Vec<String>,
 }
 
 /// A model id that may become a command-line argument: letters, digits and `._-[]`, not
@@ -72,9 +103,58 @@ pub fn valid_id(m: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '[' | ']'))
 }
 
+/// Antigravity's effort suffixes and how they read.
+const EFFORT_NAMES: [(&str, &str); 4] = [
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("xhigh", "XHigh"),
+];
+
+/// `gemini-4-neon-high` -> `Gemini 4 Neon (High)`, `gemini-pro-orchestrator` -> `Orchestrator
+/// (Carbon)`, `claude-opus-5-5-low` -> `Claude Opus 5.5 (Low)`. `None` for any other id.
+fn antigravity_label(id: &str) -> Option<String> {
+    let capitalize = |s: &str| -> String {
+        let mut chars = s.chars();
+        chars
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+            .unwrap_or_default()
+    };
+    let (rest, effort) = match id.rsplit_once('-') {
+        Some((head, tail)) => match EFFORT_NAMES.iter().find(|(e, _)| *e == tail) {
+            Some((_, shown)) => (head, Some(*shown)),
+            None => (id, None),
+        },
+        None => (id, None),
+    };
+    let base = if let Some(name) = rest.strip_prefix("gemini-4-") {
+        format!("Gemini 4 {}", capitalize(name))
+    } else if let Some(name) = rest.strip_prefix("gemini-pro-orchestrator") {
+        let name = name.trim_start_matches('-');
+        format!(
+            "Orchestrator ({})",
+            capitalize(if name.is_empty() { "carbon" } else { name })
+        )
+    } else if rest.starts_with("claude-") {
+        plain_label(rest)
+    } else {
+        return None;
+    };
+    Some(match effort {
+        Some(e) => format!("{base} ({e})"),
+        None => base,
+    })
+}
+
 /// `claude-opus-5-5` -> `Opus 5.5`, `gpt-6.2-astra` -> `GPT-6.2 Astra`; anything unrecognized is
 /// shown as its id.
 pub fn label(id: &str) -> String {
+    antigravity_label(id).unwrap_or_else(|| plain_label(id))
+}
+
+/// The labels of the other ids (Claude and Codex).
+fn plain_label(id: &str) -> String {
     if let Some(rest) = id.strip_prefix("gpt-")
         && let Some((version, name)) = rest.split_once('-')
         && !version.is_empty()
@@ -173,10 +253,20 @@ pub fn assemble(prices: &PriceTable, recent: &[(String, String)], custom: &Custo
         .chain(CODEX_BUILTIN.iter().map(|id| option(id, Source::Builtin)))
         .chain(recent_for("codex"))
         .collect();
+    let antigravity = custom_for(&custom.antigravity)
+        .into_iter()
+        .chain(
+            ANTIGRAVITY_BUILTIN
+                .iter()
+                .map(|id| option(id, Source::Builtin)),
+        )
+        .chain(recent_for("antigravity"))
+        .collect();
     Models {
         claude: dedupe(claude),
         codex: dedupe(codex),
         grok: Vec::new(),
+        antigravity: dedupe(antigravity),
     }
 }
 
@@ -237,6 +327,28 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_lists_gemini_the_orchestrator_and_claude_with_readable_names() {
+        let m = assemble(&PriceTable::builtin(), &[], &Custom::default());
+        assert_eq!(ids(&m.antigravity), ANTIGRAVITY_BUILTIN);
+        assert_eq!(m.antigravity[0].label, "Gemini 4 Neon (High)");
+        assert_eq!(m.antigravity[11].label, "Orchestrator (Neon)");
+        assert_eq!(m.antigravity[12].label, "Orchestrator (Carbon)");
+        assert_eq!(m.antigravity[16].label, "Opus 5.5 (Low)");
+        assert!(m.antigravity.iter().all(|o| o.source == Source::Builtin));
+    }
+
+    #[test]
+    fn antigravity_takes_custom_ids_too() {
+        let custom = Custom {
+            antigravity: vec!["gemini-5-preview".into()],
+            ..Custom::default()
+        };
+        let m = assemble(&PriceTable::builtin(), &[], &custom);
+        assert_eq!(m.antigravity[0].id, "gemini-5-preview");
+        assert_eq!(m.antigravity[0].source, Source::Custom);
+    }
+
+    #[test]
     fn every_documented_codex_id_is_a_valid_argument() {
         assert!(CODEX_BUILTIN.iter().all(|id| valid_id(id)));
     }
@@ -253,6 +365,7 @@ mod tests {
         let custom = Custom {
             claude: vec!["claude-mine".into(), "claude-opus-5-5".into()],
             codex: vec!["my-codex".into()],
+            antigravity: Vec::new(),
         };
         let m = assemble(&PriceTable::builtin(), &recent, &custom);
         assert_eq!(
@@ -297,6 +410,7 @@ mod tests {
                 String::new(),
             ],
             codex: vec!["a;b".into(), "x".repeat(101)],
+            antigravity: Vec::new(),
         };
         let recent = vec![("codex".to_string(), "-rf".to_string())];
         let m = assemble(&PriceTable::builtin(), &recent, &custom);
