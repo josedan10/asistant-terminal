@@ -147,7 +147,7 @@ async fn session_launch(launch: oneshot::Launch) -> Result<serde_json::Value, St
         .map_err(|e| e.to_string())?
 }
 
-/// Start a login shell in a project folder (`sessions.start` with a `command`).
+/// Start a login shell in a project folder (`sessions.terminal`). The daemon chooses the shell.
 #[tauri::command]
 async fn terminal_start(cwd: String) -> Result<serde_json::Value, String> {
     let socket = socket()?;

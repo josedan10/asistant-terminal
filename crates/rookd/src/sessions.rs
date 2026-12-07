@@ -812,6 +812,39 @@ impl Manager {
         self.launch(id, req, Launch::Single).await
     }
 
+    /// The person's own terminal: a login shell in `cwd`, chosen here ([`shell::program`]), with
+    /// the daemon's cleaned environment and nothing from a request. It does not need a policy
+    /// rule. A deny rule for that exact path, or a directory outside the worktree, still refuses it.
+    pub async fn start_terminal(
+        &self,
+        cwd: PathBuf,
+        rows: u16,
+        cols: u16,
+    ) -> Result<Arc<Live>, SessionError> {
+        let shell = self.login_shell()?;
+        self.start(StartRequest {
+            agent: AgentKind::Generic,
+            argv: vec![shell.display().to_string(), "-l".into()],
+            cwd,
+            worktree: None,
+            env: BTreeMap::new(),
+            task: Some("Terminal".into()),
+            rows,
+            cols,
+            isolate: false,
+            adapter: None,
+            prompt: None,
+            assisted: false,
+        })
+        .await
+    }
+
+    /// The shell a person's terminal runs, from the daemon's cleaned environment.
+    fn login_shell(&self) -> Result<PathBuf, SessionError> {
+        let env = env::build(self.parent_env.clone(), "shell", &BTreeMap::new())?;
+        Ok(shell::program(&env))
+    }
+
     /// Start a structured session that continues across turns: when a turn ends well it waits for a
     /// reply ([`Manager::reply`]) instead of finishing, until it is stopped.
     pub async fn start_conversation(&self, req: StartRequest) -> Result<Arc<Live>, SessionError> {
@@ -1124,10 +1157,20 @@ impl Manager {
         mode: Launch,
     ) -> Result<Arc<Live>, SessionError> {
         let worktree = req.worktree.clone().unwrap_or_else(|| req.cwd.clone());
+        // The Terminal button is the person's own login shell, which the daemon chose. Anything
+        // else with no rule still asks. A deny rule, and a directory outside the worktree, still win.
+        let person_terminal = req.adapter.is_none()
+            && req.prompt.is_none()
+            && req.env.is_empty()
+            && !req.assisted
+            && shell::is_login_invocation(&req.argv, &self.login_shell()?);
         let verdict = self.policy.read().decide(&req.argv, &req.cwd, &worktree);
         match verdict.decision {
             Decision::Allow => {}
             Decision::Deny => return Err(SessionError::Denied(verdict.reason)),
+            Decision::Ask if person_terminal => {
+                tracing::info!(program = %req.argv.first().map_or("", String::as_str), "policy: person's terminal");
+            }
             Decision::Ask => return Err(SessionError::NeedsApproval(verdict.reason)),
         }
         let continuing_turn = matches!(&mode, Launch::Conversation { resume: Some(_) });

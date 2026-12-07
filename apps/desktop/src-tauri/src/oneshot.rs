@@ -157,28 +157,19 @@ pub fn launch(socket: &Path, l: &Launch) -> Result<Value, String> {
     }
 }
 
-/// The shell a terminal runs: `$SHELL` when it is an absolute path, else `/bin/sh`.
-pub fn shell_path(env_shell: Option<&str>) -> String {
-    match env_shell {
-        Some(s) if s.starts_with('/') && !s.contains('\0') => s.to_string(),
-        _ => "/bin/sh".to_string(),
-    }
-}
-
-/// `sessions.start` params for a login shell in `cwd`.
-pub fn terminal_params(shell: &str, cwd: &str) -> Value {
-    serde_json::json!({
-        "agent": "generic", "command": [shell, "-l"], "cwd": cwd, "task": "Terminal",
-    })
+/// `sessions.terminal` params: only the folder. The daemon chooses the login shell.
+pub fn terminal_params(cwd: &str) -> Value {
+    serde_json::json!({ "cwd": cwd })
 }
 
 /// Start a login shell in `cwd`. Returns `{sessionId}`.
+/// The daemon picks the program (`$SHELL` when it is an absolute executable, else `/bin/sh`);
+/// this request cannot name one, so it is not blocked by the agent command rules.
 pub fn terminal(socket: &Path, cwd: &str) -> Result<Value, String> {
     if !cwd.starts_with('/') {
         return Err("the project directory must be an absolute path".into());
     }
-    let shell = shell_path(std::env::var("SHELL").ok().as_deref());
-    let r = call(socket, "sessions.start", terminal_params(&shell, cwd))?;
+    let r = call(socket, "sessions.terminal", terminal_params(cwd))?;
     Ok(serde_json::json!({ "sessionId": r["sessionId"] }))
 }
 
@@ -526,20 +517,10 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_is_a_login_shell_in_the_project() {
-        let p = terminal_params("/bin/zsh", "/w");
-        assert_eq!(p["command"], serde_json::json!(["/bin/zsh", "-l"]));
-        assert_eq!(p["cwd"], "/w");
-        assert_eq!(p["agent"], "generic");
-        assert!(p.get("adapter").is_none() && p.get("prompt").is_none());
-    }
-
-    #[test]
-    fn the_shell_comes_from_the_environment_only_when_it_is_absolute() {
-        assert_eq!(shell_path(Some("/bin/zsh")), "/bin/zsh");
-        assert_eq!(shell_path(Some("zsh")), "/bin/sh");
-        assert_eq!(shell_path(Some("")), "/bin/sh");
-        assert_eq!(shell_path(None), "/bin/sh");
+    fn a_terminal_names_only_the_project_directory() {
+        let p = terminal_params("/w");
+        assert_eq!(p, json!({ "cwd": "/w" }));
+        assert!(p.get("command").is_none() && p.get("agent").is_none());
     }
 
     #[test]

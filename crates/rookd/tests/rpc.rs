@@ -255,6 +255,64 @@ async fn session_methods_validate_params_and_map_errors() {
     h.ctx.bus.store().close().await;
 }
 
+/// Clicking Terminal used to return -32011: the login shell is not an agent CLI, so no rule matched.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_starts_without_a_policy_rule_for_the_shell() {
+    let mut h = harness();
+    h.hello().await;
+    let dir = h._dir.path().to_path_buf();
+
+    assert_eq!(
+        code(&h.call("sessions.terminal", json!({ "cwd": "rel" })).await),
+        INVALID_PARAMS
+    );
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.terminal",
+                json!({ "cwd": dir, "command": ["/bin/sh"] })
+            )
+            .await
+        ),
+        INVALID_PARAMS
+    );
+    assert_eq!(
+        code(
+            &h.call("sessions.terminal", json!({ "cwd": dir, "rows": 0 }))
+                .await
+        ),
+        INVALID_PARAMS
+    );
+    // The same shell with a command is still an ordinary start, and `/bin/sh` has no rule.
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.start",
+                json!({ "agent": "generic", "command": ["/bin/sh", "-c", "true"], "cwd": dir }),
+            )
+            .await
+        ),
+        NEEDS_APPROVAL
+    );
+
+    let r = h.call("sessions.terminal", json!({ "cwd": dir })).await;
+    let id = r["result"]["sessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("terminal did not start: {r}"))
+        .to_string();
+    assert!(r["result"]["pid"].as_u64().unwrap() > 0);
+    // A login shell ignores the interrupt (that is how Ctrl-C works), so the stop may escalate.
+    let stop = h.call("sessions.stop", json!({ "sessionId": id })).await;
+    assert!(
+        matches!(
+            stop["result"]["stoppedWith"].as_str(),
+            Some("interrupt" | "terminate" | "kill")
+        ),
+        "{stop}"
+    );
+    h.ctx.bus.store().close().await;
+}
+
 // R7 over RPC: start → attach (replay) → input → streamed output → exit notification.
 #[tokio::test(flavor = "multi_thread")]
 async fn attach_streams_output_then_exit() {

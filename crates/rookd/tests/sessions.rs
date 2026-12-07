@@ -315,6 +315,99 @@ async fn policy_gates_session_start() {
     bus.store().close().await;
 }
 
+fn login(cwd: &Path, argv: Vec<String>) -> StartRequest {
+    StartRequest {
+        agent: AgentKind::Generic,
+        argv,
+        cwd: cwd.to_path_buf(),
+        worktree: None,
+        env: BTreeMap::new(),
+        task: Some("Terminal".into()),
+        rows: 24,
+        cols: 80,
+        isolate: false,
+        adapter: None,
+        prompt: None,
+        assisted: false,
+    }
+}
+
+/// The Terminal button runs the daemon's login shell. The test policy allows bare `sh` only, so
+/// `/bin/sh` has no rule and used to fail with "needs approval: no matching rule".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_terminal_does_not_need_a_policy_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let (m, bus) = manager(dir.path(), noop_awake());
+    let live = m
+        .start_terminal(dir.path().to_path_buf(), 24, 80)
+        .await
+        .unwrap();
+    let mut view = m.attach(&live.id).unwrap();
+    let replay = view.replay.clone();
+    m.input(&live.id, b"printf 'rook-ready\\n'\n").unwrap();
+    read_until(&mut view, replay, "rook-ready").await;
+
+    let other = login(
+        dir.path(),
+        vec!["/bin/sh".into(), "-c".into(), "true".into()],
+    );
+    assert!(matches!(
+        m.start(other).await,
+        Err(SessionError::NeedsApproval(_))
+    ));
+    let mut with_env = login(dir.path(), vec!["/bin/sh".into(), "-l".into()]);
+    with_env.env.insert("FOO".into(), "bar".into());
+    assert!(
+        matches!(m.start(with_env).await, Err(SessionError::NeedsApproval(_))),
+        "an environment from the request is not the person's terminal"
+    );
+
+    let other_dir = tempfile::tempdir().unwrap();
+    let mut outside = login(other_dir.path(), vec!["/bin/sh".into(), "-l".into()]);
+    outside.worktree = Some(dir.path().to_path_buf());
+    assert!(matches!(
+        m.start(outside).await,
+        Err(SessionError::Denied(_))
+    ));
+
+    m.input(&live.id, b"exit\n").unwrap();
+    wait_state(&m, &live.id, SessionState::Done).await;
+    let again = m.restart(&live.id).await.unwrap();
+    m.stop(&again.id).await.unwrap();
+    bus.store().close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deny_rule_for_the_shell_path_refuses_the_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = common::mgr::policy();
+    policy.rules.push(rookd::policy::Rule {
+        command: "/bin/sh".into(),
+        decision: rookd::policy::Decision::Deny,
+    });
+    let store = rookd::store::Store::open(dir.path().join("rook.db")).unwrap();
+    let bus = rookd::bus::Bus::new(store, 64);
+    let parent = vec![
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("HOME".into(), dir.path().display().to_string()),
+    ];
+    let m = Manager::new(
+        bus.clone(),
+        policy,
+        noop_awake(),
+        common::mgr::grace(),
+        rookd::profiles::Profiles::default(),
+    )
+    .with_parent_env(parent);
+    let err = match m.start_terminal(dir.path().to_path_buf(), 24, 80).await {
+        Err(e) => e,
+        Ok(_) => panic!("a denied terminal started"),
+    };
+    assert!(matches!(err, SessionError::Denied(_)), "{err}");
+    assert!(m.live().is_empty(), "a denied terminal never starts");
+    bus.store().close().await;
+}
+
 // R12: keep-awake is held while a session runs and released when the last one ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn keep_awake_follows_running_sessions() {
