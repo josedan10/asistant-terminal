@@ -8,8 +8,10 @@
 //!
 //! Only what a stage said (its summary) reaches the next one, never its transcript. Reviewers may
 //! run side by side; every other role runs one candidate, so two agents never write to the
-//! worktree at once. A team that has ended can take a follow-up goal: the orchestrator plans it
-//! again in the same worktree, with what the last round left.
+//! worktree at once. A person can message a team at any time. A team that has ended starts a new
+//! round on the message at once; a team that is working queues it, and before its next step the
+//! orchestrator plans a new round with the message and what is left of the current one, so it can
+//! keep, change or drop the steps not done yet. Every round runs in the same worktree.
 //!
 //! Team state lives in memory: a daemon restart ends a team's run, while the stage sessions it
 //! started stay on the board like any other session.
@@ -35,6 +37,8 @@ pub const HANDOFF_MAX: usize = 2_000;
 pub const TASK_MAX: usize = 1_000;
 /// Longest goal, for a team and for each follow-up (characters).
 pub const GOAL_MAX: usize = 4_000;
+/// Most messages a team holds for its orchestrator at once.
+pub const QUEUE_MAX: usize = 20;
 /// The order of the pipeline. The orchestrator plans it and has no stage of its own in it.
 const STAGES: [Role; 4] = [Role::Planner, Role::Coder, Role::Tester, Role::Reviewer];
 
@@ -166,6 +170,9 @@ pub struct Team {
     pub plan_note: Option<String>,
     /// Goals given after the first one, oldest first. The current round works on the last.
     pub follow_ups: Vec<String>,
+    /// Messages sent while the team works, oldest first. Before its next step the orchestrator
+    /// takes them all as the goal of a new round.
+    pub queued: Vec<String>,
     pub created_at: u64,
 }
 
@@ -195,11 +202,16 @@ struct Run {
     last: Mutex<Option<Earlier>>,
 }
 
-/// A round that has ended, as the next one sees it: its goal and what each stage said.
+/// A round that has ended, as the next one sees it: its goal, what each stage said, and, when it
+/// ended before every step ran, why and which steps were left.
 #[derive(Clone, Debug, Default)]
 pub struct Earlier {
     pub goal: String,
     pub handoffs: Vec<(Role, String)>,
+    /// Why the round ended early: a message came, a person stopped it, or a stage failed.
+    pub cut: Option<String>,
+    /// The steps that did not finish, in order (the task is empty when there was no plan).
+    pub unfinished: Vec<Step>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -263,16 +275,38 @@ fn earlier_section(earlier: Option<&Earlier>) -> String {
     for (from, text) in &e.handoffs {
         out.push_str(&format!("\nThe {} said: {}", from.name(), short(text)));
     }
+    if let Some(cut) = &e.cut {
+        out.push_str(&format!("\nIt ended before every step ran: {cut}."));
+    }
+    if !e.unfinished.is_empty() {
+        out.push_str("\nNot done yet:");
+        for step in &e.unfinished {
+            if step.task.is_empty() {
+                out.push_str(&format!("\n- the {}", step.role.name()));
+            } else {
+                out.push_str(&format!("\n- the {}: {}", step.role.name(), step.task));
+            }
+        }
+    }
     out
 }
 
-/// The orchestrator's prompt: its instruction, the goal, and what an earlier round left.
+/// The orchestrator's prompt: its instruction, the goal, and what an earlier round left. When
+/// that round left steps undone, it decides whether they still matter.
 pub fn orchestrator_prompt(goal: &str, earlier: Option<&Earlier>) -> String {
-    format!(
+    let mut prompt = format!(
         "{}\n\nGoal:\n{goal}{}",
         instruction(Role::Orchestrator),
         earlier_section(earlier)
-    )
+    );
+    if earlier.is_some_and(|e| !e.unfinished.is_empty()) {
+        prompt.push_str(
+            "\n\nThe goal above is a person's new message to this team. Plan what the team does \
+             now: keep the steps not done yet, change them, or drop them if the message replaces \
+             them.",
+        );
+    }
+    prompt
 }
 
 /// The prompt of one stage: its instruction, the goal, the task the orchestrator gave it (if
@@ -521,6 +555,7 @@ impl Teams {
             planned_by: PlannedBy::Pending,
             plan_note: None,
             follow_ups: Vec::new(),
+            queued: Vec::new(),
             created_at: crate::sessions::now_ms(),
         };
         let run = Arc::new(Run {
@@ -544,62 +579,51 @@ impl Teams {
         Ok(team)
     }
 
-    /// Give a team that has ended another goal, in the same worktree: the roles are routed again
-    /// with the team's profile, and the orchestrator plans the goal knowing what the last round
-    /// left. Refused while the team still works or waits for a role.
-    pub async fn follow_up(self: &Arc<Self>, id: &str, goal: String) -> Result<Team, TeamError> {
-        let run = self.run(id)?;
-        if !matches!(
-            locked(&run.team).status,
-            TeamStatus::Done | TeamStatus::Failed | TeamStatus::Stopped
-        ) {
-            return Err(TeamError::Invalid(
-                "the team is still working; stop it or wait for it to end".into(),
-            ));
-        }
+    /// The roles routed again with the team's profile and tags, for its next round.
+    async fn route(&self, run: &Run) -> Result<Resolution, TeamError> {
         let cfg = self.config()?;
         let capacity = self.capacity().await?;
-        let resolution = routing::resolve_profile(
+        Ok(routing::resolve_profile(
             &cfg,
             &run.profile,
             "follow-up on this team",
             &run.tags,
             &capacity,
-        )?;
-        let routed = plan_lines(&resolution);
-        let (team, round) = {
-            let mut team = locked(&run.team);
-            let mut claimed = locked(&run.claimed);
-            // Checked again under the lock: two follow-ups at once start one round.
-            if !matches!(
-                team.status,
-                TeamStatus::Done | TeamStatus::Failed | TeamStatus::Stopped
-            ) {
-                return Err(TeamError::Invalid(
-                    "the team is still working; stop it or wait for it to end".into(),
-                ));
+        )?)
+    }
+
+    /// A person's message to a team, in the same worktree. A team that has ended starts a new
+    /// round on it now. A team that works (or waits for a role) queues it: before its next step
+    /// the orchestrator plans a new round with every queued message and what is left of this one.
+    pub async fn follow_up(self: &Arc<Self>, id: &str, goal: String) -> Result<Team, TeamError> {
+        let run = self.run(id)?;
+        let mut resolution = None;
+        loop {
+            // Routing waits on the store, so it happens outside the lock; the status is checked
+            // again under it. The driver ends a team only when nothing is queued, so a message
+            // queued here is always taken.
+            if resolution.is_none() && ended(locked(&run.team).status) {
+                resolution = Some(self.route(&run).await?);
             }
-            claimed.clear();
-            *locked(&run.routed) = routed.clone();
-            run.stop.store(false, Ordering::SeqCst);
-            team.status = TeamStatus::Running;
-            team.detail = None;
-            team.roles = routed;
-            team.steps = Vec::new();
-            team.planned_by = PlannedBy::Pending;
-            team.plan_note = None;
-            team.follow_ups.push(goal.clone());
-            (team.clone(), team.follow_ups.len() as u32)
-        };
-        let plan = Plan {
-            goal,
-            worktree: team.worktree.clone(),
-            orchestrator: orchestrator_of(&resolution),
-            round,
-            earlier: locked(&run.last).clone(),
-        };
-        tokio::spawn(self.clone().drive(run, plan));
-        Ok(team)
+            let mut team = locked(&run.team);
+            if team.queued.len() >= QUEUE_MAX {
+                return Err(TeamError::Invalid(format!(
+                    "the team already has {QUEUE_MAX} messages waiting for its orchestrator"
+                )));
+            }
+            if !ended(team.status) {
+                team.queued.push(goal);
+                return Ok(team.clone());
+            }
+            if let Some(resolution) = resolution.take() {
+                team.queued.push(goal);
+                let plan = begin_round(&run, &mut team, &resolution);
+                let out = team.clone();
+                drop(team);
+                tokio::spawn(self.clone().drive(run, plan));
+                return Ok(out);
+            }
+        }
     }
 
     /// Choose who takes a stage role: `agent` (and `model`) for it, or `None` to go back to the
@@ -669,16 +693,20 @@ impl Teams {
         Ok(team.clone())
     }
 
-    /// Ask a team to stop: its running stage sessions are stopped and no later stage starts.
+    /// Ask a team to stop: its running stage sessions are stopped, no later stage starts, and the
+    /// messages queued so far are dropped. A message sent after the stop starts the next round.
     pub async fn stop(&self, id: &str) -> Result<Team, TeamError> {
         let run = self.run(id)?;
-        run.stop.store(true, Ordering::SeqCst);
-        let running: Vec<String> = locked(&run.team)
-            .stages
-            .iter()
-            .filter(|s| s.state == StageState::Running)
-            .filter_map(|s| s.session_id.clone())
-            .collect();
+        let running: Vec<String> = {
+            let mut team = locked(&run.team);
+            run.stop.store(true, Ordering::SeqCst);
+            team.queued.clear();
+            team.stages
+                .iter()
+                .filter(|s| s.state == StageState::Running)
+                .filter_map(|s| s.session_id.clone())
+                .collect()
+        };
         for session in running {
             // A session that already ended is fine: the driver records its state.
             let _ = self.sessions.stop(&session).await;
@@ -686,22 +714,80 @@ impl Teams {
         Ok(locked(&run.team).clone())
     }
 
-    async fn drive(self: Arc<Self>, run: Arc<Run>, plan: Plan) {
-        let mut handoffs: Vec<(Role, String)> = Vec::new();
-        let end = |handoffs: Vec<(Role, String)>, status, detail| {
+    /// Run rounds until one ends with no message queued: each queued message starts the next.
+    async fn drive(self: Arc<Self>, run: Arc<Run>, mut plan: Plan) {
+        loop {
+            let end = self.round(&run, &plan).await;
             *locked(&run.last) = Some(Earlier {
                 goal: plan.goal.clone(),
-                handoffs,
+                handoffs: end.handoffs,
+                cut: end.cut,
+                unfinished: end.unfinished,
             });
-            finish(&run, status, detail);
+            {
+                let mut team = locked(&run.team);
+                if team.queued.is_empty() {
+                    team.status = end.status;
+                    team.detail = end.detail;
+                    return;
+                }
+            }
+            let resolution = match self.route(&run).await {
+                Ok(r) => r,
+                Err(e) => {
+                    return finish(
+                        &run,
+                        TeamStatus::Failed,
+                        Some(format!("the next round could not start ({e})")),
+                    );
+                }
+            };
+            let mut team = locked(&run.team);
+            // A stop while routing dropped the messages.
+            if team.queued.is_empty() {
+                team.status = TeamStatus::Stopped;
+                team.detail = None;
+                return;
+            }
+            plan = begin_round(&run, &mut team, &resolution);
+        }
+    }
+
+    /// One round: the orchestrator plans it, then its steps run in order. It ends early when a
+    /// stage fails or stops, or before a step when a message is queued.
+    async fn round(self: &Arc<Self>, run: &Arc<Run>, plan: &Plan) -> RoundEnd {
+        let mut handoffs: Vec<(Role, String)> = Vec::new();
+        let Some(steps) = self.decide(run, plan).await else {
+            return RoundEnd::cut(
+                handoffs,
+                &[],
+                TeamStatus::Stopped,
+                None,
+                "a person stopped it",
+            );
         };
-        let Some(steps) = self.decide(&run, &plan).await else {
-            return end(handoffs, TeamStatus::Stopped, None);
-        };
-        for step in steps {
+        for (n, step) in steps.iter().enumerate() {
             let role = step.role;
-            let Some(lines) = self.wait_for_picks(&run, role).await else {
-                return end(handoffs, TeamStatus::Stopped, None);
+            let lines = match self.wait_for_picks(run, role).await {
+                Wait::Picks(lines) => lines,
+                Wait::Stopped => {
+                    return RoundEnd::cut(
+                        handoffs,
+                        &steps[n..],
+                        TeamStatus::Stopped,
+                        None,
+                        "a person stopped it",
+                    );
+                }
+                Wait::Message => {
+                    return RoundEnd::cut(
+                        handoffs,
+                        &steps[n..],
+                        TeamStatus::Stopped,
+                        None,
+                        "a person sent a new message",
+                    );
+                }
             };
             // Reviewers may run side by side; every other role runs its first candidate only.
             let picks: Vec<Candidate> = lines
@@ -753,9 +839,13 @@ impl Teams {
                     StageState::Stopped => TeamStatus::Stopped,
                     _ => TeamStatus::Failed,
                 };
-                let detail = (status == TeamStatus::Failed)
-                    .then(|| format!("the {} stage failed", role.name()));
-                return end(handoffs, status, detail);
+                let (detail, cut) = if status == TeamStatus::Failed {
+                    let why = format!("the {} stage failed", role.name());
+                    (Some(why.clone()), why)
+                } else {
+                    (None, "a person stopped it".to_string())
+                };
+                return RoundEnd::cut(handoffs, &steps[n..], status, detail, &cut);
             }
             let summary = outcomes
                 .iter()
@@ -764,7 +854,13 @@ impl Teams {
                 .join("\n\n");
             handoffs.push((role, summary));
         }
-        end(handoffs, TeamStatus::Done, None);
+        RoundEnd {
+            handoffs,
+            cut: None,
+            unfinished: Vec::new(),
+            status: TeamStatus::Done,
+            detail: None,
+        }
     }
 
     /// The round's steps: the orchestrator's plan, or every stage (without a task) when it cannot
@@ -840,14 +936,18 @@ impl Teams {
     }
 
     /// The lines that take `role`, claimed for its stage. While none does the team is deferred and
-    /// waits for a person to choose one. `None` when the team is stopped meanwhile.
-    async fn wait_for_picks(&self, run: &Run, role: Role) -> Option<Vec<RoleLine>> {
+    /// waits for a person to choose one. Gives way to a stop, and to a queued message, which the
+    /// orchestrator plans before the step starts.
+    async fn wait_for_picks(&self, run: &Run, role: Role) -> Wait {
         loop {
             if run.stop.load(Ordering::SeqCst) {
-                return None;
+                return Wait::Stopped;
             }
             {
                 let mut team = locked(&run.team);
+                if !team.queued.is_empty() {
+                    return Wait::Message;
+                }
                 let mut claimed = locked(&run.claimed);
                 let lines: Vec<RoleLine> = team
                     .roles
@@ -861,7 +961,7 @@ impl Teams {
                         team.status = TeamStatus::Running;
                         team.detail = None;
                     }
-                    return Some(lines);
+                    return Wait::Picks(lines);
                 }
                 let reason = team
                     .roles
@@ -973,6 +1073,79 @@ struct Planned {
     task: Option<String>,
 }
 
+/// What waiting for a role's picks came to.
+enum Wait {
+    Picks(Vec<RoleLine>),
+    Stopped,
+    /// A message is queued: the round gives way to the next one.
+    Message,
+}
+
+/// How a round ended: what its stages said, and the team's status if no message follows it.
+struct RoundEnd {
+    handoffs: Vec<(Role, String)>,
+    cut: Option<String>,
+    unfinished: Vec<Step>,
+    status: TeamStatus,
+    detail: Option<String>,
+}
+
+impl RoundEnd {
+    /// A round that ended before `left` ran, and why.
+    fn cut(
+        handoffs: Vec<(Role, String)>,
+        left: &[Planned],
+        status: TeamStatus,
+        detail: Option<String>,
+        why: &str,
+    ) -> Self {
+        RoundEnd {
+            handoffs,
+            cut: Some(why.to_string()),
+            unfinished: left
+                .iter()
+                .map(|p| Step {
+                    role: p.role,
+                    task: p.task.clone().unwrap_or_default(),
+                })
+                .collect(),
+            status,
+            detail,
+        }
+    }
+}
+
+fn ended(status: TeamStatus) -> bool {
+    matches!(
+        status,
+        TeamStatus::Done | TeamStatus::Failed | TeamStatus::Stopped
+    )
+}
+
+/// Start the next round, under the team's lock: every queued message is its goal, the roles are
+/// routed again, and nothing of the last round's plan is left.
+fn begin_round(run: &Run, team: &mut Team, resolution: &Resolution) -> Plan {
+    let routed = plan_lines(resolution);
+    let goal = std::mem::take(&mut team.queued).join("\n\n");
+    locked(&run.claimed).clear();
+    *locked(&run.routed) = routed.clone();
+    run.stop.store(false, Ordering::SeqCst);
+    team.status = TeamStatus::Running;
+    team.detail = None;
+    team.roles = routed;
+    team.steps = Vec::new();
+    team.planned_by = PlannedBy::Pending;
+    team.plan_note = None;
+    team.follow_ups.push(goal.clone());
+    Plan {
+        goal,
+        worktree: team.worktree.clone(),
+        orchestrator: orchestrator_of(resolution),
+        round: team.follow_ups.len() as u32,
+        earlier: locked(&run.last).clone(),
+    }
+}
+
 /// The orchestrator a resolution picked, or why there is none that can run.
 fn orchestrator_of(resolution: &Resolution) -> Result<Candidate, String> {
     let Some(assignment) = resolution.roles.get(&Role::Orchestrator) else {
@@ -1063,6 +1236,7 @@ mod tests {
         let earlier = Earlier {
             goal: "add subtract".into(),
             handoffs: vec![(Role::Coder, "added subtract in math.ts".into())],
+            ..Earlier::default()
         };
         let p = stage_prompt(
             Role::Coder,
@@ -1084,6 +1258,42 @@ mod tests {
         assert!(p.contains(r#"{"steps":[{"role":"coder","task":"#));
         assert!(p.contains("Goal:\nopen the pull request"));
         assert!(!p.contains("Earlier on this team"));
+        assert!(!p.contains("new message"));
+    }
+
+    #[test]
+    fn a_round_cut_short_shows_the_orchestrator_why_and_what_is_left() {
+        let earlier = Earlier {
+            goal: "add subtract".into(),
+            handoffs: vec![(Role::Planner, "edit math.ts".into())],
+            cut: Some("a person sent a new message".into()),
+            unfinished: vec![
+                Step {
+                    role: Role::Coder,
+                    task: "write subtract".into(),
+                },
+                Step {
+                    role: Role::Tester,
+                    task: String::new(),
+                },
+            ],
+        };
+        let p = orchestrator_prompt("use a bigint instead", Some(&earlier));
+        assert!(p.contains("Goal:\nuse a bigint instead"));
+        assert!(p.contains("The planner said: edit math.ts"));
+        assert!(p.contains("It ended before every step ran: a person sent a new message."));
+        assert!(p.contains("Not done yet:\n- the coder: write subtract\n- the tester"));
+        assert!(p.contains("keep the steps not done yet, change them, or drop them"));
+        // A stage sees what is left too, without the orchestrator's instruction.
+        let s = stage_prompt(
+            Role::Coder,
+            "use a bigint instead",
+            None,
+            Some(&earlier),
+            &[],
+        );
+        assert!(s.contains("- the coder: write subtract"));
+        assert!(!s.contains("drop them"));
     }
 
     #[test]
