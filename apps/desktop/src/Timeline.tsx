@@ -8,6 +8,7 @@ import {
   type Tone,
   toItems,
 } from "./chat.ts";
+import { Markdown } from "./Markdown.tsx";
 import { useMainKeys } from "./mainFocus.ts";
 import { type FetchPage, useTimeline } from "./timeline.ts";
 
@@ -70,7 +71,7 @@ function AgentLine({ i }: { i: ChatItem }) {
           </span>
           <span className="text-hud-dim">{time(i.ts)}</span>
         </p>
-        <p className="whitespace-pre-wrap break-words text-sm text-hud-ice">{i.text}</p>
+        <Markdown text={i.text} className="min-w-0 text-sm text-hud-ice" />
       </div>
     </div>
   );

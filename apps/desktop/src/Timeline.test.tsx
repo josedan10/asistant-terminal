@@ -140,6 +140,27 @@ group("Timeline", () => {
     expect(screen.getByRole("alert").textContent).toContain("daemon gone");
   });
 
+  it("formats the agent's markdown but leaves your message as you typed it", async () => {
+    const page: Page = {
+      events: [
+        ev(1, { type: "message", role: "user", text: "**as typed**" }),
+        msg(2, "## Plan\n\n- read `src/a.rs`\n- **fix** it\n\n```sh\ncargo test\n```"),
+      ],
+      nextBefore: null,
+    };
+    render(<Timeline sessionId="s1" live={false} fetcher={async () => page} />);
+    await act(async () => {});
+    expect(screen.getByText("**as typed**")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Plan" })).toBeTruthy();
+    const items = screen
+      .getAllByRole("listitem")
+      .filter((li) => li.parentElement?.getAttribute("aria-label") !== "timeline");
+    expect(items.map((li) => li.textContent)).toEqual(["read src/a.rs", "fix it"]);
+    expect(screen.getByText("src/a.rs").tagName).toBe("CODE");
+    expect(screen.getByText("fix").tagName).toBe("STRONG");
+    expect(screen.getByText("cargo test").closest("pre")).toBeTruthy();
+  });
+
   it("shows who said what: you, the agent, and what the agent did", async () => {
     const page: Page = {
       events: [
