@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 pub const EMBEDDED: &str = include_str!("../../../config/agent-roles.json");
 
 /// Agents Rook can start a session for today (a structured adapter exists).
-const RUNNABLE: [&str; 3] = ["claude", "codex", "grok"];
+const RUNNABLE: [&str; 4] = ["claude", "codex", "grok", "antigravity"];
 /// Cloud agents that may take a workflow role. Local models are for RAG only.
 const ALLOWED_AGENTS: [&str; 6] = ["claude", "codex", "cursor", "gemini", "antigravity", "grok"];
 const OMITTED_AGENTS: [&str; 1] = ["junie"];
@@ -701,16 +701,23 @@ mod tests {
     }
 
     #[test]
-    fn agents_without_an_adapter_are_skipped_with_a_reason() {
+    fn the_planner_is_antigravity_now_that_it_has_an_adapter() {
         let r = resolve(&cfg(), Some("save-claude"), &[], &HashMap::new()).unwrap();
-        // Planner is Antigravity first: no adapter here, so the planner falls to Grok.
-        assert_eq!(picks(&r, Role::Planner)[0].0, "grok");
+        // Planner is Antigravity first, and it runs now (in plan mode).
+        assert_eq!(picks(&r, Role::Planner)[0].0, "antigravity");
         assert!(
-            r.roles[&Role::Planner]
+            !r.roles[&Role::Planner]
                 .skipped
                 .iter()
-                .any(|s| s.reason == "no structured adapter for antigravity yet")
+                .any(|s| s.reason.contains("antigravity"))
         );
+    }
+
+    #[test]
+    fn gemini_cli_has_no_adapter_because_its_models_run_through_antigravity() {
+        // Gemini CLI does not serve personal Google accounts; its models run through Antigravity.
+        assert!(!RUNNABLE.contains(&"gemini"));
+        assert!(RUNNABLE.contains(&"antigravity"));
     }
 
     #[test]
