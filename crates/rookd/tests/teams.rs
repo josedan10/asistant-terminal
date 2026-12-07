@@ -618,7 +618,7 @@ esac"#,
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_missing_verdict_does_not_clear_open_review_comments() {
+async fn a_review_with_no_verdict_leaves_no_comment_open() {
     let e = env();
     orchestrating_claude(
         &e,
@@ -645,7 +645,9 @@ async fn a_missing_verdict_does_not_clear_open_review_comments() {
     let t = teams(&e, roles("codex"));
     let started = t.start(request(&e)).await.unwrap();
     let end = settled(&t, &started.id).await;
-    assert_ne!(end.status, TeamStatus::Done, "{end:?}");
+    assert_eq!(end.status, TeamStatus::Done, "{end:?}");
+    let reviews = end.stages.iter().filter(|s| s.role == Role::Reviewer);
+    assert_eq!(reviews.count(), 2);
 }
 
 // A reviewer that never approves does not loop forever: after the most revisions the team fails.
