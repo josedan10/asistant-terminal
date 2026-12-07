@@ -28,14 +28,20 @@ import { ended } from "./format.ts";
 import { InteractionSettings } from "./InteractionSettings.tsx";
 import {
   clampPane,
+  clampSplit,
   clampZoom,
   loadInteraction,
   loadPane,
+  loadSplit,
   loadZoom,
   PANE_MAX,
   PANE_MIN,
+  SPLIT_DEFAULT,
+  SPLIT_MAX,
+  SPLIT_MIN,
   saveInteraction,
   savePane,
+  saveSplit,
   saveZoom,
 } from "./interaction.ts";
 import { type Action, EMPTY_KEYS, isActivatable, isTypingTarget, reduceKey } from "./keys.ts";
@@ -129,6 +135,7 @@ export function App({
   const [mouse, setMouse] = useState(() => loadInteraction().mouse);
   const [pane, setPane] = useState(() => loadPane());
   const [zoom, setZoom] = useState(() => loadZoom());
+  const [split, setSplit] = useState(() => loadSplit());
   const [help, setHelp] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const [focus, setFocus] = useState<"sessions" | "main">("sessions");
@@ -384,50 +391,152 @@ export function App({
           />
         }
         chat={
-          <div className="flex min-h-0 flex-1 flex-col gap-2">
-            <div
-              ref={plansScroll}
-              className={selected ? "max-h-[45%] shrink-0 overflow-auto" : "overflow-auto"}
-            >
-              <TeamsPanel
-                cwd={cwd}
-                cards={cards}
-                store={store}
-                timelineFetcher={timelineFetcher}
-                controls={controls}
-                zoom={zoom}
-                onZoom={zoomBy}
-                onOpenSession={(id) => {
-                  setCursor(id);
-                  setSelected(id);
-                }}
-                keys={teamKeys}
-              />
-              {!selected && <PlansPanel fetcher={plansFetcher} />}
-            </div>
-            {selected && (
-              <MainFocusContext.Provider value={mainFocus}>
-                <SessionDetail
-                  key={selected}
-                  onTab={setTab}
-                  initialTab={openTab?.id === selected ? openTab.tab : undefined}
+          <StackSplit
+            open={selected !== null}
+            mouse={mouse}
+            fraction={split}
+            onFraction={(f) => {
+              const next = clampSplit(f);
+              setSplit(next);
+              saveSplit(next);
+            }}
+            topRef={plansScroll}
+            top={
+              <>
+                <TeamsPanel
+                  cwd={cwd}
+                  cards={cards}
                   store={store}
-                  id={selected}
-                  onClose={() => setSelected(null)}
-                  onOpen={(id) => {
+                  timelineFetcher={timelineFetcher}
+                  controls={controls}
+                  zoom={zoom}
+                  onZoom={zoomBy}
+                  onOpenSession={(id) => {
                     setCursor(id);
                     setSelected(id);
                   }}
-                  controls={controls}
-                  fetcher={timelineFetcher}
-                  loadDirectories={loadDirectories}
+                  keys={teamKeys}
                 />
-              </MainFocusContext.Provider>
-            )}
-          </div>
+                {!selected && <PlansPanel fetcher={plansFetcher} />}
+              </>
+            }
+            bottom={
+              selected && (
+                <MainFocusContext.Provider value={mainFocus}>
+                  <SessionDetail
+                    key={selected}
+                    onTab={setTab}
+                    initialTab={openTab?.id === selected ? openTab.tab : undefined}
+                    store={store}
+                    id={selected}
+                    onClose={() => setSelected(null)}
+                    onOpen={(id) => {
+                      setCursor(id);
+                      setSelected(id);
+                    }}
+                    controls={controls}
+                    fetcher={timelineFetcher}
+                    loadDirectories={loadDirectories}
+                  />
+                </MainFocusContext.Provider>
+              )
+            }
+          />
         }
       />
     </main>
+  );
+}
+
+/**
+ * The teams above the open session, with an edge between them that can be dragged (or moved
+ * with the arrow keys) and a button that hides the teams so the session gets the whole height.
+ * With no session open the teams take all of it.
+ */
+function StackSplit({
+  open,
+  mouse,
+  fraction,
+  onFraction,
+  topRef,
+  top,
+  bottom,
+}: {
+  /** Whether a session is open below the teams. */
+  open: boolean;
+  mouse: boolean;
+  /** The teams' share of the height while a session is open; 0 hides them. */
+  fraction: number;
+  onFraction: (fraction: number) => void;
+  topRef: React.RefObject<HTMLDivElement | null>;
+  top: ReactNode;
+  bottom: ReactNode;
+}) {
+  const frame = useRef<HTMLDivElement>(null);
+  const endDrag = useRef<(() => void) | null>(null);
+  // What to go back to when the hidden teams are shown again.
+  const shown = useRef(fraction > 0 ? fraction : SPLIT_DEFAULT);
+  if (fraction > 0) shown.current = fraction;
+  useEffect(() => () => endDrag.current?.(), []);
+  const drag = (event: ReactPointerEvent<HTMLHRElement>) => {
+    if (!mouse || event.button !== 0) return;
+    event.preventDefault();
+    const height = frame.current?.clientHeight ?? 0;
+    if (height <= 0) return;
+    const startY = event.clientY;
+    const startF = fraction;
+    const move = (ev: PointerEvent) => onFraction(startF + (ev.clientY - startY) / height);
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      endDrag.current = null;
+    };
+    endDrag.current = up;
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  const hidden = open && fraction <= SPLIT_MIN;
+  return (
+    <div ref={frame} className="flex min-h-0 flex-1 flex-col">
+      <div
+        ref={topRef}
+        data-testid="teams-region"
+        hidden={hidden}
+        className={open ? "shrink-0 overflow-auto" : "min-h-0 flex-1 overflow-auto"}
+        style={open ? { height: `${fraction * 100}%` } : undefined}
+      >
+        {top}
+      </div>
+      {open && (
+        <div className="flex shrink-0 items-center gap-2 py-1">
+          <hr
+            aria-orientation="horizontal"
+            aria-label="Resize teams and session"
+            aria-valuemin={SPLIT_MIN * 100}
+            aria-valuemax={SPLIT_MAX * 100}
+            aria-valuenow={Math.round(fraction * 100)}
+            aria-disabled={mouse ? undefined : true}
+            tabIndex={0}
+            onPointerDown={drag}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+              event.preventDefault();
+              event.stopPropagation();
+              onFraction(fraction + (event.key === "ArrowDown" ? 0.05 : -0.05));
+            }}
+            className={`h-1.5 flex-1 border-0 ${mouse ? "cursor-row-resize bg-hud-line hover:bg-hud-cyan" : "bg-hud-panel"}`}
+          />
+          <button
+            type="button"
+            onClick={() => onFraction(hidden ? shown.current : SPLIT_MIN)}
+            className="border border-hud-line px-1.5 font-hud text-[10px] tracking-[0.15em] text-hud-dim uppercase hover:text-hud-ice"
+          >
+            {hidden ? "Show teams" : "Hide teams"}
+          </button>
+        </div>
+      )}
+      {open && <div className="flex min-h-0 flex-1 flex-col">{bottom}</div>}
+    </div>
   );
 }
 

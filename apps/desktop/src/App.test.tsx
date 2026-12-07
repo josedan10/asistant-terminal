@@ -526,6 +526,57 @@ describe("App", () => {
     expect(screen.getByRole("region", { name: "session s2" })).toBeTruthy();
   });
 
+  it("lets the open session take the height from the teams, or all of it", async () => {
+    localStorage.removeItem("rook.teamsSplit");
+    let store: BoardStore | undefined;
+    render(
+      <App
+        start={async (s) => {
+          store = s;
+        }}
+        plansFetcher={noPlans}
+        timelineFetcher={async () => ({ events: [], nextBefore: null })}
+        loadDirectories={directory}
+      />,
+    );
+    act(() => {
+      store?.push({
+        type: "snapshot",
+        cards: [card("s2", { cwd: "/other", updatedAt: 2 })],
+        seq: 1,
+        version: null,
+      });
+      store?.flush();
+    });
+    await act(async () => {});
+    const teams = () => screen.getByTestId("teams-region");
+    // No session open: the teams take the whole region, and there is no edge to drag.
+    expect(screen.queryByRole("separator", { name: "Resize teams and session" })).toBeNull();
+    expect(teams().style.height).toBe("");
+
+    fireEvent.keyDown(window, { key: "Enter" });
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: "session s2" })).toBeTruthy();
+    const edge = screen.getByRole("separator", { name: "Resize teams and session" });
+    expect(edge.getAttribute("aria-valuenow")).toBe("35");
+    expect(teams().style.height).toBe("35%");
+
+    // The arrow keys move the edge, and the size is kept for next time.
+    fireEvent.keyDown(edge, { key: "ArrowUp" });
+    fireEvent.keyDown(edge, { key: "ArrowUp" });
+    expect(edge.getAttribute("aria-valuenow")).toBe("25");
+    expect(localStorage.getItem("rook.teamsSplit")).toBe("0.25");
+
+    // Hide the teams: the session gets the whole height. Show brings back the same size.
+    fireEvent.click(screen.getByRole("button", { name: "Hide teams" }));
+    expect(teams().hidden).toBe(true);
+    expect(screen.getByRole("region", { name: "session s2" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show teams" }));
+    expect(teams().hidden).toBe(false);
+    expect(teams().style.height).toBe("25%");
+    localStorage.removeItem("rook.teamsSplit");
+  });
+
   it("keeps the directory on screen when git status cannot be read", async () => {
     let store: BoardStore | undefined;
     render(
