@@ -17,6 +17,13 @@ const WINDOW_LABEL: Record<string, string> = {
   monthly: "monthly",
 };
 
+/** The agents' names for the providers whose plans are read. */
+const PROVIDER_LABEL: Record<string, string> = {
+  anthropic: "Claude",
+  openai: "Codex",
+  xai: "Grok",
+};
+
 /** Where a reading came from: an estimate must never look like a fact. */
 const SOURCE_LABEL: Record<UsageSource, string> = {
   reported: "reported",
@@ -42,7 +49,7 @@ function Gauge({ plan }: { plan: PlanUsageSnapshot }) {
   // so say so instead of showing it as current.
   const expired = plan.resetsAt !== undefined && plan.resetsAt <= now;
   const pct = expired ? undefined : plan.usedPct;
-  const label = `${plan.provider} ${WINDOW_LABEL[plan.window] ?? plan.window}`;
+  const label = `${PROVIDER_LABEL[plan.provider] ?? plan.provider} ${WINDOW_LABEL[plan.window] ?? plan.window}`;
   const tone =
     pct === undefined
       ? "bg-neutral-600"

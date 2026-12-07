@@ -10,6 +10,7 @@ const models: Models = {
   claude: [{ id: "claude-opus-5-5", label: "Opus 5.5", source: "builtin" }],
   codex: [],
   grok: [],
+  antigravity: [],
 };
 
 function sharing(items: { source: string; chars: number }[] = []): SharingApi & {

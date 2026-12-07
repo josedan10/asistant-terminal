@@ -14,7 +14,7 @@ export type RoleSource = "routed" | "chosen" | "unrouted";
 export type PlannedBy = "pending" | "orchestrator" | "every";
 
 /** Agents a stage can run on today (the ones with a structured adapter). */
-export const STAGE_AGENTS = ["claude", "codex", "grok"] as const;
+export const STAGE_AGENTS = ["claude", "codex", "grok", "antigravity"] as const;
 
 export interface RoleLine {
   role: StageRole;
