@@ -669,6 +669,10 @@ describe("App", () => {
       worktree: "/worktree",
       roles: [],
       stages: [],
+      steps: [],
+      plannedBy: "pending" as const,
+      planNote: null,
+      followUps: [],
     };
     const list = vi.spyOn(tauriTeams, "list").mockResolvedValue([
       team,
@@ -677,7 +681,14 @@ describe("App", () => {
         id: "t2",
         goal: "second goal",
         stages: [
-          { role: "reviewer", agent: "codex", model: null, sessionId: "r1", state: "running" },
+          {
+            role: "reviewer",
+            agent: "codex",
+            model: null,
+            sessionId: "r1",
+            state: "running",
+            round: 0,
+          },
         ],
       },
     ]);

@@ -34,6 +34,10 @@ function team(extra: Partial<Team> = {}): Team {
       { role: "tester", agent: "claude", model: null, source: "routed", reason: null },
       { role: "reviewer", agent: "codex", model: null, source: "routed", reason: null },
     ],
+    steps: [],
+    plannedBy: "pending",
+    planNote: null,
+    followUps: [],
     ...extra,
   };
 }
@@ -89,7 +93,14 @@ describe("TeamsPanel", () => {
   it("locks a role once its stage has started, and stops a running team", async () => {
     const started = team({
       stages: [
-        { role: "planner", agent: "claude", model: null, sessionId: "s1", state: "running" },
+        {
+          role: "planner",
+          agent: "claude",
+          model: null,
+          sessionId: "s1",
+          state: "running",
+          round: 0,
+        },
       ],
     });
     const a = api([started]);
@@ -120,8 +131,15 @@ describe("TeamsPanel", () => {
   it("shows one row per team with every stage of a role at overview", async () => {
     const two = team({
       stages: [
-        { role: "reviewer", agent: "claude", model: null, sessionId: "r1", state: "running" },
-        { role: "reviewer", agent: "codex", model: null, sessionId: "r2", state: "done" },
+        {
+          role: "reviewer",
+          agent: "claude",
+          model: null,
+          sessionId: "r1",
+          state: "running",
+          round: 0,
+        },
+        { role: "reviewer", agent: "codex", model: null, sessionId: "r2", state: "done", round: 0 },
       ],
     });
     const other = team({ id: "t3", goal: "second goal" });
@@ -155,7 +173,16 @@ describe("TeamsPanel", () => {
   it("opens only the focused team at detail, joined to its live card", async () => {
     const open = vi.fn();
     const live = team({
-      stages: [{ role: "coder", agent: "claude", model: null, sessionId: "s9", state: "running" }],
+      stages: [
+        {
+          role: "coder",
+          agent: "claude",
+          model: null,
+          sessionId: "s9",
+          state: "running",
+          round: 0,
+        },
+      ],
     });
     const other = team({ id: "t3", goal: "second goal" });
     const cards = new Map([
@@ -200,8 +227,9 @@ describe("TeamsPanel", () => {
           model: "claude-opus-5-5",
           sessionId: "r1",
           state: "running",
+          round: 0,
         },
-        { role: "reviewer", agent: "codex", model: null, sessionId: "r2", state: "done" },
+        { role: "reviewer", agent: "codex", model: null, sessionId: "r2", state: "done", round: 0 },
       ],
     });
     // Reverse the board order so joining by position would attach the wrong details.
