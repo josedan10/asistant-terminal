@@ -236,7 +236,7 @@ describe("App", () => {
   it("starts a terminal in the current project from the header and opens its terminal tab", async () => {
     let store: BoardStore | undefined;
     const launcher = {
-      models: vi.fn(async () => ({ claude: [], codex: [], grok: [] })),
+      models: vi.fn(async () => ({ claude: [], codex: [], grok: [], antigravity: [] })),
       launch: vi.fn(async () => ({ sessionId: "x" })),
       terminal: vi.fn(async () => "t1"),
       worktrees: vi.fn(async () => []),
@@ -274,7 +274,7 @@ describe("App", () => {
     localStorage.clear();
     let store: BoardStore | undefined;
     const launcher = {
-      models: vi.fn(async () => ({ claude: [], codex: [], grok: [] })),
+      models: vi.fn(async () => ({ claude: [], codex: [], grok: [], antigravity: [] })),
       launch: vi.fn(async () => ({ sessionId: "x" })),
       terminal: vi.fn(async () => {
         throw new Error("no daemon");
