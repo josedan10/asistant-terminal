@@ -1,5 +1,5 @@
 import type { SessionCard } from "@rook/protocol";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type MutableRefObject, useEffect, useRef, useState } from "react";
 import { tokens } from "./format.ts";
 import { clampZoom, ZOOM_MAX, ZOOM_MIN } from "./interaction.ts";
 import {
@@ -9,6 +9,8 @@ import {
   NO_MODELS,
   tauriLauncher,
 } from "./launcher.ts";
+import type { MainKeyHandler } from "./mainFocus.ts";
+import { TeamGraph } from "./TeamGraph.tsx";
 import {
   STAGE_AGENTS,
   STAGE_ROLES,
@@ -36,6 +38,7 @@ export function TeamsPanel({
   zoom = ZOOM_MIN,
   onZoom,
   onOpenSession,
+  keys,
 }: {
   /** The project a new team works in (a git repository). */
   cwd: string;
@@ -49,6 +52,8 @@ export function TeamsPanel({
   onZoom?: (by: 1 | -1) => void;
   /** Open a stage's session. The canvas stays on screen. */
   onOpenSession?: (sessionId: string) => void;
+  /** Where the main region's keys go while the team graph is on screen. */
+  keys?: MutableRefObject<MainKeyHandler | null>;
 }) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [models, setModels] = useState<Models>(NO_MODELS);
@@ -56,8 +61,10 @@ export function TeamsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
+  const ownKeys = useRef<MainKeyHandler | null>(null);
   const level = clampZoom(zoom);
   const focused = teams.find((t) => t.id === focus)?.id ?? teams[0]?.id ?? null;
+  const focusedTeam = teams.find((t) => t.id === focused);
 
   useEffect(() => {
     let gone = false;
@@ -166,6 +173,15 @@ export function TeamsPanel({
         <p role="alert" className="text-xs text-hud-red">
           {error}
         </p>
+      )}
+      {focusedTeam && (
+        <TeamGraph
+          key={focusedTeam.id}
+          team={focusedTeam}
+          cards={cards}
+          onOpenSession={onOpenSession}
+          keys={keys ?? ownKeys}
+        />
       )}
       {teams.length === 0 ? (
         <p className="text-xs text-hud-dim">No teams yet.</p>

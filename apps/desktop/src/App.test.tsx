@@ -715,7 +715,7 @@ describe("App", () => {
       const focus = await teams.findByRole("button", { name: "focus team t2" });
       expect(teams.getByText("detail")).toBeTruthy();
       fireEvent.click(focus);
-      expect(teams.getByText("checking changes")).toBeTruthy();
+      expect(teams.getAllByText("checking changes").length).toBeGreaterThan(0);
       const draft = teams.getByRole<HTMLTextAreaElement>("textbox", { name: "team goal" });
       fireEvent.change(draft, { target: { value: "draft goal" } });
       expect(timelineFetcher).not.toHaveBeenCalled();
@@ -731,7 +731,7 @@ describe("App", () => {
       expect(screen.getByRole("region", { name: "session r1" })).toBeTruthy();
       fireEvent.click(teams.getByRole("button", { name: "zoom in" }));
       expect(focus.getAttribute("aria-pressed")).toBe("true");
-      expect(teams.getByText("checking changes")).toBeTruthy();
+      expect(teams.getAllByText("checking changes").length).toBeGreaterThan(0);
 
       fireEvent.click(screen.getByRole("button", { name: "close session" }));
       expect(screen.queryByRole("region", { name: "session r1" })).toBeNull();
@@ -751,5 +751,80 @@ describe("App", () => {
     fireEvent.keyDown(window, { key: "-" });
     expect(screen.getByText("overview")).toBeTruthy();
     expect(localStorage.getItem("rook.teamsZoom")).toBe("0");
+  });
+
+  it("walks the team graph with the keys and opens the highlighted agent with Enter", async () => {
+    const team = {
+      id: "t1",
+      goal: "add subtract",
+      profile: "balanced",
+      reason: "default",
+      status: "running" as const,
+      detail: null,
+      worktree: "/worktree",
+      roles: [],
+      stages: [
+        {
+          role: "orchestrator" as const,
+          agent: "claude",
+          model: null,
+          sessionId: "o1",
+          state: "done" as const,
+          round: 0,
+        },
+        {
+          role: "coder" as const,
+          agent: "claude",
+          model: null,
+          sessionId: "c1",
+          state: "running" as const,
+          round: 0,
+        },
+      ],
+      steps: [
+        { role: "coder" as const, task: "add subtract" },
+        { role: "tester" as const, task: "test it" },
+      ],
+      plannedBy: "orchestrator" as const,
+      planNote: null,
+      followUps: [],
+    };
+    const list = vi.spyOn(tauriTeams, "list").mockResolvedValue([team]);
+    try {
+      const timelineFetcher = vi.fn(async () => ({ events: [], nextBefore: null }));
+      render(
+        <App
+          start={async (store) => {
+            store.push({
+              type: "snapshot",
+              cards: [card("o1"), card("c1", { step: "editing math.rs" })],
+              seq: 1,
+              version: null,
+            });
+            store.flush();
+          }}
+          plansFetcher={noPlans}
+          timelineFetcher={timelineFetcher}
+        />,
+      );
+      expect(await screen.findByRole("region", { name: "team graph" })).toBeTruthy();
+      // Ctrl-w w: the main region takes the keys, where the graph starts on the running coder.
+      fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+      fireEvent.keyDown(window, { key: "w" });
+      const current = () =>
+        screen.getAllByRole("button").find((b) => b.getAttribute("aria-current") === "step");
+      expect(current()?.getAttribute("aria-label")).toBe("coder running");
+      fireEvent.keyDown(window, { key: "j" });
+      expect(current()?.getAttribute("aria-label")).toBe("tester waiting");
+      fireEvent.keyDown(window, { key: "k" });
+      expect(current()?.getAttribute("aria-label")).toBe("coder running");
+      // Enter opens the highlighted agent's session, with the graph still on screen.
+      (document.activeElement as HTMLElement | null)?.blur();
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(await screen.findByRole("region", { name: "session c1" })).toBeTruthy();
+      expect(screen.getByRole("region", { name: "team graph" })).toBeTruthy();
+    } finally {
+      list.mockRestore();
+    }
   });
 });
