@@ -532,20 +532,49 @@ async fn reviewer_comments_send_the_work_back_until_none_is_open() {
         "first.jsonl",
         "math.txt:1 no subtract\nVERDICT: COMMENTS",
     );
-    let second = codex_reply(&e, "second.jsonl", "all fixed\nVERDICT: APPROVED");
+    let second = codex_reply(
+        &e,
+        "second.jsonl",
+        "math.txt:2 missing edge case\nVERDICT: COMMENTS",
+    );
+    let approved = codex_reply(&e, "approved.jsonl", "all fixed\nVERDICT: APPROVED");
+    let release = e.root.join("release-review");
     let count = e.root.join("reviews");
     fake(
         &e.bin,
         "codex",
         &format!(
-            "echo x >> '{count}'\nif [ \"$(wc -l < '{count}')\" -le 1 ]; then cat '{first}'; else cat '{second}'; fi",
+            r#"echo x >> '{count}'
+case "$(wc -l < '{count}' | tr -d ' ')" in
+    1) cat '{first}' ;;
+    2) cat '{second}' ;;
+    *) while [ ! -f '{release}' ]; do sleep 0.05; done
+       cat '{approved}' ;;
+esac"#,
             count = count.display(),
             first = first.display(),
-            second = second.display()
+            second = second.display(),
+            approved = approved.display(),
+            release = release.display(),
         ),
     );
     let t = teams(&e, roles("codex"));
     let started = t.start(request(&e)).await.unwrap();
+    let awaiting_review = wait_until(&t, &started.id, |team| {
+        team.status != TeamStatus::Running
+            || team
+                .stages
+                .iter()
+                .filter(|s| s.role == Role::Reviewer)
+                .count()
+                == 3
+    });
+    std::fs::write(&release, "").unwrap();
+    assert_eq!(awaiting_review.status, TeamStatus::Running);
+    let review = awaiting_review.stages.last().unwrap();
+    assert_eq!(review.role, Role::Reviewer);
+    assert_eq!(review.state, rookd::teams::StageState::Running);
+
     let done = settled(&t, &started.id).await;
     assert_eq!(done.status, TeamStatus::Done, "{done:?}");
     let ran: Vec<(Role, &str, u32)> = done
@@ -563,12 +592,15 @@ async fn reviewer_comments_send_the_work_back_until_none_is_open() {
             (Role::Coder, "claude", 0),
             (Role::Tester, "claude", 0),
             (Role::Reviewer, "codex", 0),
+            (Role::Coder, "claude", 0),
+            (Role::Tester, "claude", 0),
+            (Role::Reviewer, "codex", 0),
         ]
     );
     assert_eq!(done.steps.len(), 3, "the plan itself does not change");
 
     let calls = calls(&e);
-    assert_eq!(calls.len(), 5, "{calls:?}");
+    assert_eq!(calls.len(), 7, "{calls:?}");
     let fix = &calls[3];
     assert!(fix.contains("You are the coder"));
     assert!(fix.contains("Fix every one"), "{fix}");
@@ -579,6 +611,41 @@ async fn reviewer_comments_send_the_work_back_until_none_is_open() {
     assert!(calls[4].contains("You are the tester"));
     assert!(calls[4].contains("From the coder:"));
     assert!(calls[4].contains("Files you may touch: test files only"));
+    assert!(
+        calls[5].contains("From the reviewer:\nmath.txt:2 missing edge case"),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_verdict_does_not_clear_open_review_comments() {
+    let e = env();
+    orchestrating_claude(
+        &e,
+        r#"{"steps":[{"role":"coder","task":"write subtract"},{"role":"reviewer","task":"review it"}]}"#,
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
+    );
+    let comments = codex_reply(
+        &e,
+        "comments.jsonl",
+        "math.txt:1 no subtract\nVERDICT: COMMENTS",
+    );
+    let no_verdict = codex_reply(&e, "no-verdict.jsonl", "I did not finish checking the fix.");
+    let reviewed = e.root.join("reviewed");
+    fake(
+        &e.bin,
+        "codex",
+        &format!(
+            "if [ -f '{reviewed}' ]; then cat '{no_verdict}'; else touch '{reviewed}'; cat '{comments}'; fi",
+            reviewed = reviewed.display(),
+            comments = comments.display(),
+            no_verdict = no_verdict.display(),
+        ),
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let end = settled(&t, &started.id).await;
+    assert_ne!(end.status, TeamStatus::Done, "{end:?}");
 }
 
 // A reviewer that never approves does not loop forever: after the most revisions the team fails.

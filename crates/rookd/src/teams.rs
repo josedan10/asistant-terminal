@@ -1444,15 +1444,42 @@ mod tests {
             assert!(p.contains("Your goal: "));
             assert!(p.contains("Your responsibilities: "));
         }
-        let files = |role| {
-            let p = stage_prompt(role, "g", None, None, &[]);
-            let from = p.find("Files you may touch: ").unwrap();
-            p[from..].lines().next().unwrap().to_string()
-        };
-        assert!(files(Role::Planner).contains("none"));
-        assert!(files(Role::Reviewer).contains("none"));
-        assert!(files(Role::Coder).contains("the plan or your task names"));
-        assert!(files(Role::Tester).contains("test files only"));
+        for (role, files, goal, duty) in [
+            (
+                Role::Planner,
+                "none",
+                "a plan the coder can follow",
+                "Name the exact files to change",
+            ),
+            (
+                Role::Coder,
+                "the files the plan or your task names",
+                "the goal done in the code, and every review comment answered",
+                "Fix each open review comment",
+            ),
+            (
+                Role::Tester,
+                "test files only",
+                "the change is covered by tests",
+                "Never change behaviour to make a test pass",
+            ),
+            (
+                Role::Reviewer,
+                "none",
+                "a change with no open comment left",
+                "List each comment with its file and line",
+            ),
+        ] {
+            let prompt = stage_prompt(role, "add subtract", None, None, &[]);
+            let (brief, _) = prompt.split_once("\nGoal:\n").unwrap();
+            assert!(brief.contains(&format!("Files you may touch: {files}")));
+            assert!(brief.contains(&format!("Your goal: {goal}")));
+            let (_, responsibilities) = brief.split_once("Your responsibilities: ").unwrap();
+            assert!(
+                responsibilities.contains(duty),
+                "{role:?}: {responsibilities}"
+            );
+        }
         let orchestrator = orchestrator_prompt("g", None);
         assert!(!orchestrator.contains("Files you may touch"));
     }
