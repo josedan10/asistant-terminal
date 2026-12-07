@@ -149,10 +149,91 @@ pub fn truncate(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
+/// A tool's name as Claude Code calls it, so every agent's actions read alike in the timeline
+/// and on the board: Grok's `run_terminal_command`, Codex's `shell` and Antigravity's
+/// `run_command` are all `Bash`. Another tool's `snake_case` name becomes `PascalCase`; MCP tools
+/// (`mcp__server__tool`) and names that are not `snake_case` stay as they are. Display only:
+/// policy rules match the agent's own name, on its permission asks.
+pub fn tool_display_name(name: &str) -> String {
+    let known = match name {
+        "shell"
+        | "bash"
+        | "run_terminal_command"
+        | "run_terminal_cmd"
+        | "run_command"
+        | "run_shell_command"
+        | "command_execution" => "Bash",
+        "read_file" | "view_file" | "read_many_files" => "Read",
+        "write_file" | "write_to_file" | "create_file" => "Write",
+        "edit"
+        | "edit_file"
+        | "replace"
+        | "search_replace"
+        | "str_replace"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "apply_patch"
+        | "file_change" => "Edit",
+        "grep" | "grep_search" | "search_file_content" | "codebase_search" => "Grep",
+        "glob" | "find_by_name" | "file_search" => "Glob",
+        "list_dir" | "list_directory" | "ls" => "LS",
+        "web_search" | "search_web" | "google_web_search" => "WebSearch",
+        "web_fetch" | "fetch" | "read_url_content" => "WebFetch",
+        "spawn_subagent" | "invoke_subagent" | "task" => "Task",
+        "todo_write" | "write_todos" | "update_plan" => "TodoWrite",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.to_string();
+    }
+    let snake = !name.is_empty()
+        && !name.starts_with("mcp__")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !snake {
+        return name.to_string();
+    }
+    name.split('_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn tool_names_read_like_claudes() {
+        for (agent_name, shown) in [
+            ("run_terminal_command", "Bash"),
+            ("shell", "Bash"),
+            ("run_command", "Bash"),
+            ("read_file", "Read"),
+            ("grep", "Grep"),
+            ("grep_search", "Grep"),
+            ("edit", "Edit"),
+            ("write_to_file", "Write"),
+            ("find_by_name", "Glob"),
+            ("web_search", "WebSearch"),
+            ("read_url_content", "WebFetch"),
+            ("spawn_subagent", "Task"),
+            ("ask_permission", "AskPermission"),
+            ("mcp__rook__search", "mcp__rook__search"),
+            ("Read", "Read"),
+            ("Find function add", "Find function add"),
+            ("", ""),
+        ] {
+            assert_eq!(tool_display_name(agent_name), shown, "{agent_name}");
+        }
+    }
 
     #[test]
     fn supported_agents_are_unique() {

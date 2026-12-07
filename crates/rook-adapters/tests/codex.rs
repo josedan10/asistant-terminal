@@ -138,7 +138,7 @@ fn basic_tool_call_maps_items_usage_and_finish() {
     assert_eq!(
         calls,
         [
-            ("item_1", "shell", "/bin/zsh -lc 'head -n 1 README.md'"),
+            ("item_1", "Bash", "/bin/zsh -lc 'head -n 1 README.md'"),
             (
                 "item_2",
                 "mcp__engram__mem_session_summary",
@@ -181,7 +181,7 @@ fn basic_tool_call_maps_items_usage_and_finish() {
 fn failed_commands_and_tool_errors_are_not_ok() {
     let mut p = CodexParser::new(ctx());
     let failed = p.feed(r#"{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"false","exit_code":1,"status":"failed"}}"#);
-    assert!(matches!(&failed[0].kind, EventKind::ToolCall { name, .. } if name == "shell"));
+    assert!(matches!(&failed[0].kind, EventKind::ToolCall { name, .. } if name == "Bash"));
     assert!(matches!(
         &failed[1].kind,
         EventKind::ToolResult { ok: false, .. }
@@ -193,7 +193,7 @@ fn failed_commands_and_tool_errors_are_not_ok() {
     ));
     let edit = p.feed(r#"{"type":"item.completed","item":{"id":"i3","type":"file_change","changes":[{"path":"a.rs","kind":"update"},{"path":"b.rs","kind":"add"}],"status":"completed"}}"#);
     assert!(
-        matches!(&edit[0].kind, EventKind::ToolCall { name, summary, .. } if name == "edit" && summary == "a.rs, b.rs")
+        matches!(&edit[0].kind, EventKind::ToolCall { name, summary, .. } if name == "Edit" && summary == "a.rs, b.rs")
     );
     assert!(matches!(
         &edit[1].kind,

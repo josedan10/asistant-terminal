@@ -286,7 +286,7 @@ impl CodexParser {
         let (name, summary) = tool(item);
         vec![self.root(EventKind::ToolCall {
             id: id.to_string(),
-            name,
+            name: crate::tool_display_name(&name),
             summary,
         })]
     }

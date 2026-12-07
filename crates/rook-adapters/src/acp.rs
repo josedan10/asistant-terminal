@@ -425,7 +425,7 @@ impl AcpClient {
                 session,
                 EventKind::ToolCall {
                     id: id.clone(),
-                    name: tool_name(u),
+                    name: crate::tool_display_name(&tool_name(u)),
                     summary: summary(u.get("rawInput")),
                 },
             ));
