@@ -40,6 +40,12 @@ describe("parseTeam", () => {
     expect(t?.roles).toEqual([]);
   });
 
+  it("reads the messages waiting for the orchestrator, and none from an older daemon", () => {
+    const t = parseTeam({ ...team, queued: ["use a bigint", 7, "add tests"] });
+    expect(t?.queued).toEqual(["use a bigint", "add tests"]);
+    expect(parseTeam(team)?.queued).toEqual([]);
+  });
+
   it("parses a list and skips what is not a team", () => {
     expect(parseTeams([team, 3, null]).map((t) => t.id)).toEqual(["t1"]);
     expect(parseTeams({})).toEqual([]);

@@ -298,7 +298,8 @@ async fn teams_stop(team_id: String) -> Result<serde_json::Value, String> {
     oneshot("teams.stop", serde_json::json!({ "teamId": team_id })).await
 }
 
-/// Give a team that has ended another goal, in its worktree (`teams.followUp`).
+/// Message a team (`teams.followUp`): an ended team starts a new round on it, a working team
+/// queues it for its orchestrator.
 #[tauri::command]
 async fn teams_follow_up(team_id: String, goal: String) -> Result<serde_json::Value, String> {
     oneshot(
