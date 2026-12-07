@@ -266,6 +266,16 @@ async fn teams_stop(team_id: String) -> Result<serde_json::Value, String> {
     oneshot("teams.stop", serde_json::json!({ "teamId": team_id })).await
 }
 
+/// Give a team that has ended another goal, in its worktree (`teams.followUp`).
+#[tauri::command]
+async fn teams_follow_up(team_id: String, goal: String) -> Result<serde_json::Value, String> {
+    oneshot(
+        "teams.followUp",
+        serde_json::json!({ "teamId": team_id, "goal": goal }),
+    )
+    .await
+}
+
 /// Re-read an agent's plan usage now (`usage.refresh`): Claude makes one tiny request, Codex
 /// reads its own log.
 #[tauri::command]
@@ -592,6 +602,7 @@ pub fn run() {
             teams_start,
             teams_set_role,
             teams_stop,
+            teams_follow_up,
             worktrees_list,
             directories_status,
             usage_refresh,

@@ -994,6 +994,34 @@ async fn teams_plan_previews_the_routing_and_bad_input_is_refused() {
         ),
         -32602
     );
+    // A follow-up needs a goal, and a team that exists.
+    assert_eq!(
+        code(
+            &h.call("teams.followUp", json!({ "teamId": "t1", "goal": " " }))
+                .await
+        ),
+        -32602
+    );
+    assert_eq!(
+        code(
+            &h.call(
+                "teams.followUp",
+                json!({ "teamId": "t1", "goal": "x".repeat(4_001) })
+            )
+            .await
+        ),
+        -32602
+    );
+    assert_eq!(
+        code(
+            &h.call(
+                "teams.followUp",
+                json!({ "teamId": "t1", "goal": "open the pull request" })
+            )
+            .await
+        ),
+        -32016
+    );
     assert_eq!(h.call("teams.list", json!({})).await["result"], json!([]));
 }
 

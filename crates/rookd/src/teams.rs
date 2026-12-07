@@ -1,10 +1,15 @@
 //! Teams: one goal worked on by several agents in turn, in one isolated worktree.
 //!
-//! Rook plays the orchestrator. It routes each role (see [`crate::routing`]), starts a session for
-//! the chosen agent and model, and waits for it. Stages run in order: planner, coder, tester,
-//! reviewer. Only what a stage said (its summary) reaches the next one, never its transcript.
-//! Reviewers may run side by side; every other role runs one candidate, so two agents never write
-//! to the worktree at once.
+//! Rook routes each role (see [`crate::routing`]) and runs the orchestrator first: a read-only
+//! session that decides which roles the goal needs and the task of each one. A small goal (open
+//! the pull request, rename a function) gets one coder; a full feature gets the planner, coder,
+//! tester and reviewer. Only those stages run, in that order. When the orchestrator cannot plan
+//! (no candidate, it failed, or its reply is not a plan) every stage runs, as before.
+//!
+//! Only what a stage said (its summary) reaches the next one, never its transcript. Reviewers may
+//! run side by side; every other role runs one candidate, so two agents never write to the
+//! worktree at once. A team that has ended can take a follow-up goal: the orchestrator plans it
+//! again in the same worktree, with what the last round left.
 //!
 //! Team state lives in memory: a daemon restart ends a team's run, while the stage sessions it
 //! started stay on the board like any other session.
@@ -17,7 +22,7 @@ use std::time::Duration;
 
 use rook_adapters::codex::Sandbox;
 use rook_protocol::{EventKind, Role as Speaker, SessionState};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::bus::Bus;
@@ -26,7 +31,11 @@ use crate::sessions::{Adapter, Manager, SessionError, StartRequest};
 
 /// Longest handoff kept for the next stage's prompt (characters).
 pub const HANDOFF_MAX: usize = 2_000;
-/// The order of the pipeline. The orchestrator is Rook itself, so it has no stage.
+/// Longest task the orchestrator may give one role (characters).
+pub const TASK_MAX: usize = 1_000;
+/// Longest goal, for a team and for each follow-up (characters).
+pub const GOAL_MAX: usize = 4_000;
+/// The order of the pipeline. The orchestrator plans it and has no stage of its own in it.
 const STAGES: [Role; 4] = [Role::Planner, Role::Coder, Role::Tester, Role::Reviewer];
 
 #[derive(Debug)]
@@ -89,6 +98,28 @@ pub struct Stage {
     pub session_id: Option<String>,
     pub state: StageState,
     pub detail: Option<String>,
+    /// 0 for the team's goal, then 1, 2… for each follow-up.
+    pub round: u32,
+}
+
+/// One step of a round's plan: a stage role and the task it was given.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Step {
+    pub role: Role,
+    pub task: String,
+}
+
+/// Who decided the stages of the current round.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PlannedBy {
+    /// The orchestrator has not answered yet.
+    Pending,
+    /// The orchestrator chose the steps.
+    Orchestrator,
+    /// The orchestrator could not plan, so every stage runs; `planNote` says why.
+    Every,
 }
 
 /// Where a line of a team's plan came from.
@@ -125,8 +156,16 @@ pub struct Team {
     pub detail: Option<String>,
     pub worktree: PathBuf,
     pub stages: Vec<Stage>,
-    /// The plan for the stage roles. Fixed when the team starts; a role not yet started can change.
+    /// The plan for the stage roles. Routed when a round starts; a role not yet started can change.
+    /// Once the orchestrator has planned, only the roles it chose are left.
     pub roles: Vec<RoleLine>,
+    /// The current round's steps, in the order they run. Empty until it is planned.
+    pub steps: Vec<Step>,
+    pub planned_by: PlannedBy,
+    /// Why every stage runs, when the orchestrator could not plan.
+    pub plan_note: Option<String>,
+    /// Goals given after the first one, oldest first. The current round works on the last.
+    pub follow_ups: Vec<String>,
     pub created_at: u64,
 }
 
@@ -144,10 +183,23 @@ pub struct TeamRequest {
 struct Run {
     team: Mutex<Team>,
     stop: AtomicBool,
-    /// The plan as it was routed at the start, so clearing a choice can restore it.
-    routed: Vec<RoleLine>,
-    /// Roles whose stage has started. Taken under the team lock, so a choice cannot land after it.
+    /// The routing tags and the profile chosen at the start, so a follow-up is routed the same way.
+    tags: Vec<String>,
+    profile: String,
+    /// The plan as it was routed at the start of the round, so clearing a choice can restore it.
+    routed: Mutex<Vec<RoleLine>>,
+    /// Roles whose stage has started this round. Taken under the team lock, so a choice cannot
+    /// land after it.
     claimed: Mutex<BTreeSet<Role>>,
+    /// What the last round left: its goal and each stage's summary, for a follow-up.
+    last: Mutex<Option<Earlier>>,
+}
+
+/// A round that has ended, as the next one sees it: its goal and what each stage said.
+#[derive(Clone, Debug, Default)]
+pub struct Earlier {
+    pub goal: String,
+    pub handoffs: Vec<(Role, String)>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -170,9 +222,9 @@ fn instruction(role: Role) -> &'static str {
              a short plan: the files to change, the steps, and the risks. Do not edit files."
         }
         Role::Coder => {
-            "You are the coder for this goal. Implement it in this repository, following the plan \
-             where it fits; you have the last word on the implementation. Add or update tests for \
-             what you change. Reply with a short summary of what you changed and why."
+            "You are the coder for this goal. Do your task in this repository, following the plan \
+             where there is one; you have the last word on the implementation. When you change \
+             behaviour, add or update its tests. Reply with a short summary of what you did and why."
         }
         Role::Tester => {
             "You are the tester for this goal. Run the test suite, add the tests the change is \
@@ -183,18 +235,112 @@ fn instruction(role: Role) -> &'static str {
             "You are the reviewer for this goal. Review the change for security, correctness, \
              practices and performance. Reply with findings, most severe first. Do not edit files."
         }
-        Role::Orchestrator => "You are the orchestrator; there is no stage for you.",
+        Role::Orchestrator => {
+            "You are the orchestrator for this goal in this repository. Decide which roles the goal \
+             needs and give each one its task. The roles, in the order they run: planner (researches \
+             and plans, does not edit), coder (changes the code and runs git), tester (runs and adds \
+             tests), reviewer (reviews the change, does not edit). Choose only the roles the goal \
+             needs: a small or mechanical goal, such as a commit, a pull request or a rename, needs \
+             only the coder; a new feature needs all four. Do not edit files. Reply with only this \
+             JSON, no other text: {\"steps\":[{\"role\":\"coder\",\"task\":\"what the coder does\"}]}"
+        }
     }
 }
 
-/// The prompt of one stage: its instruction, the goal, and the summaries of the stages before.
-pub fn stage_prompt(role: Role, goal: &str, handoffs: &[(Role, String)]) -> String {
+fn short(text: &str) -> String {
+    text.chars().take(HANDOFF_MAX).collect()
+}
+
+/// What an earlier round left, as a prompt section.
+fn earlier_section(earlier: Option<&Earlier>) -> String {
+    let Some(e) = earlier else {
+        return String::new();
+    };
+    let mut out = format!(
+        "\n\nEarlier on this team (same worktree):\nGoal: {}",
+        e.goal
+    );
+    for (from, text) in &e.handoffs {
+        out.push_str(&format!("\nThe {} said: {}", from.name(), short(text)));
+    }
+    out
+}
+
+/// The orchestrator's prompt: its instruction, the goal, and what an earlier round left.
+pub fn orchestrator_prompt(goal: &str, earlier: Option<&Earlier>) -> String {
+    format!(
+        "{}\n\nGoal:\n{goal}{}",
+        instruction(Role::Orchestrator),
+        earlier_section(earlier)
+    )
+}
+
+/// The prompt of one stage: its instruction, the goal, the task the orchestrator gave it (if
+/// any), what an earlier round left, and the summaries of the stages before it this round.
+pub fn stage_prompt(
+    role: Role,
+    goal: &str,
+    task: Option<&str>,
+    earlier: Option<&Earlier>,
+    handoffs: &[(Role, String)],
+) -> String {
     let mut prompt = format!("{}\n\nGoal:\n{goal}", instruction(role));
+    if let Some(task) = task {
+        prompt.push_str(&format!("\n\nYour task:\n{task}"));
+    }
+    prompt.push_str(&earlier_section(earlier));
     for (from, text) in handoffs {
-        let short: String = text.chars().take(HANDOFF_MAX).collect();
-        prompt.push_str(&format!("\n\nFrom the {}:\n{short}", from.name()));
+        prompt.push_str(&format!("\n\nFrom the {}:\n{}", from.name(), short(text)));
     }
     prompt
+}
+
+/// The steps in an orchestrator's reply: JSON `{"steps":[{"role","task"}]}`, possibly wrapped in
+/// prose or a code fence. Each stage role at most once, each with a task; they run in pipeline
+/// order whatever order they came in.
+pub fn parse_steps(reply: &str) -> Result<Vec<Step>, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply {
+        steps: Vec<Step>,
+    }
+    let (Some(from), Some(to)) = (reply.find('{'), reply.rfind('}')) else {
+        return Err("the reply has no JSON".into());
+    };
+    if to < from {
+        return Err("the reply has no JSON".into());
+    }
+    let parsed: Reply = serde_json::from_str(&reply[from..=to])
+        .map_err(|e| format!("the reply is not a plan ({e})"))?;
+    if parsed.steps.is_empty() {
+        return Err("the plan has no steps".into());
+    }
+    let mut seen = BTreeSet::new();
+    let mut steps = Vec::new();
+    for step in parsed.steps {
+        if !STAGES.contains(&step.role) {
+            return Err(format!("{} is not a stage role", step.role.name()));
+        }
+        if !seen.insert(step.role) {
+            return Err(format!("the {} appears twice", step.role.name()));
+        }
+        let task = step.task.trim();
+        if task.is_empty() {
+            return Err(format!("the {} has no task", step.role.name()));
+        }
+        if task.chars().count() > TASK_MAX {
+            return Err(format!(
+                "the {}'s task is longer than {TASK_MAX} characters",
+                step.role.name()
+            ));
+        }
+        steps.push(Step {
+            role: step.role,
+            task: task.to_string(),
+        });
+    }
+    steps.sort_by_key(|s| STAGES.iter().position(|r| *r == s.role));
+    Ok(steps)
 }
 
 /// The structured adapter an agent runs through, or why there is none yet.
@@ -370,18 +516,86 @@ impl Teams {
             worktree: entry.path.clone(),
             stages: Vec::new(),
             roles: routed.clone(),
+            steps: Vec::new(),
+            planned_by: PlannedBy::Pending,
+            plan_note: None,
+            follow_ups: Vec::new(),
             created_at: crate::sessions::now_ms(),
         };
         let run = Arc::new(Run {
             team: Mutex::new(team.clone()),
             stop: AtomicBool::new(false),
-            routed,
+            tags,
+            profile: resolution.profile.clone(),
+            routed: Mutex::new(routed),
             claimed: Mutex::new(BTreeSet::new()),
+            last: Mutex::new(None),
         });
         locked(&self.runs).insert(id, run.clone());
         let plan = Plan {
             goal: req.goal,
             worktree: entry.path,
+            orchestrator: orchestrator_of(&resolution),
+            round: 0,
+            earlier: None,
+        };
+        tokio::spawn(self.clone().drive(run, plan));
+        Ok(team)
+    }
+
+    /// Give a team that has ended another goal, in the same worktree: the roles are routed again
+    /// with the team's profile, and the orchestrator plans the goal knowing what the last round
+    /// left. Refused while the team still works or waits for a role.
+    pub async fn follow_up(self: &Arc<Self>, id: &str, goal: String) -> Result<Team, TeamError> {
+        let run = self.run(id)?;
+        if !matches!(
+            locked(&run.team).status,
+            TeamStatus::Done | TeamStatus::Failed | TeamStatus::Stopped
+        ) {
+            return Err(TeamError::Invalid(
+                "the team is still working; stop it or wait for it to end".into(),
+            ));
+        }
+        let cfg = self.config()?;
+        let capacity = self.capacity().await?;
+        let resolution = routing::resolve_profile(
+            &cfg,
+            &run.profile,
+            "follow-up on this team",
+            &run.tags,
+            &capacity,
+        )?;
+        let routed = plan_lines(&resolution);
+        let (team, round) = {
+            let mut team = locked(&run.team);
+            let mut claimed = locked(&run.claimed);
+            // Checked again under the lock: two follow-ups at once start one round.
+            if !matches!(
+                team.status,
+                TeamStatus::Done | TeamStatus::Failed | TeamStatus::Stopped
+            ) {
+                return Err(TeamError::Invalid(
+                    "the team is still working; stop it or wait for it to end".into(),
+                ));
+            }
+            claimed.clear();
+            *locked(&run.routed) = routed.clone();
+            run.stop.store(false, Ordering::SeqCst);
+            team.status = TeamStatus::Running;
+            team.detail = None;
+            team.roles = routed;
+            team.steps = Vec::new();
+            team.planned_by = PlannedBy::Pending;
+            team.plan_note = None;
+            team.follow_ups.push(goal.clone());
+            (team.clone(), team.follow_ups.len() as u32)
+        };
+        let plan = Plan {
+            goal,
+            worktree: team.worktree.clone(),
+            orchestrator: orchestrator_of(&resolution),
+            round,
+            earlier: locked(&run.last).clone(),
         };
         tokio::spawn(self.clone().drive(run, plan));
         Ok(team)
@@ -424,8 +638,7 @@ impl Teams {
                     reason: None,
                 }]
             }
-            None => run
-                .routed
+            None => locked(&run.routed)
                 .iter()
                 .filter(|l| l.role == role)
                 .cloned()
@@ -436,6 +649,12 @@ impl Teams {
         let claimed = locked(&run.claimed);
         if !matches!(team.status, TeamStatus::Running | TeamStatus::Deferred) {
             return Err(TeamError::Invalid("the team has ended".into()));
+        }
+        if team.planned_by != PlannedBy::Pending && !team.steps.iter().any(|s| s.role == role) {
+            return Err(TeamError::Invalid(format!(
+                "the {} is not in this round's plan",
+                role.name()
+            )));
         }
         if claimed.contains(&role) {
             return Err(TeamError::Invalid(format!(
@@ -468,9 +687,20 @@ impl Teams {
 
     async fn drive(self: Arc<Self>, run: Arc<Run>, plan: Plan) {
         let mut handoffs: Vec<(Role, String)> = Vec::new();
-        for role in STAGES {
+        let end = |handoffs: Vec<(Role, String)>, status, detail| {
+            *locked(&run.last) = Some(Earlier {
+                goal: plan.goal.clone(),
+                handoffs,
+            });
+            finish(&run, status, detail);
+        };
+        let Some(steps) = self.decide(&run, &plan).await else {
+            return end(handoffs, TeamStatus::Stopped, None);
+        };
+        for step in steps {
+            let role = step.role;
             let Some(lines) = self.wait_for_picks(&run, role).await else {
-                return finish(&run, TeamStatus::Stopped, None);
+                return end(handoffs, TeamStatus::Stopped, None);
             };
             // Reviewers may run side by side; every other role runs its first candidate only.
             let picks: Vec<Candidate> = lines
@@ -487,16 +717,25 @@ impl Teams {
             } else {
                 picks.into_iter().take(1).collect()
             };
-            let prompt = stage_prompt(role, &plan.goal, &handoffs);
+            let prompt = stage_prompt(
+                role,
+                &plan.goal,
+                step.task.as_deref(),
+                plan.earlier.as_ref(),
+                &handoffs,
+            );
             let mut set = JoinSet::new();
             for pick in picks {
-                let (me, run, prompt) = (self.clone(), run.clone(), prompt.clone());
-                let (worktree, goal) = (plan.worktree.clone(), plan.goal.clone());
-                set.spawn(async move {
-                    let task = format!("{}: {goal}", role.name());
-                    me.run_stage(&run, role, &pick, prompt, &worktree, task)
-                        .await
-                });
+                let (me, run) = (self.clone(), run.clone());
+                let slot = Slot {
+                    role,
+                    pick,
+                    prompt: prompt.clone(),
+                    worktree: plan.worktree.clone(),
+                    task: format!("{}: {}", role.name(), plan.goal),
+                    round: plan.round,
+                };
+                set.spawn(async move { me.run_stage(&run, slot).await });
             }
             let mut outcomes = Vec::new();
             while let Some(joined) = set.join_next().await {
@@ -515,7 +754,7 @@ impl Teams {
                 };
                 let detail = (status == TeamStatus::Failed)
                     .then(|| format!("the {} stage failed", role.name()));
-                return finish(&run, status, detail);
+                return end(handoffs, status, detail);
             }
             let summary = outcomes
                 .iter()
@@ -524,7 +763,79 @@ impl Teams {
                 .join("\n\n");
             handoffs.push((role, summary));
         }
-        finish(&run, TeamStatus::Done, None);
+        end(handoffs, TeamStatus::Done, None);
+    }
+
+    /// The round's steps: the orchestrator's plan, or every stage (without a task) when it cannot
+    /// plan. The plan is written to the team, and role lines it left out are dropped. `None` when
+    /// the team is stopped meanwhile.
+    async fn decide(&self, run: &Run, plan: &Plan) -> Option<Vec<Planned>> {
+        let every = |why: String| {
+            let steps = STAGES
+                .iter()
+                .map(|r| Planned {
+                    role: *r,
+                    task: None,
+                })
+                .collect::<Vec<_>>();
+            (
+                steps,
+                PlannedBy::Every,
+                Some(format!("{why}; every stage runs")),
+            )
+        };
+        let (steps, by, note) = match &plan.orchestrator {
+            Err(why) => every(why.clone()),
+            Ok(pick) => {
+                if run.stop.load(Ordering::SeqCst) {
+                    return None;
+                }
+                let prompt = orchestrator_prompt(&plan.goal, plan.earlier.as_ref());
+                let task = format!("orchestrator: {}", plan.goal);
+                let slot = Slot {
+                    role: Role::Orchestrator,
+                    pick: pick.clone(),
+                    prompt,
+                    worktree: plan.worktree.clone(),
+                    task,
+                    round: plan.round,
+                };
+                let outcome = self.run_stage(run, slot).await;
+                match outcome.state {
+                    StageState::Stopped => return None,
+                    StageState::Failed | StageState::Running => {
+                        every("the orchestrator failed".into())
+                    }
+                    StageState::Done => match parse_steps(&outcome.summary) {
+                        Ok(steps) => (
+                            steps
+                                .into_iter()
+                                .map(|s| Planned {
+                                    role: s.role,
+                                    task: Some(s.task),
+                                })
+                                .collect(),
+                            PlannedBy::Orchestrator,
+                            None,
+                        ),
+                        Err(e) => every(format!("the orchestrator gave no plan ({e})")),
+                    },
+                }
+            }
+        };
+        let mut team = locked(&run.team);
+        team.planned_by = by;
+        team.plan_note = note;
+        team.steps = steps
+            .iter()
+            .map(|s| Step {
+                role: s.role,
+                task: s.task.clone().unwrap_or_default(),
+            })
+            .collect();
+        team.roles
+            .retain(|l| steps.iter().any(|s| s.role == l.role));
+        Some(steps)
     }
 
     /// The lines that take `role`, claimed for its stage. While none does the team is deferred and
@@ -569,15 +880,15 @@ impl Teams {
     }
 
     /// One stage's session: start it, wait for it to end, and read what it said.
-    async fn run_stage(
-        &self,
-        run: &Run,
-        role: Role,
-        pick: &Candidate,
-        prompt: String,
-        worktree: &Path,
-        task: String,
-    ) -> Outcome {
+    async fn run_stage(&self, run: &Run, slot: Slot) -> Outcome {
+        let Slot {
+            role,
+            pick,
+            prompt,
+            worktree,
+            task,
+            round,
+        } = slot;
         let index = {
             let mut team = locked(&run.team);
             team.stages.push(Stage {
@@ -587,6 +898,7 @@ impl Teams {
                 session_id: None,
                 state: StageState::Running,
                 detail: None,
+                round,
             });
             team.stages.len() - 1
         };
@@ -598,7 +910,7 @@ impl Teams {
                 summary: detail,
             }
         };
-        let request = match stage_request(role, pick, prompt, worktree, task) {
+        let request = match stage_request(role, &pick, prompt, &worktree, task) {
             Ok(r) => r,
             Err(e) => return fail(e),
         };
@@ -633,10 +945,44 @@ impl Teams {
     }
 }
 
-/// What the driver needs, fixed when the team starts.
+/// What the driver needs, fixed when a round starts.
 struct Plan {
     goal: String,
     worktree: PathBuf,
+    /// Who plans the round, or why no one can.
+    orchestrator: Result<Candidate, String>,
+    round: u32,
+    earlier: Option<Earlier>,
+}
+
+/// Everything one stage's session needs to start: who runs it, with what prompt, where, and for
+/// which round.
+struct Slot {
+    role: Role,
+    pick: Candidate,
+    prompt: String,
+    worktree: PathBuf,
+    task: String,
+    round: u32,
+}
+
+/// A step as the driver runs it: no task when every stage runs without a plan.
+struct Planned {
+    role: Role,
+    task: Option<String>,
+}
+
+/// The orchestrator a resolution picked, or why there is none that can run.
+fn orchestrator_of(resolution: &Resolution) -> Result<Candidate, String> {
+    let Some(assignment) = resolution.roles.get(&Role::Orchestrator) else {
+        return Err("the profile has no orchestrator".into());
+    };
+    let Some(pick) = assignment.picks.first() else {
+        return Err("no orchestrator candidate can take this now".into());
+    };
+    adapter_for(&pick.agent)
+        .map_err(|e| format!("the orchestrator cannot run ({e})"))
+        .map(|_| pick.clone())
 }
 
 /// The plan a resolution gives the stage roles: a line per agent that takes a role, or one line
@@ -703,18 +1049,99 @@ mod tests {
     #[test]
     fn a_stage_prompt_carries_the_goal_and_only_the_summaries_before_it() {
         let handoffs = vec![(Role::Planner, "edit src/math.ts".to_string())];
-        let p = stage_prompt(Role::Coder, "add subtract", &handoffs);
+        let p = stage_prompt(Role::Coder, "add subtract", None, None, &handoffs);
         assert!(p.starts_with("You are the coder"));
         assert!(p.contains("Goal:\nadd subtract"));
         assert!(p.contains("From the planner:\nedit src/math.ts"));
+        assert!(!p.contains("Your task"), "no task without a plan");
         assert!(!p.contains("reviewer"), "a stage never sees later stages");
+    }
+
+    #[test]
+    fn a_stage_prompt_carries_its_task_and_the_earlier_round() {
+        let earlier = Earlier {
+            goal: "add subtract".into(),
+            handoffs: vec![(Role::Coder, "added subtract in math.ts".into())],
+        };
+        let p = stage_prompt(
+            Role::Coder,
+            "open the pull request",
+            Some("push the branch and open a PR"),
+            Some(&earlier),
+            &[],
+        );
+        assert!(p.contains("Goal:\nopen the pull request"));
+        assert!(p.contains("Your task:\npush the branch and open a PR"));
+        assert!(p.contains("Earlier on this team (same worktree):\nGoal: add subtract"));
+        assert!(p.contains("The coder said: added subtract in math.ts"));
+    }
+
+    #[test]
+    fn the_orchestrator_prompt_asks_for_json_steps() {
+        let p = orchestrator_prompt("open the pull request", None);
+        assert!(p.starts_with("You are the orchestrator"));
+        assert!(p.contains(r#"{"steps":[{"role":"coder","task":"#));
+        assert!(p.contains("Goal:\nopen the pull request"));
+        assert!(!p.contains("Earlier on this team"));
     }
 
     #[test]
     fn a_long_handoff_is_cut_to_the_limit() {
         let long = "x".repeat(HANDOFF_MAX + 500);
-        let p = stage_prompt(Role::Tester, "g", &[(Role::Coder, long)]);
+        let p = stage_prompt(Role::Tester, "g", None, None, &[(Role::Coder, long)]);
         assert_eq!(p.matches('x').count(), HANDOFF_MAX);
+    }
+
+    #[test]
+    fn the_orchestrators_steps_are_read_from_its_reply_in_pipeline_order() {
+        let reply = "Here is the plan:\n```json\n{\"steps\":[\
+            {\"role\":\"reviewer\",\"task\":\"check it\"},\
+            {\"role\":\"coder\",\"task\":\"  open the PR  \"}]}\n```";
+        let steps = parse_steps(reply).unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                Step {
+                    role: Role::Coder,
+                    task: "open the PR".into()
+                },
+                Step {
+                    role: Role::Reviewer,
+                    task: "check it".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reply_that_is_not_a_good_plan_is_refused() {
+        let err = |r: &str| parse_steps(r).unwrap_err();
+        assert_eq!(err("I would use the coder."), "the reply has no JSON");
+        assert_eq!(err("} {"), "the reply has no JSON");
+        assert!(err("{nope}").starts_with("the reply is not a plan"));
+        assert_eq!(err(r#"{"steps":[]}"#), "the plan has no steps");
+        assert!(err(r#"{"steps":[{"role":"pilot","task":"t"}]}"#).starts_with("the reply is not"));
+        assert_eq!(
+            err(r#"{"steps":[{"role":"orchestrator","task":"t"}]}"#),
+            "orchestrator is not a stage role"
+        );
+        assert_eq!(
+            err(r#"{"steps":[{"role":"coder","task":"a"},{"role":"coder","task":"b"}]}"#),
+            "the coder appears twice"
+        );
+        assert_eq!(
+            err(r#"{"steps":[{"role":"tester","task":"  "}]}"#),
+            "the tester has no task"
+        );
+        let long = format!(
+            r#"{{"steps":[{{"role":"coder","task":"{}"}}]}}"#,
+            "x".repeat(TASK_MAX + 1)
+        );
+        assert!(err(&long).contains("longer than 1000"));
+        assert!(
+            err(r#"{"steps":[{"role":"coder","task":"t","shell":"rm"}]}"#)
+                .starts_with("the reply is not a plan")
+        );
     }
 
     #[test]
