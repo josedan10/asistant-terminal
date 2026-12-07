@@ -18,6 +18,25 @@ user's **cloud subscriptions**, with ordered fallbacks for when a plan window ru
 | Tester       | Plans test cases, writes and runs tests, checks that everything works.                          |
 | Reviewer     | Reviews for security vulnerabilities, coding practices, optimization and performance.           |
 
+## What each stage is told
+
+`rookd` gives every stage the same block before the goal: the four roles above with their standing jobs
+(the planner researches and does not edit; the coder implements and has the last word; the tester runs and
+adds tests and never changes behaviour to make one pass; the reviewer reviews and does not edit). Under it
+the stage reads its own files, goal and responsibilities:
+
+| Role     | Files it may touch                                     | Goal                                         |
+| -------- | ------------------------------------------------------ | -------------------------------------------- |
+| Planner  | none (read-only)                                       | a plan the coder can follow                  |
+| Coder    | the files the plan or its task names, plus their tests | the goal done, every review comment answered |
+| Reviewer | none (read-only)                                       | no open comment left                         |
+| Tester   | test files only                                        | the change covered by passing tests          |
+
+**Review loop.** The reviewer ends its reply with `VERDICT: APPROVED` or `VERDICT: COMMENTS`. On comments
+the work goes back to the same agents in order: the coder fixes, the tester updates the tests, the
+reviewer reviews again. This repeats until no comment is open; after 3 revisions the team fails instead of
+looping. The prompt text lives in `crates/rookd/src/teams.rs`; `just audit` checks only who may play a role.
+
 ## Subscriptions
 
 | Subscription         | Agent         | Plan window visible to Rook | Strength                                  |
