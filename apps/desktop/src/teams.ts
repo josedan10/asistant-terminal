@@ -76,6 +76,83 @@ export function plannedRoles(team: Team): StageRole[] {
 export const taskOf = (team: Team, role: StageRole): string | null =>
   team.steps.find((s) => s.role === role)?.task || null;
 
+/** One box in a team's graph: a session that ran or is running, or a planned step not started. */
+export interface GraphNode {
+  /** Position in the graph, unique: `${round}:${role}:${n}`. */
+  key: string;
+  round: number;
+  role: TeamRole;
+  agent: string | null;
+  model: string | null;
+  /** `waiting` is a planned step (or the orchestrator, while the team is planning) not started. */
+  state: Stage["state"] | "waiting";
+  sessionId: string | null;
+  task: string | null;
+}
+
+/**
+ * The team's graph in reading order: each round (its goal, then each follow-up) is a row of the
+ * orchestrator, then the stages that ran, then the planned steps still to start. The keys walk
+ * this list, so it is the order a person reads and the order the team runs.
+ */
+export function graphNodes(team: Team): GraphNode[] {
+  const nodes: GraphNode[] = [];
+  const current = currentRound(team);
+  for (let round = 0; round <= current; round++) {
+    const ran = team.stages.filter((s) => (s.round ?? 0) === round);
+    const onRound = round === current;
+    const line = (role: TeamRole) => team.roles.find((l) => l.role === role);
+    const at = (role: TeamRole, n: number, node: Omit<GraphNode, "key" | "round" | "role">) => {
+      nodes.push({ key: `${round}:${role}:${n}`, round, role, ...node });
+    };
+    const orchestratorRan = ran.some((s) => s.role === "orchestrator");
+    for (const [n, s] of ran.filter((s) => s.role === "orchestrator").entries()) {
+      at("orchestrator", n, {
+        agent: s.agent,
+        model: s.model,
+        state: s.state,
+        sessionId: s.sessionId,
+        task: null,
+      });
+    }
+    if (onRound && !orchestratorRan && team.plannedBy === "pending") {
+      const l = line("orchestrator");
+      at("orchestrator", 0, {
+        agent: l?.agent ?? null,
+        model: l?.model ?? null,
+        state: "waiting",
+        sessionId: null,
+        task: null,
+      });
+    }
+    for (const role of STAGE_ROLES) {
+      const stages = ran.filter((s) => s.role === role);
+      for (const [n, s] of stages.entries()) {
+        at(role, n, {
+          agent: s.agent,
+          model: s.model,
+          state: s.state,
+          sessionId: s.sessionId,
+          task: null,
+        });
+      }
+      const planned =
+        onRound && team.plannedBy !== "pending" && team.steps.some((s) => s.role === role);
+      if (planned && stages.length === 0) {
+        const l = line(role);
+        at(role, 0, {
+          agent: l?.agent ?? null,
+          model: l?.model ?? null,
+          state: "waiting",
+          sessionId: null,
+          task: taskOf(team, role),
+        });
+      }
+    }
+  }
+  return nodes;
+}
+
 export interface TeamsApi {
   list(): Promise<Team[]>;
   start(goal: string, cwd: string): Promise<Team>;

@@ -312,8 +312,8 @@ describe("TeamsPanel", () => {
         onOpenSession={open}
       />,
     );
-    expect(await screen.findByText("editing math.rs")).toBeTruthy();
-    expect(screen.getByText("12.3k in · 400 out")).toBeTruthy();
+    expect((await screen.findAllByText("editing math.rs")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("12.3k in · 400 out").length).toBeGreaterThan(0);
     expect(screen.getByText("2 approvals")).toBeTruthy();
     expect(screen.getAllByLabelText("stages")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Open coder session" }));
