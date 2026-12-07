@@ -1,5 +1,6 @@
 pub mod account;
 mod board;
+mod folders;
 mod images;
 mod oneshot;
 mod ready;
@@ -154,6 +155,32 @@ async fn terminal_start(cwd: String) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || oneshot::terminal(&socket, &cwd))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Choose a folder with the system picker, opening at `start` (the folder typed so far) when it
+/// exists. `None` when the person cancels.
+#[tauri::command]
+async fn folder_pick(
+    app: tauri::AppHandle,
+    start: Option<String>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut picker = app.dialog().file().set_title("Choose the project folder");
+        if let Some(dir) = folders::start_dir(start.as_deref(), folders::home()) {
+            picker = picker.set_directory(dir);
+        }
+        // Blocking is fine here: this is a worker thread, and the picker runs on the main one.
+        match picker.blocking_pick_folder() {
+            None => Ok(None),
+            Some(folder) => folder
+                .into_path()
+                .map(|p| Some(p.to_string_lossy().into_owned()))
+                .map_err(|e| e.to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Write pasted images under `<cwd>/.rook/attachments` and return their absolute paths.
@@ -574,6 +601,7 @@ pub fn run() {
     let started = std::time::Instant::now();
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Watcher::default())
         .manage(Terminals::default())
         .manage(Shared::new(account::Account::with_store(
@@ -627,6 +655,7 @@ pub fn run() {
             terminal_start,
             session_reply,
             images_save,
+            folder_pick,
             session_set_model,
             session_set_sandbox,
             session_set_assisted,
