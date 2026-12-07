@@ -802,6 +802,7 @@ describe("App", () => {
       plannedBy: "pending" as const,
       planNote: null,
       followUps: [],
+      queued: [],
     };
     const list = vi.spyOn(tauriTeams, "list").mockResolvedValue([
       team,
@@ -920,6 +921,7 @@ describe("App", () => {
       plannedBy: "orchestrator" as const,
       planNote: null,
       followUps: [],
+      queued: [],
     };
     const list = vi.spyOn(tauriTeams, "list").mockResolvedValue([team]);
     try {
