@@ -3,8 +3,12 @@ import {
   clampZoom,
   loadInteraction,
   loadPane,
+  loadSplit,
   loadZoom,
   PANE_DEFAULT,
+  SPLIT_DEFAULT,
+  SPLIT_MAX,
+  saveSplit,
   saveZoom,
 } from "./interaction.ts";
 
@@ -42,5 +46,26 @@ describe("zoom", () => {
     const set = vi.fn();
     saveZoom(7, { setItem: set });
     expect(set).toHaveBeenCalledWith("rook.teamsZoom", "1");
+  });
+});
+
+describe("split", () => {
+  it("defaults, clamps what was saved, and saves a clamped fraction", () => {
+    expect(loadSplit({ getItem: () => null })).toBe(SPLIT_DEFAULT);
+    expect(loadSplit({ getItem: () => "nope" })).toBe(SPLIT_DEFAULT);
+    expect(loadSplit({ getItem: () => "0.5" })).toBe(0.5);
+    expect(loadSplit({ getItem: () => "0" })).toBe(0);
+    expect(loadSplit({ getItem: () => "3" })).toBe(SPLIT_MAX);
+    expect(loadSplit({ getItem: () => "-1" })).toBe(0);
+    expect(
+      loadSplit({
+        getItem: () => {
+          throw new Error("no storage");
+        },
+      }),
+    ).toBe(SPLIT_DEFAULT);
+    const setItem = vi.fn();
+    saveSplit(0.333, { setItem });
+    expect(setItem).toHaveBeenCalledWith("rook.teamsSplit", "0.33");
   });
 });

@@ -71,3 +71,35 @@ export function loadZoom(storage: Pick<Storage, "getItem"> = localStorage): numb
 export function saveZoom(step: number, storage: Pick<Storage, "setItem"> = localStorage): void {
   storage.setItem(ZOOM_KEY, String(clampZoom(step)));
 }
+
+/**
+ * How much of the main region the teams take while a session is open over them, as a fraction of
+ * its height. 0 hides the teams, so the session gets all of it.
+ */
+export const SPLIT_DEFAULT = 0.35;
+export const SPLIT_MIN = 0;
+export const SPLIT_MAX = 0.8;
+
+export function clampSplit(fraction: number): number {
+  if (!Number.isFinite(fraction)) return SPLIT_DEFAULT;
+  return Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, Math.round(fraction * 100) / 100));
+}
+
+const SPLIT_KEY = "rook.teamsSplit";
+
+export function loadSplit(storage: Pick<Storage, "getItem"> = localStorage): number {
+  try {
+    const raw = storage.getItem(SPLIT_KEY);
+    if (raw === null || raw.trim() === "") return SPLIT_DEFAULT;
+    return clampSplit(Number(raw));
+  } catch {
+    return SPLIT_DEFAULT;
+  }
+}
+
+export function saveSplit(
+  fraction: number,
+  storage: Pick<Storage, "setItem"> = localStorage,
+): void {
+  storage.setItem(SPLIT_KEY, String(clampSplit(fraction)));
+}
