@@ -203,10 +203,13 @@ export function parseBlocks(src: string): Block[] {
 }
 
 const INLINE =
-  /(`+)([\s\S]*?[^`])\1(?!`)|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\w])__(?=\S)([\s\S]*?\S)__(?![\w])|~~(?=\S)([\s\S]*?\S)~~|\*(?=[^\s*])([\s\S]*?[^\s*])\*|(?<![\w])_(?=[^\s_])([\s\S]*?[^\s_])_(?![\w])|\[([^\]\n]+)\]\(\s*<?([^)\s>]+)>?\s*\)/g;
+  /(`+)([\s\S]*?[^`])\1(?!`)|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\w])__(?=\S)([\s\S]*?\S)__(?![\w])|~~(?=\S)([\s\S]*?\S)~~|\*(?=[^\s*])([\s\S]*?[^\s*])\*|(?<![\w])_(?=[^\s_])([\s\S]*?[^\s_])_(?![\w])|\[([^\]\n]+)\]\(\s*<?([^)\s>]+)>?\s*\)|(?<![\w/])(https?:\/\/[^\s<>()[\]`"]+)/gi;
 
-/** Only web and mail links are kept as links; anything else (`javascript:`, files) is text. */
-const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
+/** Only web links are kept as links; anything else (`javascript:`, files, mail) is text. */
+const SAFE_HREF = /^https?:\/\/[^\s/?#@]/i;
+
+/** Punctuation that ends a sentence rather than a bare address: `see https://a.dev.` */
+const TRAILING = /[.,;:!?'*_~]+$/;
 
 /** Parse one run of text into inline spans. */
 export function parseInline(src: string): Inline[] {
@@ -232,6 +235,13 @@ export function parseInline(src: string): Inline[] {
       out.push({ t: "del", children: parseInline(m[5]) });
     } else if (m[6] !== undefined || m[7] !== undefined) {
       out.push({ t: "em", children: parseInline(m[6] ?? m[7] ?? "") });
+    } else if (m[10] !== undefined) {
+      const tail = m[10].match(TRAILING)?.[0] ?? "";
+      const href = m[10].slice(0, m[10].length - tail.length);
+      if (SAFE_HREF.test(href))
+        out.push({ t: "link", href, children: [{ t: "text", text: href }] });
+      else text(href);
+      text(tail);
     } else {
       const label = parseInline(m[8] ?? "");
       const href = m[9] ?? "";
