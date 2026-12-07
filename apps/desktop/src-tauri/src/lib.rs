@@ -2,6 +2,7 @@ pub mod account;
 mod board;
 mod folders;
 mod images;
+mod links;
 mod oneshot;
 mod ready;
 mod terminal;
@@ -155,6 +156,12 @@ async fn terminal_start(cwd: String) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || oneshot::terminal(&socket, &cwd))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Open a web link from an agent's reply in the default browser (`http(s)` only).
+#[tauri::command]
+fn link_open(url: String) -> Result<(), String> {
+    links::open(&url).map_err(|e| e.to_string())
 }
 
 /// Choose a folder with the system picker, opening at `start` (the folder typed so far) when it
@@ -655,6 +662,7 @@ pub fn run() {
             terminal_start,
             session_reply,
             images_save,
+            link_open,
             folder_pick,
             session_set_model,
             session_set_sandbox,

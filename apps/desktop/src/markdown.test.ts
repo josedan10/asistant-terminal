@@ -39,6 +39,31 @@ describe("parseInline", () => {
     ]);
   });
 
+  it("turns a bare web address into a link, without the sentence's punctuation", () => {
+    const link = (href: string) => ({ t: "link", href, children: [{ t: "text", text: href }] });
+    expect(
+      parseInline("See https://docs.rs/serde_json/latest, then (http://localhost:5173)."),
+    ).toEqual([
+      { t: "text", text: "See " },
+      link("https://docs.rs/serde_json/latest"),
+      { t: "text", text: ", then (" },
+      link("http://localhost:5173"),
+      { t: "text", text: ")." },
+    ]);
+    expect(parseInline("`https://in.code`")).toEqual([{ t: "code", text: "https://in.code" }]);
+    expect(parseInline("[docs](https://a.dev) https://")).toEqual([
+      { t: "link", href: "https://a.dev", children: [{ t: "text", text: "docs" }] },
+      { t: "text", text: " https://" },
+    ]);
+  });
+
+  it("keeps mail and file links as text", () => {
+    expect(parseInline("[me](mailto:a@b.c)")).toEqual([{ t: "text", text: "[me](mailto:a@b.c)" }]);
+    expect(parseInline("[f](file:///etc/hosts)")).toEqual([
+      { t: "text", text: "[f](file:///etc/hosts)" },
+    ]);
+  });
+
   it("never turns raw HTML into markup", () => {
     expect(parseInline("<img src=x onerror=alert(1)>")).toEqual([
       { t: "text", text: "<img src=x onerror=alert(1)>" },
