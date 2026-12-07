@@ -1,9 +1,13 @@
-//! The person's own shell in an assisted session (`sessions.setAssisted`).
+//! The person's own shell.
 //!
-//! It is a login-less interactive shell on a PTY of its own, started in the session's folder with
-//! the daemon's cleaned environment. Its scrollback, output and keystrokes live here and nowhere
-//! else: they never touch the agent's pipes, and reach the agent only when the person shares a
-//! selection (`sessions.share`). It exists only on this computer, and ends with the session.
+//! An assisted session (`sessions.setAssisted`) gets a login-less interactive shell on a PTY of its
+//! own, started in the session's folder with the daemon's cleaned environment. Its scrollback,
+//! output and keystrokes live here and nowhere else: they never touch the agent's pipes, and reach
+//! the agent only when the person shares a selection (`sessions.share`). It exists only on this
+//! computer, and ends with the session.
+//!
+//! The Terminal button (`sessions.terminal`) uses the same choice of program ([`program`]), as a
+//! login shell and nothing else. The request cannot name a different one.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -34,6 +38,14 @@ pub fn program(env: &BTreeMap<String, String>) -> PathBuf {
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().to_string_lossy().contains('\0') && usable(p))
         .unwrap_or_else(|| PathBuf::from(FALLBACK))
+}
+
+/// Whether `argv` is exactly `program` run as a login shell (`-l`), with no other arguments.
+/// The Terminal button is this and nothing broader: a different flag or an extra argument is a
+/// normal command and still needs a policy rule.
+pub fn is_login_invocation(argv: &[String], program: &Path) -> bool {
+    let path = program.display().to_string();
+    matches!(argv, [cmd, flag] if cmd == &path && flag == "-l" && !path.is_empty())
 }
 
 pub struct UserShell {
@@ -183,6 +195,24 @@ mod tests {
             assert_eq!(program(&env(bad)), fallback, "{bad:?}");
         }
         assert_eq!(program(&BTreeMap::new()), fallback);
+    }
+
+    #[test]
+    fn a_login_invocation_is_the_shell_and_dash_l_only() {
+        let shell = PathBuf::from("/bin/zsh");
+        assert!(is_login_invocation(
+            &["/bin/zsh".into(), "-l".into()],
+            &shell
+        ));
+        for argv in [
+            vec!["/bin/zsh".into()],
+            vec!["/bin/zsh".into(), "-l".into(), "-c".into()],
+            vec!["/bin/zsh".into(), "-c".into(), "true".into()],
+            vec!["/bin/sh".into(), "-l".into()],
+            vec!["zsh".into(), "-l".into()],
+        ] {
+            assert!(!is_login_invocation(&argv, &shell), "{argv:?}");
+        }
     }
 
     fn sh_env() -> BTreeMap<String, String> {

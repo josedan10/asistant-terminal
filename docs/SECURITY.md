@@ -83,6 +83,14 @@ the Grok review. Enable at chatgpt.com/settings/code-review; trigger manually wi
 3. A clean environment: agents inherit only allowlisted env vars; credentials are injected per
    tool, never globally.
 
+## The Terminal button
+
+The desktop's Terminal button starts a shell the person types into (`sessions.terminal`). It is not an agent command.
+
+- **The daemon picks the program.** It is `$SHELL` from the daemon's cleaned environment when that is an absolute path to an executable file, else `/bin/sh`, run as a login shell (`-l`). The request cannot name a program, pass other arguments, or add environment variables.
+- **Policy still applies at the edges.** A working directory outside the worktree is denied. A deny rule whose `command` is that exact path refuses it. Any other command, including the same shell with different arguments, still needs a matching allow rule (`-32011` when nothing matches).
+- **It stays on this computer.** Remote viewers have no command that starts a shell. The environment is the cleaned one (no daemon secrets).
+
 ## Assisted mode (the person's own shell)
 
 In an assisted session the Terminal tab is a real shell the person types into, so it is held to these rules:

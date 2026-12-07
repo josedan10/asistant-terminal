@@ -160,6 +160,14 @@ struct BoardParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TerminalParams {
+    cwd: PathBuf,
+    rows: Option<u16>,
+    cols: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartParams {
     /// Required for `command`; defaults to the adapter's agent.
     agent: Option<AgentKind>,
@@ -473,6 +481,16 @@ fn worktrees(ctx: &Ctx) -> Result<Arc<crate::worktrees::Worktrees>, RpcError> {
         .ok_or_else(|| RpcError::new(INTERNAL_ERROR, "worktrees are not available"))
 }
 
+fn session_started(live: &crate::sessions::Live) -> Value {
+    json!({
+        "sessionId": live.id,
+        "pid": live.pid,
+        "isolated": live.isolated,
+        "adapter": live.adapter,
+        "assisted": live.is_assisted(),
+    })
+}
+
 fn session_error(e: SessionError) -> RpcError {
     let code = match &e {
         SessionError::Denied(_) => POLICY_DENIED,
@@ -503,6 +521,17 @@ pub fn notification(method: &str, params: Value) -> String {
 }
 
 /// A model id: letters, digits and `._-[]`, not starting with `-` (it becomes an argument).
+fn pty_size(rows: Option<u16>, cols: Option<u16>) -> Result<(u16, u16), RpcError> {
+    let (rows, cols) = (rows.unwrap_or(40), cols.unwrap_or(120));
+    if !(1..=1000).contains(&rows) || !(1..=1000).contains(&cols) {
+        return Err(RpcError::new(
+            INVALID_PARAMS,
+            "rows and cols must be 1..=1000",
+        ));
+    }
+    Ok((rows, cols))
+}
+
 fn valid_model(m: &str) -> bool {
     !m.is_empty()
         && !m.starts_with('-')
@@ -561,10 +590,7 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
     if !p.cwd.is_absolute() || p.worktree.as_ref().is_some_and(|w| !w.is_absolute()) {
         return bad("cwd and worktree must be absolute paths");
     }
-    let (rows, cols) = (p.rows.unwrap_or(40), p.cols.unwrap_or(120));
-    if !(1..=1000).contains(&rows) || !(1..=1000).contains(&cols) {
-        return bad("rows and cols must be 1..=1000");
-    }
+    let (rows, cols) = pty_size(p.rows, p.cols)?;
     Ok(StartRequest {
         agent,
         argv,
@@ -763,13 +789,25 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 ctx.sessions.start(req).await
             }
             .map_err(session_error)?;
-            Ok(json!({
-                "sessionId": live.id,
-                "pid": live.pid,
-                "isolated": live.isolated,
-                "adapter": live.adapter,
-                "assisted": live.is_assisted(),
-            }))
+            Ok(session_started(&live))
+        }
+        // The person's own login shell. The daemon chooses the program; the request only names
+        // the folder. A policy rule is not required (see `Manager::start_terminal`).
+        "sessions.terminal" => {
+            let TerminalParams { cwd, rows, cols } = params(p)?;
+            if !cwd.is_absolute() {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "cwd must be an absolute path",
+                ));
+            }
+            let (rows, cols) = pty_size(rows, cols)?;
+            let live = ctx
+                .sessions
+                .start_terminal(cwd, rows, cols)
+                .await
+                .map_err(session_error)?;
+            Ok(session_started(&live))
         }
         "usage.plans" => {
             let NoParams {} = params(p)?;
