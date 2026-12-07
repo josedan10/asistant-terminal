@@ -51,6 +51,11 @@ export interface LauncherApi {
   terminal(cwd: string): Promise<string>;
   worktrees(): Promise<Worktree[]>;
   remove(id: string, force: boolean): Promise<void>;
+  /**
+   * Browse the computer for a folder with the system picker, opening at `start` when it exists.
+   * Resolves to the chosen absolute path, or null when the person cancels.
+   */
+  pickFolder?(start: string): Promise<string | null>;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -140,6 +145,10 @@ export const tauriLauncher: LauncherApi = {
   },
   async remove(id, force) {
     await invoke("worktree_remove", { id, force });
+  },
+  async pickFolder(start) {
+    const r = await invoke<unknown>("folder_pick", { start: start.trim() || null });
+    return typeof r === "string" && r !== "" ? r : null;
   },
 };
 

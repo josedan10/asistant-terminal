@@ -123,6 +123,22 @@ export function Launcher({
   const withImages = { ...input, images: pics.images };
   const invalid = problem(withImages);
 
+  const [browsing, setBrowsing] = useState(false);
+  /** Choose the folder in the system picker, starting from what is typed. */
+  const browse = async () => {
+    if (!api.pickFolder || browsing) return;
+    setBrowsing(true);
+    setError(null);
+    try {
+      const dir = await api.pickFolder(input.dir);
+      if (dir) set("dir", dir);
+    } catch (err) {
+      setError(`Could not open the folder picker: ${String(err)}`);
+    } finally {
+      setBrowsing(false);
+    }
+  };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (invalid || busy) return;
@@ -208,15 +224,28 @@ export function Launcher({
             )}
           </div>
         )}
-        <label className="flex flex-col gap-1 text-xs text-neutral-400">
-          Project directory
-          <input
-            className={field}
-            value={input.dir}
-            placeholder="/path/to/project"
-            onChange={(e) => set("dir", e.target.value)}
-          />
-        </label>
+        <div className="flex flex-col gap-1 text-xs text-neutral-400">
+          <label htmlFor="launcher-dir">Project directory</label>
+          <div className="flex gap-2">
+            <input
+              id="launcher-dir"
+              className={`${field} min-w-0 flex-1`}
+              value={input.dir}
+              placeholder="/path/to/project"
+              onChange={(e) => set("dir", e.target.value)}
+            />
+            {api.pickFolder && (
+              <button
+                type="button"
+                disabled={busy || browsing}
+                onClick={() => void browse()}
+                className="shrink-0 rounded border border-neutral-600 px-3 text-sm text-neutral-200 hover:bg-neutral-700 disabled:opacity-50"
+              >
+                {browsing ? "Choosing…" : "Browse…"}
+              </button>
+            )}
+          </div>
+        </div>
         <label className="flex flex-col gap-1 text-xs text-neutral-400">
           Prompt
           <textarea
