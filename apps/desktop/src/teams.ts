@@ -58,6 +58,8 @@ export interface Team {
   planNote: string | null;
   /** Goals given after the first, oldest first. */
   followUps: string[];
+  /** Messages sent while the team works; the orchestrator takes them before the next step. */
+  queued: string[];
 }
 
 /** The round a team is on: 0 for its goal, then one more per follow-up. */
@@ -164,7 +166,10 @@ export interface TeamsApi {
     model: string | null,
   ): Promise<Team>;
   stop(teamId: string): Promise<Team>;
-  /** Another goal for a team that has ended, in the same worktree. */
+  /**
+   * A message to a team, in the same worktree. An ended team starts a new round on it; a working
+   * team queues it, and its orchestrator replans before the next step.
+   */
   followUp(teamId: string, goal: string): Promise<Team>;
 }
 
@@ -208,6 +213,9 @@ function parseStage(raw: unknown): Stage | null {
   };
 }
 
+const strings = (raw: unknown): string[] =>
+  Array.isArray(raw) ? raw.filter((s): s is string => typeof s === "string") : [];
+
 /** One team from the daemon, or `null` when it is not shaped like one. */
 export function parseTeam(raw: unknown): Team | null {
   if (!isObj(raw)) return null;
@@ -238,9 +246,8 @@ export function parseTeam(raw: unknown): Team | null {
       : [],
     plannedBy: PLANNED_BY.has(String(raw.plannedBy)) ? (raw.plannedBy as PlannedBy) : "pending",
     planNote: typeof raw.planNote === "string" ? raw.planNote : null,
-    followUps: Array.isArray(raw.followUps)
-      ? raw.followUps.filter((g): g is string => typeof g === "string")
-      : [],
+    followUps: strings(raw.followUps),
+    queued: strings(raw.queued),
   };
 }
 
