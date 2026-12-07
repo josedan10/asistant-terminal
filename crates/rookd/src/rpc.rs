@@ -197,6 +197,13 @@ struct SetAssistedParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetSandboxParams {
+    session_id: String,
+    sandbox: Sandbox,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetModelParams {
     session_id: String,
     /// `null` returns the conversation to the agent's default model.
@@ -478,6 +485,7 @@ fn session_error(e: SessionError) -> RpcError {
         SessionError::StillRunning(_)
         | SessionError::NoRecipe(_)
         | SessionError::NoModel(_)
+        | SessionError::NoSandbox(_)
         | SessionError::NotAssistable(..)
         | SessionError::Shared(_) => INVALID_PARAMS,
         SessionError::Env(_) => INVALID_PARAMS,
@@ -1059,6 +1067,17 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .await
                 .map_err(session_error)?;
             Ok(json!({ "sessionId": live.id }))
+        }
+        "sessions.setSandbox" => {
+            let SetSandboxParams {
+                session_id,
+                sandbox,
+            } = params(p)?;
+            ctx.sessions
+                .set_sandbox(&session_id, sandbox)
+                .await
+                .map_err(session_error)?;
+            Ok(json!({ "sessionId": session_id, "sandbox": sandbox }))
         }
         "sessions.setModel" => {
             let SetModelParams { session_id, model } = params(p)?;

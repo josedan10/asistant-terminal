@@ -217,6 +217,9 @@ pub enum SessionError {
     /// A conversation whose agent takes no model choice on the command line.
     #[error("session {0} cannot choose a model")]
     NoModel(String),
+    /// Only a Codex conversation has a sandbox to choose.
+    #[error("session {0} has no sandbox to choose (only codex conversations do)")]
+    NoSandbox(String),
     /// Assisted mode needs a structured conversation, between turns.
     #[error("session {0} cannot be assisted: {1}")]
     NotAssistable(String, &'static str),
@@ -441,6 +444,8 @@ pub struct Live {
     secret: String,
     /// The model the next turn of a conversation runs with (`sessions.setModel`), if one was chosen.
     model: Mutex<Option<String>>,
+    /// What a Codex conversation's next turn may touch (`sessions.setSandbox`), if it was changed.
+    sandbox: Mutex<Option<Sandbox>>,
     /// Context shared into this conversation, sent with its next message.
     shared: Mutex<Vec<SharedItem>>,
     assist: Arc<Assist>,
@@ -448,13 +453,18 @@ pub struct Live {
 
 impl Live {
     /// The command the next turn runs: the launch command, with the chosen model when there is one.
+    /// The sandbox a person chose for Codex replaces the one it started with.
     fn argv_now(&self) -> Vec<String> {
         let base = &self.request.argv;
-        match (self.adapter, lock(&self.model).clone()) {
+        let argv = match (self.adapter, lock(&self.model).clone()) {
             (Some(adapter), Some(model)) => adapter
                 .with_model(base, Some(&model))
                 .unwrap_or_else(|| base.clone()),
             _ => base.clone(),
+        };
+        match (self.adapter, *lock(&self.sandbox)) {
+            (Some(Adapter::Codex), Some(sandbox)) => codex::with_sandbox(&argv, sandbox),
+            _ => argv,
         }
     }
 
@@ -487,6 +497,7 @@ impl Live {
             holding_awake: AtomicBool::new(false),
             secret: new_secret(),
             model: Mutex::new(None),
+            sandbox: Mutex::new(None),
             shared: Mutex::new(Vec::new()),
             assist: Assist::new(assisted),
         }
@@ -923,6 +934,18 @@ impl Manager {
         self.keep_continuation(&live).await
     }
 
+    /// Choose what a Codex conversation's next turn may touch: its folder (`WorkspaceWrite`) or
+    /// nothing (`ReadOnly`). Kept with the conversation, so it survives a daemon restart. An
+    /// assisted conversation stays read-only whatever is chosen here.
+    pub async fn set_sandbox(&self, id: &str, sandbox: Sandbox) -> Result<(), SessionError> {
+        let live = self.resolve(id).await?;
+        let (Some(Adapter::Codex), true) = (live.adapter, live.conversation) else {
+            return Err(SessionError::NoSandbox(id.into()));
+        };
+        *lock(&live.sandbox) = Some(sandbox);
+        self.keep_continuation(&live).await
+    }
+
     /// Turn assisted mode on or off for a conversation. On: the person gets a shell of their own
     /// in the session's folder (a new one if theirs ended) and the agent is held to reading,
     /// explaining and suggesting from its next turn. Only between turns, so the turn that is
@@ -1241,6 +1264,7 @@ impl Manager {
             holding_awake: AtomicBool::new(true),
             secret,
             model: Mutex::new(None),
+            sandbox: Mutex::new(None),
             shared: Mutex::new(Vec::new()),
             assist: assist.clone(),
         });
