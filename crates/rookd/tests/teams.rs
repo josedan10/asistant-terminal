@@ -163,6 +163,9 @@ fn request(e: &Env) -> TeamRequest {
     }
 }
 
+/// An orchestrator's plan with a coder and a reviewer.
+const CODE_AND_REVIEW: &str = r#"{"steps":[{"role":"coder","task":"write subtract"},{"role":"reviewer","task":"review it"}]}"#;
+
 /// A fake `claude` that answers the orchestrator with `plan` (its JSON reply) and runs `otherwise`
 /// for every other stage. Each call's arguments are appended to `<root>/calls`.
 fn orchestrating_claude(e: &Env, plan: &str, otherwise: &str) {
@@ -207,62 +210,187 @@ async fn settled(teams: &Teams, id: &str) -> Team {
     }
 }
 
-// The whole pipeline: the orchestrator's reply is not a plan, so planner, coder, tester and
-// reviewer each run on the agent the roles name, in one worktree, and the team ends done. The
-// checkout the user has is not touched.
+/// A claude reply file: `messages` as assistant text, then `result` as the finished summary.
+fn claude_reply(e: &Env, name: &str, messages: &[&str], result: &str) -> PathBuf {
+    let path = e.root.join(name);
+    let mut lines = vec![
+        serde_json::json!({ "type": "system", "subtype": "init", "session_id": name, "model": "claude-haiku-5-5" }),
+    ];
+    for text in messages {
+        lines.push(serde_json::json!({
+            "type": "assistant",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] }
+        }));
+    }
+    lines.push(serde_json::json!({ "type": "result", "subtype": "success", "is_error": false, "result": result }));
+    std::fs::write(
+        &path,
+        lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+    )
+    .unwrap();
+    path
+}
+
+// When the orchestrator cannot plan, the coder alone works on the goal, in the team's worktree,
+// and the note says why. Each cause is checked: prose instead of JSON, a task over the limit, a
+// role named twice, and an orchestrator session that fails. The user's checkout is not touched.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_team_runs_every_stage_in_its_own_worktree() {
+async fn the_coder_alone_works_on_the_goal_when_the_orchestrator_cannot_plan() {
+    let long = format!(
+        r#"{{"steps":[{{"role":"coder","task":"{}"}}]}}"#,
+        "x".repeat(rookd::teams::TASK_MAX + 1)
+    );
+    let fixture_reply = format!("cat '{}'", fixture("claude", "basic-tool-call"));
+    let cases: [(&str, String, &str); 4] = [
+        (
+            "prose",
+            "I would use the coder.".into(),
+            "the orchestrator gave no plan (the reply has no JSON)",
+        ),
+        (
+            "long task",
+            long,
+            "the orchestrator gave no plan (the coder's task is longer than 1000 characters)",
+        ),
+        (
+            "twice",
+            r#"{"steps":[{"role":"coder","task":"a"},{"role":"coder","task":"b"}]}"#.into(),
+            "the orchestrator gave no plan (the coder appears twice)",
+        ),
+        ("failed", String::new(), "the orchestrator failed"),
+    ];
+    for (case, plan, cause) in cases {
+        let e = env();
+        if case == "failed" {
+            let calls = e.root.join("calls");
+            fake(
+                &e.bin,
+                "claude",
+                &format!(
+                    "printf '%s\\n===\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'You are the orchestrator'*) exit 3 ;;\n  *) {fixture_reply} ;;\nesac",
+                    calls.display()
+                ),
+            );
+        } else {
+            orchestrating_claude(&e, &plan, &fixture_reply);
+        }
+        fake(&e.bin, "codex", "echo 'codex must not run' >&2; exit 9");
+        let t = teams(&e, roles("codex"));
+        let started = t.start(request(&e)).await.unwrap();
+        assert_eq!(started.profile, "team");
+        let done = settled(&t, &started.id).await;
+        assert_eq!(done.status, TeamStatus::Done, "{case}: {done:?}");
+        let ran: Vec<(Role, &str)> = done
+            .stages
+            .iter()
+            .map(|s| (s.role, s.agent.as_str()))
+            .collect();
+        assert_eq!(
+            ran,
+            vec![(Role::Orchestrator, "claude"), (Role::Coder, "claude")],
+            "{case}"
+        );
+        assert_eq!(done.planned_by, PlannedBy::Every, "{case}");
+        let note = done.plan_note.clone().unwrap();
+        assert_eq!(
+            note,
+            format!("{cause}; the coder works on the goal alone"),
+            "{case}"
+        );
+        assert_eq!(done.steps.len(), 1, "{case}");
+        assert_eq!(done.steps[0].role, Role::Coder);
+        assert!(done.steps[0].task.is_empty());
+        assert!(done.roles.iter().all(|l| l.role == Role::Coder), "{case}");
+        let coder = calls(&e).pop().unwrap();
+        assert!(coder.contains("You are the coder"), "{case}");
+        assert!(coder.contains("Goal:\nadd subtract"), "{case}");
+        assert!(done.worktree.starts_with(e.root.join("worktrees")));
+        assert_ne!(done.worktree, e.repo);
+        assert_eq!(git(&e.repo, &["status", "--porcelain"]), "");
+    }
+}
+
+// With no orchestrator candidate that can run, the coder alone works on the goal and no orchestrator starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_orchestrator_the_coder_alone_works_on_the_goal() {
     let e = env();
     fake(
         &e.bin,
         "claude",
         &format!("cat '{}'", fixture("claude", "basic-tool-call")),
     );
+    let mut cfg = serde_json::to_value(roles("codex")).unwrap();
+    cfg["profiles"]["team"]["roles"]["orchestrator"]["candidates"][0]["agent"] = "cursor".into();
+    let t = teams(&e, serde_json::from_value(cfg).unwrap());
+    let started = t.start(request(&e)).await.unwrap();
+    let done = settled(&t, &started.id).await;
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    let ran: Vec<Role> = done.stages.iter().map(|s| s.role).collect();
+    assert_eq!(ran, vec![Role::Coder]);
+    let note = done.plan_note.unwrap();
+    assert_eq!(
+        note,
+        "no orchestrator candidate can take this now; the coder works on the goal alone"
+    );
+}
+
+// The planner's files, change and check reach the coder even when its reply is longer than the
+// handoff and its finished summary is capped; what it said earlier in its session does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_planners_plan_reaches_the_coder_and_its_transcript_does_not() {
+    let e = env();
+    let plan = format!(
+        "Files: math.txt\nChange: add a subtract line\nVerify: grep subtract math.txt\nRisks: {}",
+        "\u{3c1}".repeat(rookd::teams::HANDOFF_MAX)
+    );
+    let planner = claude_reply(
+        &e,
+        "planner.jsonl",
+        &["TRANSCRIPT-ONLY: let me look around first", &plan],
+        "Files: math.txt",
+    );
+    let reply = e.root.join("orchestrator.jsonl");
+    std::fs::write(
+        &reply,
+        format!(
+            "{}\n",
+            serde_json::json!({ "type": "result", "subtype": "success", "is_error": false,
+                "result": r#"{"steps":[{"role":"planner","task":"plan subtract"},{"role":"coder","task":"write subtract"}]}"# })
+        ),
+    )
+    .unwrap();
+    let calls_file = e.root.join("calls");
     fake(
         &e.bin,
-        "codex",
-        &format!("cat '{}'", fixture("codex", "basic-tool-call")),
+        "claude",
+        &format!(
+            "printf '%s\\n===\\n' \"$*\" >> '{calls}'\ncase \"$*\" in\n  *'You are the orchestrator'*) cat '{orch}' ;;\n  *'You are the planner'*) cat '{planner}' ;;\n  *) cat '{fx}' ;;\nesac",
+            calls = calls_file.display(),
+            orch = reply.display(),
+            planner = planner.display(),
+            fx = fixture("claude", "basic-tool-call"),
+        ),
     );
     let t = teams(&e, roles("codex"));
     let started = t.start(request(&e)).await.unwrap();
-    assert_eq!(started.status, TeamStatus::Running);
-    assert_eq!(started.profile, "team");
-
     let done = settled(&t, &started.id).await;
     assert_eq!(done.status, TeamStatus::Done, "{done:?}");
-    let roles: Vec<(String, String)> = done
-        .stages
-        .iter()
-        .map(|s| (s.role.name().to_string(), s.agent.clone()))
-        .collect();
-    assert_eq!(
-        roles,
-        vec![
-            ("orchestrator".into(), "claude".into()),
-            ("planner".into(), "claude".into()),
-            ("coder".into(), "claude".into()),
-            ("tester".into(), "claude".into()),
-            ("reviewer".into(), "codex".into()),
-        ]
-    );
-    assert_eq!(done.planned_by, PlannedBy::Every);
-    let note = done.plan_note.clone().unwrap();
+    let ran: Vec<Role> = done.stages.iter().map(|s| s.role).collect();
+    assert_eq!(ran, vec![Role::Orchestrator, Role::Planner, Role::Coder]);
+    let coder = calls(&e).pop().unwrap();
+    assert!(coder.contains("You are the coder"));
     assert!(
-        note.starts_with("the orchestrator gave no plan (the reply has no JSON)"),
-        "{note}"
+        coder.contains(
+            "From the planner:\nFiles: math.txt\nChange: add a subtract line\nVerify: grep subtract math.txt"
+        ),
+        "{coder}"
     );
-    assert_eq!(done.steps.len(), 4);
-    assert!(done.steps.iter().all(|s| s.task.is_empty()));
-    assert!(done.stages.iter().all(|s| s.session_id.is_some()));
+    assert!(!coder.contains("TRANSCRIPT-ONLY"), "{coder}");
+    let risks = coder.matches('\u{3c1}').count();
     assert!(
-        done.stages
-            .iter()
-            .all(|s| matches!(s.state, rookd::teams::StageState::Done))
+        risks > 0 && risks < rookd::teams::HANDOFF_MAX,
+        "the plan is cut to the handoff limit: {risks}"
     );
-    assert!(done.worktree.starts_with(e.root.join("worktrees")));
-    assert_ne!(done.worktree, e.repo);
-    assert_eq!(git(&e.repo, &["status", "--porcelain"]), "");
-    assert_eq!(t.list().len(), 1);
 }
 
 // A role no candidate can take now ends the team as deferred, with the reason, and starts nothing
@@ -270,9 +398,9 @@ async fn a_team_runs_every_stage_in_its_own_worktree() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_team_is_deferred_when_no_candidate_can_take_a_role() {
     let e = env();
-    fake(
-        &e.bin,
-        "claude",
+    orchestrating_claude(
+        &e,
+        CODE_AND_REVIEW,
         &format!("cat '{}'", fixture("claude", "basic-tool-call")),
     );
     let t = teams(&e, roles("claude"));
@@ -352,9 +480,9 @@ fn wait_until(t: &Teams, id: &str, want: impl Fn(&Team) -> bool) -> Team {
 #[tokio::test(flavor = "multi_thread")]
 async fn choosing_an_agent_for_a_deferred_role_lets_the_team_finish() {
     let e = env();
-    fake(
-        &e.bin,
-        "claude",
+    orchestrating_claude(
+        &e,
+        CODE_AND_REVIEW,
         &format!("cat '{}'", fixture("claude", "basic-tool-call")),
     );
     fake(
