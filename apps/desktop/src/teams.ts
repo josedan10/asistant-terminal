@@ -1,10 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 
-/** The roles a team runs, in order. The orchestrator is Rook itself and has no stage. */
+/**
+ * The roles a team can run, in order. The orchestrator runs first and decides which of them a
+ * goal needs; it is not one of them.
+ */
 export const STAGE_ROLES = ["planner", "coder", "tester", "reviewer"] as const;
 export type StageRole = (typeof STAGE_ROLES)[number];
+/** A session a team started: the orchestrator's, or a stage role's. */
+export type TeamRole = "orchestrator" | StageRole;
 export type TeamStatus = "running" | "done" | "failed" | "stopped" | "deferred";
 export type RoleSource = "routed" | "chosen" | "unrouted";
+/** Who decided the current round's stages: not yet, the orchestrator, or no one (every stage). */
+export type PlannedBy = "pending" | "orchestrator" | "every";
 
 /** Agents a stage can run on today (the ones with a structured adapter). */
 export const STAGE_AGENTS = ["claude", "codex", "grok"] as const;
@@ -18,13 +25,21 @@ export interface RoleLine {
 }
 
 export interface Stage {
-  role: StageRole;
+  role: TeamRole;
   agent: string;
   model: string | null;
   sessionId: string | null;
   /** Why the stage failed or stopped, when the daemon says. */
   detail: string | null;
   state: "running" | "done" | "failed" | "stopped";
+  /** 0 for the team's goal, then 1, 2… for each follow-up. */
+  round: number;
+}
+
+/** One step of the current round's plan; `task` is empty when every stage runs without a plan. */
+export interface Step {
+  role: StageRole;
+  task: string;
 }
 
 export interface Team {
@@ -37,7 +52,29 @@ export interface Team {
   worktree: string;
   stages: Stage[];
   roles: RoleLine[];
+  steps: Step[];
+  plannedBy: PlannedBy;
+  /** Why every stage runs, when the orchestrator could not plan. */
+  planNote: string | null;
+  /** Goals given after the first, oldest first. */
+  followUps: string[];
 }
+
+/** The round a team is on: 0 for its goal, then one more per follow-up. */
+export const currentRound = (team: Team): number => team.followUps.length;
+
+/** The goal the current round works on. */
+export const currentGoal = (team: Team): string => team.followUps.at(-1) ?? team.goal;
+
+/** The stage roles the current round runs: the plan once there is one, else every role. */
+export function plannedRoles(team: Team): StageRole[] {
+  if (team.plannedBy === "pending") return [...STAGE_ROLES];
+  return STAGE_ROLES.filter((r) => team.steps.some((s) => s.role === r));
+}
+
+/** The task the orchestrator gave a role this round, if any. */
+export const taskOf = (team: Team, role: StageRole): string | null =>
+  team.steps.find((s) => s.role === role)?.task || null;
 
 export interface TeamsApi {
   list(): Promise<Team[]>;
@@ -50,14 +87,23 @@ export interface TeamsApi {
     model: string | null,
   ): Promise<Team>;
   stop(teamId: string): Promise<Team>;
+  /** Another goal for a team that has ended, in the same worktree. */
+  followUp(teamId: string, goal: string): Promise<Team>;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const isStageRole = (v: unknown): v is StageRole =>
   typeof v === "string" && (STAGE_ROLES as readonly string[]).includes(v);
+const isTeamRole = (v: unknown): v is TeamRole => v === "orchestrator" || isStageRole(v);
 const TEAM_STATUS = new Set<string>(["running", "done", "failed", "stopped", "deferred"]);
 const SOURCES = new Set<string>(["routed", "chosen", "unrouted"]);
+const PLANNED_BY = new Set<string>(["pending", "orchestrator", "every"]);
+
+function parseStep(raw: unknown): Step | null {
+  if (!isObj(raw) || !isStageRole(raw.role) || typeof raw.task !== "string") return null;
+  return { role: raw.role, task: raw.task };
+}
 
 function parseRole(raw: unknown): RoleLine | null {
   if (!isObj(raw) || !isStageRole(raw.role) || !SOURCES.has(String(raw.source))) return null;
@@ -71,7 +117,7 @@ function parseRole(raw: unknown): RoleLine | null {
 }
 
 function parseStage(raw: unknown): Stage | null {
-  if (!isObj(raw) || !isStageRole(raw.role) || typeof raw.agent !== "string") return null;
+  if (!isObj(raw) || !isTeamRole(raw.role) || typeof raw.agent !== "string") return null;
   const state = String(raw.state);
   if (!["running", "done", "failed", "stopped"].includes(state)) return null;
   return {
@@ -81,6 +127,7 @@ function parseStage(raw: unknown): Stage | null {
     sessionId: typeof raw.sessionId === "string" ? raw.sessionId : null,
     detail: typeof raw.detail === "string" ? raw.detail : null,
     state: state as Stage["state"],
+    round: typeof raw.round === "number" && Number.isInteger(raw.round) ? raw.round : 0,
   };
 }
 
@@ -106,6 +153,17 @@ export function parseTeam(raw: unknown): Team | null {
       const line = parseRole(r);
       return line ? [line] : [];
     }),
+    steps: Array.isArray(raw.steps)
+      ? raw.steps.flatMap((s) => {
+          const step = parseStep(s);
+          return step ? [step] : [];
+        })
+      : [],
+    plannedBy: PLANNED_BY.has(String(raw.plannedBy)) ? (raw.plannedBy as PlannedBy) : "pending",
+    planNote: typeof raw.planNote === "string" ? raw.planNote : null,
+    followUps: Array.isArray(raw.followUps)
+      ? raw.followUps.filter((g): g is string => typeof g === "string")
+      : [],
   };
 }
 
@@ -136,5 +194,8 @@ export const tauriTeams: TeamsApi = {
   },
   async stop(teamId) {
     return teamOrThrow(await invoke("teams_stop", { teamId }));
+  },
+  async followUp(teamId, goal) {
+    return teamOrThrow(await invoke("teams_follow_up", { teamId, goal }));
   },
 };

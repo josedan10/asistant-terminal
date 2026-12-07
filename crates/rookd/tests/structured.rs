@@ -311,7 +311,7 @@ async fn usage_refresh_runs_one_tiny_claude_request_and_the_plans_follow() {
     fake_claude(
         &e.bin,
         &format!(
-            "printf '%s\\n' \"$*\" > {log}; pwd >> {log}; cat {fixture}",
+            "printf '%s\\n' \"$*\" > {log}; pwd >> {log}; cat '{fixture}'",
             log = log.display(),
             fixture = fixture("basic-tool-call")
         ),

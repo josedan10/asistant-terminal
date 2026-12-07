@@ -246,6 +246,24 @@ struct TeamIdParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamFollowUpParams {
+    team_id: String,
+    goal: String,
+}
+
+/// A team goal (or follow-up) has 1 to `GOAL_MAX` characters.
+fn check_goal(goal: &str) -> Result<(), RpcError> {
+    if goal.trim().is_empty() || goal.chars().count() > crate::teams::GOAL_MAX {
+        return Err(RpcError::new(
+            INVALID_PARAMS,
+            "goal must be 1 to 4000 characters",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TeamRoleParams {
     team_id: String,
     role: Role,
@@ -884,12 +902,7 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 complexity,
                 profile,
             } = params(p)?;
-            if goal.trim().is_empty() || goal.chars().count() > 4_000 {
-                return Err(RpcError::new(
-                    INVALID_PARAMS,
-                    "goal must be 1 to 4000 characters",
-                ));
-            }
+            check_goal(&goal)?;
             if !cwd.is_absolute() {
                 return Err(RpcError::new(
                     INVALID_PARAMS,
@@ -928,6 +941,16 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
             let team = ctx
                 .teams
                 .set_role(&team_id, role, agent, model)
+                .map_err(team_error)?;
+            Ok(serde_json::to_value(team).unwrap_or_default())
+        }
+        "teams.followUp" => {
+            let TeamFollowUpParams { team_id, goal } = params(p)?;
+            check_goal(&goal)?;
+            let team = ctx
+                .teams
+                .follow_up(&team_id, goal)
+                .await
                 .map_err(team_error)?;
             Ok(serde_json::to_value(team).unwrap_or_default())
         }

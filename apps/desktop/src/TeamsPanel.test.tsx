@@ -37,6 +37,10 @@ function team(extra: Partial<Team> = {}): Team {
       { role: "tester", agent: "claude", model: null, source: "routed", reason: null },
       { role: "reviewer", agent: "codex", model: null, source: "routed", reason: null },
     ],
+    steps: [],
+    plannedBy: "pending",
+    planNote: null,
+    followUps: [],
     ...extra,
   };
 }
@@ -99,6 +103,7 @@ describe("TeamsPanel", () => {
           sessionId: "s1",
           detail: "ran long",
           state: "done",
+          round: 0,
         },
       ],
     });
@@ -190,6 +195,7 @@ describe("TeamsPanel", () => {
           sessionId: "s1",
           detail: null,
           state: "running",
+          round: 0,
         },
       ],
     });
@@ -228,6 +234,7 @@ describe("TeamsPanel", () => {
           sessionId: "r1",
           detail: null,
           state: "running",
+          round: 0,
         },
         {
           role: "reviewer",
@@ -236,6 +243,7 @@ describe("TeamsPanel", () => {
           sessionId: "r2",
           detail: null,
           state: "done",
+          round: 0,
         },
       ],
     });
@@ -278,6 +286,7 @@ describe("TeamsPanel", () => {
           sessionId: "s9",
           detail: null,
           state: "running",
+          round: 0,
         },
       ],
     });
@@ -325,6 +334,7 @@ describe("TeamsPanel", () => {
           sessionId: "r1",
           detail: null,
           state: "running",
+          round: 0,
         },
         {
           role: "reviewer",
@@ -333,6 +343,7 @@ describe("TeamsPanel", () => {
           sessionId: "r2",
           detail: null,
           state: "done",
+          round: 0,
         },
       ],
     });

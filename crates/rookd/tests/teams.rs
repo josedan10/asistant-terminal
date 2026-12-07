@@ -16,7 +16,7 @@ use rookd::profiles::Profiles;
 use rookd::routing::{Role, RolesConfig};
 use rookd::sessions::Manager;
 use rookd::store::Store;
-use rookd::teams::{RolesSource, Team, TeamRequest, TeamStatus, Teams};
+use rookd::teams::{PlannedBy, RolesSource, Team, TeamRequest, TeamStatus, Teams};
 use rookd::worktrees::Worktrees;
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -163,6 +163,38 @@ fn request(e: &Env) -> TeamRequest {
     }
 }
 
+/// A fake `claude` that answers the orchestrator with `plan` (its JSON reply) and runs `otherwise`
+/// for every other stage. Each call's arguments are appended to `<root>/calls`.
+fn orchestrating_claude(e: &Env, plan: &str, otherwise: &str) {
+    let reply = e.root.join("orchestrator.jsonl");
+    let lines = [
+        serde_json::json!({ "type": "system", "subtype": "init", "session_id": "orch", "model": "claude-haiku-5-5" }),
+        serde_json::json!({ "type": "result", "subtype": "success", "is_error": false, "result": plan }),
+    ];
+    let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(&reply, body).unwrap();
+    let calls = e.root.join("calls");
+    fake(
+        &e.bin,
+        "claude",
+        &format!(
+            "printf '%s\\n===\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'You are the orchestrator'*) cat '{}' ;;\n  *) {otherwise} ;;\nesac",
+            calls.display(),
+            reply.display()
+        ),
+    );
+}
+
+/// The arguments of every `claude` call so far, one entry per call.
+fn calls(e: &Env) -> Vec<String> {
+    std::fs::read_to_string(e.root.join("calls"))
+        .unwrap_or_default()
+        .split("\n===\n")
+        .filter(|c| !c.trim().is_empty())
+        .map(String::from)
+        .collect()
+}
+
 /// Wait until the team is no longer running (or the time runs out).
 async fn settled(teams: &Teams, id: &str) -> Team {
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -175,20 +207,21 @@ async fn settled(teams: &Teams, id: &str) -> Team {
     }
 }
 
-// The whole pipeline: planner, coder, tester and reviewer each run on the agent the roles name,
-// in one worktree, and the team ends done. The checkout the user has is not touched.
+// The whole pipeline: the orchestrator's reply is not a plan, so planner, coder, tester and
+// reviewer each run on the agent the roles name, in one worktree, and the team ends done. The
+// checkout the user has is not touched.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_team_runs_every_stage_in_its_own_worktree() {
     let e = env();
     fake(
         &e.bin,
         "claude",
-        &format!("cat {}", fixture("claude", "basic-tool-call")),
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
     );
     fake(
         &e.bin,
         "codex",
-        &format!("cat {}", fixture("codex", "basic-tool-call")),
+        &format!("cat '{}'", fixture("codex", "basic-tool-call")),
     );
     let t = teams(&e, roles("codex"));
     let started = t.start(request(&e)).await.unwrap();
@@ -205,12 +238,21 @@ async fn a_team_runs_every_stage_in_its_own_worktree() {
     assert_eq!(
         roles,
         vec![
+            ("orchestrator".into(), "claude".into()),
             ("planner".into(), "claude".into()),
             ("coder".into(), "claude".into()),
             ("tester".into(), "claude".into()),
             ("reviewer".into(), "codex".into()),
         ]
     );
+    assert_eq!(done.planned_by, PlannedBy::Every);
+    let note = done.plan_note.clone().unwrap();
+    assert!(
+        note.starts_with("the orchestrator gave no plan (the reply has no JSON)"),
+        "{note}"
+    );
+    assert_eq!(done.steps.len(), 4);
+    assert!(done.steps.iter().all(|s| s.task.is_empty()));
     assert!(done.stages.iter().all(|s| s.session_id.is_some()));
     assert!(
         done.stages
@@ -231,7 +273,7 @@ async fn a_team_is_deferred_when_no_candidate_can_take_a_role() {
     fake(
         &e.bin,
         "claude",
-        &format!("cat {}", fixture("claude", "basic-tool-call")),
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
     );
     let t = teams(&e, roles("claude"));
     let started = t.start(request(&e)).await.unwrap();
@@ -313,12 +355,12 @@ async fn choosing_an_agent_for_a_deferred_role_lets_the_team_finish() {
     fake(
         &e.bin,
         "claude",
-        &format!("cat {}", fixture("claude", "basic-tool-call")),
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
     );
     fake(
         &e.bin,
         "codex",
-        &format!("cat {}", fixture("codex", "basic-tool-call")),
+        &format!("cat '{}'", fixture("codex", "basic-tool-call")),
     );
     let t = teams(&e, roles("claude"));
     let started = t.start(request(&e)).await.unwrap();
@@ -352,12 +394,19 @@ async fn choosing_an_agent_for_a_deferred_role_lets_the_team_finish() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_role_choice_is_checked_and_a_started_stage_cannot_change() {
     let e = env();
-    fake(&e.bin, "claude", "sleep 30");
+    // The orchestrator leaves the tester out; the planner then runs (and waits).
+    orchestrating_claude(
+        &e,
+        r#"{"steps":[{"role":"planner","task":"p"},{"role":"coder","task":"c"},{"role":"reviewer","task":"r"}]}"#,
+        "sleep 30",
+    );
     let t = teams(&e, roles("codex"));
     let started = t.start(request(&e)).await.unwrap();
     let id = started.id.clone();
-    let running = wait_until(&t, &id, |t| !t.stages.is_empty());
-    assert_eq!(running.stages[0].role, Role::Planner);
+    let running = wait_until(&t, &id, |t| t.stages.len() == 2);
+    assert_eq!(running.stages[0].role, Role::Orchestrator);
+    assert_eq!(running.stages[1].role, Role::Planner);
+    assert!(running.roles.iter().all(|l| l.role != Role::Tester));
 
     let refused = |r: Result<Team, rookd::teams::TeamError>| r.err().map(|e| e.to_string());
     assert!(
@@ -391,6 +440,18 @@ async fn a_role_choice_is_checked_and_a_started_stage_cannot_change() {
             .contains("model must be an id")
     );
 
+    assert!(
+        refused(t.set_role(&id, Role::Tester, Some("codex".into()), None))
+            .unwrap()
+            .contains("not in this round's plan")
+    );
+    // A follow-up waits until the team has ended.
+    assert!(
+        refused(t.follow_up(&id, "more".into()).await)
+            .unwrap()
+            .contains("still working")
+    );
+
     // A role that has not started can change, and the plan shows it as chosen.
     let team = t
         .set_role(&id, Role::Reviewer, Some("claude".into()), None)
@@ -411,4 +472,83 @@ async fn a_role_choice_is_checked_and_a_started_stage_cannot_change() {
             .unwrap()
             .contains("has ended")
     );
+}
+
+// A small goal: the orchestrator gives it to the coder alone, with a task. Only that stage runs,
+// the plan shows only the coder, and the coder's prompt carries the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_orchestrator_runs_only_the_roles_the_goal_needs() {
+    let e = env();
+    orchestrating_claude(
+        &e,
+        r#"Plan: {"steps":[{"role":"coder","task":"push the branch and open the pull request"}]}"#,
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    assert_eq!(started.planned_by, PlannedBy::Pending);
+    let done = settled(&t, &started.id).await;
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    assert_eq!(done.planned_by, PlannedBy::Orchestrator);
+    assert_eq!(done.plan_note, None);
+    let roles: Vec<Role> = done.stages.iter().map(|s| s.role).collect();
+    assert_eq!(roles, vec![Role::Orchestrator, Role::Coder]);
+    assert_eq!(done.steps.len(), 1);
+    assert_eq!(
+        done.steps[0].task,
+        "push the branch and open the pull request"
+    );
+    assert!(done.roles.iter().all(|l| l.role == Role::Coder));
+
+    let calls = calls(&e);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].contains("You are the orchestrator"));
+    assert!(calls[1].contains("You are the coder"));
+    assert!(calls[1].contains("Your task:\npush the branch and open the pull request"));
+}
+
+// A follow-up on a team that has ended runs in the same worktree: the orchestrator plans the new
+// goal knowing what the last round did, and the new stages are its next round.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follow_up_is_planned_again_in_the_same_worktree() {
+    let e = env();
+    orchestrating_claude(
+        &e,
+        r#"{"steps":[{"role":"coder","task":"do it"}]}"#,
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let first = settled(&t, &started.id).await;
+    assert_eq!(first.status, TeamStatus::Done, "{first:?}");
+
+    let next = t
+        .follow_up(&started.id, "open the pull request".into())
+        .await
+        .unwrap();
+    assert_eq!(next.status, TeamStatus::Running);
+    assert_eq!(next.planned_by, PlannedBy::Pending);
+    assert_eq!(next.follow_ups, vec!["open the pull request".to_string()]);
+    let done = settled(&t, &started.id).await;
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    assert_eq!(done.worktree, first.worktree);
+    let rounds: Vec<(Role, u32)> = done.stages.iter().map(|s| (s.role, s.round)).collect();
+    assert_eq!(
+        rounds,
+        vec![
+            (Role::Orchestrator, 0),
+            (Role::Coder, 0),
+            (Role::Orchestrator, 1),
+            (Role::Coder, 1),
+        ]
+    );
+
+    let calls = calls(&e);
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    let orchestrator = &calls[2];
+    assert!(orchestrator.contains("Goal:\nopen the pull request"));
+    assert!(orchestrator.contains("Earlier on this team (same worktree):\nGoal: add subtract"));
+    assert!(orchestrator.contains("The coder said: Sample project for Rook agent spikes."));
+    assert!(calls[3].contains("Earlier on this team"));
+    assert!(t.follow_up("nope", "x".into()).await.is_err());
 }
