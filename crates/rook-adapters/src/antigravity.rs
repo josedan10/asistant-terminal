@@ -8,7 +8,7 @@
 //! restricted. Gemini models are reached through this agent: Gemini CLI does not serve personal
 //! Google accounts.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rook_protocol::{EventKind, Role, SessionState, UsageEvent};
 use serde_json::Value;
@@ -107,6 +107,9 @@ pub struct AntigravityParser {
     text: BTreeMap<u64, String>,
     /// Subagent child session ids, by the step index that spawned them.
     children: HashMap<u64, Vec<String>>,
+    /// Tool steps already announced, and those whose outcome was reported, by step index.
+    tools: HashSet<u64>,
+    tool_results: HashSet<u64>,
     /// Usage of the steps that finished (used only if the run never reported a result).
     steps: Tokens,
     result: Option<Value>,
@@ -117,6 +120,40 @@ fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
+/// A tool call's one-line summary, as Claude's reads: the command, the path, the pattern or the
+/// URL, never file contents. Antigravity's parameters are `PascalCase` (`CommandLine`,
+/// `AbsolutePath`), so keys match without case or underscores.
+fn tool_summary(params: Option<&Value>) -> String {
+    const KEYS: [&str; 12] = [
+        "commandline",
+        "command",
+        "absolutepath",
+        "targetfile",
+        "filepath",
+        "path",
+        "searchpath",
+        "pattern",
+        "query",
+        "url",
+        "description",
+        "directorypath",
+    ];
+    let Some(obj) = params.and_then(Value::as_object) else {
+        return String::new();
+    };
+    let norm = |k: &str| k.replace('_', "").to_ascii_lowercase();
+    let text = KEYS
+        .iter()
+        .find_map(|want| {
+            obj.iter()
+                .find(|(k, _)| norm(k) == *want)
+                .and_then(|(_, v)| v.as_str())
+        })
+        .unwrap_or_default()
+        .replace('\n', " ");
+    truncate(&text, SUMMARY_MAX)
+}
+
 impl AntigravityParser {
     pub fn new(ctx: Context) -> Self {
         Self {
@@ -125,6 +162,8 @@ impl AntigravityParser {
             conversation: None,
             text: BTreeMap::new(),
             children: HashMap::new(),
+            tools: HashSet::new(),
+            tool_results: HashSet::new(),
             steps: Tokens::default(),
             result: None,
             reported_garbage: false,
@@ -187,9 +226,37 @@ impl AntigravityParser {
                 })]
             }
             Some("subagent") => self.subagents(u, index, done),
+            Some("tool") => self.tool(u, index, state),
             // The user's own prompt, and system notices, carry nothing to show.
             _ => Vec::new(),
         }
+    }
+
+    /// A tool step: one tool call, announced when first seen, with its outcome once the step ends
+    /// (`DONE` worked; `ERROR`, a denial included, or a cancel failed).
+    fn tool(&mut self, u: &Value, index: u64, state: &str) -> Vec<Out> {
+        let info = u.get("tool_info");
+        let name = s(u, "tool_name")
+            .or_else(|| info.and_then(|i| s(i, "name")))
+            .unwrap_or("tool");
+        let id = format!("step-{index}");
+        let mut out = Vec::new();
+        if self.tools.insert(index) {
+            out.push(self.root(EventKind::ToolCall {
+                id: id.clone(),
+                name: crate::tool_display_name(name),
+                summary: tool_summary(info.and_then(|i| i.get("parameters"))),
+            }));
+        }
+        let ok = match state {
+            "DONE" => true,
+            "ERROR" | "CANCELED" | "CANCELLED" => false,
+            _ => return out,
+        };
+        if self.tool_results.insert(index) {
+            out.push(self.root(EventKind::ToolResult { id, ok }));
+        }
+        out
     }
 
     /// A subagent step: each subagent it names is a child session, running until the step is done.
@@ -447,6 +514,47 @@ mod tests {
             p.resume_id().as_deref(),
             Some("caff8fac-24c2-47f1-a5cc-998777f238f0")
         );
+    }
+
+    /// Tool steps as `agy` printed them in plan mode (paths sanitized): a read that worked and a
+    /// command its headless mode denied.
+    const TOOLS: &str = r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/repo/math.js"}}}}
+{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file","duration_seconds":0.6,"tool_info":{"name":"read_file","parameters":{"Path":"/repo/math.js"},"output":"1 lines, 43 bytes"}}}
+{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls\nls -a"}}}}
+{"event":"step_update","step_update":{"step_index":3,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls\nls -a"},"error":{"type":"TOOL_ERROR","message":"user denied permission"}}}}
+{"event":"step_update","step_update":{"step_index":3,"state":"ERROR","step_type":"tool","tool_name":"run_command"}}"#;
+
+    #[test]
+    fn tool_steps_are_actions_named_as_claude_names_them() {
+        let mut p = AntigravityParser::new(ctx());
+        let out: Vec<Out> = TOOLS.lines().flat_map(|l| p.feed(l)).collect();
+        let call = |id: &str, name: &str, summary: &str| EventKind::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            summary: summary.into(),
+        };
+        let result = |id: &str, ok: bool| EventKind::ToolResult { id: id.into(), ok };
+        assert_eq!(
+            kinds(&out),
+            [
+                &call("step-2", "Read", "/repo/math.js"),
+                &result("step-2", true),
+                &call("step-3", "Bash", "ls ls -a"),
+                &result("step-3", false),
+            ],
+            "one call and one outcome per step, however often the step is reported"
+        );
+    }
+
+    #[test]
+    fn a_tool_summary_never_carries_file_contents() {
+        let params = serde_json::json!({ "TargetFile": "/repo/a.md", "CodeContent": "secret" });
+        assert_eq!(tool_summary(Some(&params)), "/repo/a.md");
+        assert_eq!(
+            tool_summary(Some(&serde_json::json!({ "CodeContent": "x" }))),
+            ""
+        );
+        assert_eq!(tool_summary(None), "");
     }
 
     #[test]

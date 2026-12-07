@@ -20,6 +20,9 @@ NDJSON:
 
 - `{event:"init", conversation_id, init{cwd, permission_mode, tools[60]}}`
 - `{event:"step_update", step_update{step_index, state ACTIVE|DONE, step_type user_input|agent_response|subagent|system_message, text_delta, usage, duration_seconds, subagent_info}}`
+- Tool steps (seen 2026-12-07): `step_type: "tool"` with `tool_name` (`read_file`, `run_command`, …) and
+  `tool_info{name, parameters, output | error{type, message}}`. Parameters are `PascalCase` (`Path`,
+  `CommandLine`). A step is `ACTIVE`, then `DONE` or `ERROR`; a headless permission denial is an `ERROR`.
 - `{event:"result", result{status SUCCESS|ERROR, error, response, num_turns, usage}}`
 
 ## Subagents
