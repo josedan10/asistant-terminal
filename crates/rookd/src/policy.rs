@@ -140,16 +140,33 @@ impl Policy {
     pub fn load(path: &Path) -> Result<Self, PolicyError> {
         let shown = path.display().to_string();
         match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|source| PolicyError::Json {
-                path: shown,
-                source,
-            }),
+            Ok(bytes) => serde_json::from_slice::<Self>(&bytes)
+                .map(Self::with_default_agents)
+                .map_err(|source| PolicyError::Json {
+                    path: shown,
+                    source,
+                }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(source) => Err(PolicyError::Io {
                 path: shown,
                 source,
             }),
         }
+    }
+
+    /// A policy saved before an agent CLI was supported has no rule for it. Add an allow rule for
+    /// each default agent CLI the file does not mention, so a new agent works without editing the
+    /// file. Any rule the person wrote for a command, allow, ask or deny, is kept as it is.
+    fn with_default_agents(mut self) -> Self {
+        for command in DEFAULT_ALLOW {
+            if !self.rules.iter().any(|r| r.command == *command) {
+                self.rules.push(Rule {
+                    command: (*command).into(),
+                    decision: Decision::Allow,
+                });
+            }
+        }
+        self
     }
 
     /// Add `{tool, allow}` for exactly this tool name (no wildcards). Returns whether the policy
@@ -531,6 +548,27 @@ mod tests {
         assert_eq!(Policy::load(&path).unwrap().rules[0].command, "sh");
         std::fs::write(&path, r#"{"rules":[],"extra":1}"#).unwrap();
         assert!(matches!(Policy::load(&path), Err(PolicyError::Json { .. })));
+    }
+
+    #[test]
+    fn a_saved_policy_gains_allow_rules_for_agents_it_does_not_mention() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        std::fs::write(
+            &path,
+            r#"{"rules":[{"command":"claude","decision":"allow"},{"command":"codex","decision":"deny"},{"command":"sh","decision":"allow"}]}"#,
+        )
+        .unwrap();
+        let p = Policy::load(&path).unwrap();
+        let decision = |c: &str| p.rules.iter().find(|r| r.command == c).map(|r| r.decision);
+        for agent in DEFAULT_ALLOW.iter().filter(|c| **c != "codex") {
+            assert_eq!(decision(agent), Some(Decision::Allow), "{agent}");
+        }
+        assert_eq!(decision("codex"), Some(Decision::Deny));
+        assert_eq!(decision("sh"), Some(Decision::Allow));
+        assert_eq!(p.rules.iter().filter(|r| r.command == "claude").count(), 1);
+        let cwd = dir.path();
+        assert_eq!(p.decide(&argv("agy"), cwd, cwd).decision, Decision::Allow);
     }
 
     #[test]
