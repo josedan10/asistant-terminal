@@ -445,13 +445,6 @@ async fn a_role_choice_is_checked_and_a_started_stage_cannot_change() {
             .unwrap()
             .contains("not in this round's plan")
     );
-    // A follow-up waits until the team has ended.
-    assert!(
-        refused(t.follow_up(&id, "more".into()).await)
-            .unwrap()
-            .contains("still working")
-    );
-
     // A role that has not started can change, and the plan shows it as chosen.
     let team = t
         .set_role(&id, Role::Reviewer, Some("claude".into()), None)
@@ -551,4 +544,126 @@ async fn a_follow_up_is_planned_again_in_the_same_worktree() {
     assert!(orchestrator.contains("The coder said: Sample project for Rook agent spikes."));
     assert!(calls[3].contains("Earlier on this team"));
     assert!(t.follow_up("nope", "x".into()).await.is_err());
+}
+
+// A message sent while the team works waits for the step that runs to finish. Then the
+// orchestrator plans a new round with the message, knowing which steps were left, and the team
+// finishes that round instead of the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_while_the_team_works_is_planned_before_the_next_step() {
+    let e = env();
+    orchestrating_claude(
+        &e,
+        r#"{"steps":[{"role":"planner","task":"plan it"},{"role":"coder","task":"write it"}]}"#,
+        &format!("sleep 1; cat '{}'", fixture("claude", "basic-tool-call")),
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let id = started.id.clone();
+    let planning = wait_until(&t, &id, |t| {
+        t.stages.iter().any(|s| s.role == Role::Planner)
+    });
+    assert_eq!(planning.status, TeamStatus::Running, "{planning:?}");
+
+    let queued = t.follow_up(&id, "use a bigint".into()).await.unwrap();
+    assert_eq!(queued.status, TeamStatus::Running);
+    assert_eq!(queued.queued, vec!["use a bigint".to_string()]);
+    assert!(
+        queued.follow_ups.is_empty(),
+        "the round has not started yet"
+    );
+
+    let done = wait_until(&t, &id, |t| {
+        t.status != TeamStatus::Running
+            && t.stages
+                .iter()
+                .any(|s| s.round == 1 && s.role == Role::Coder)
+    });
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    assert!(done.queued.is_empty());
+    assert_eq!(done.follow_ups, vec!["use a bigint".to_string()]);
+    let rounds: Vec<(Role, u32)> = done.stages.iter().map(|s| (s.role, s.round)).collect();
+    assert_eq!(
+        rounds,
+        vec![
+            (Role::Orchestrator, 0),
+            (Role::Planner, 0),
+            (Role::Orchestrator, 1),
+            (Role::Planner, 1),
+            (Role::Coder, 1),
+        ],
+        "the old round's coder never ran"
+    );
+
+    let calls = calls(&e);
+    let orchestrator = &calls[2];
+    assert!(orchestrator.contains("You are the orchestrator"));
+    assert!(orchestrator.contains("Goal:\nuse a bigint"));
+    assert!(orchestrator.contains("Goal: add subtract"));
+    assert!(orchestrator.contains("It ended before every step ran: a person sent a new message."));
+    assert!(orchestrator.contains("Not done yet:\n- the coder: write it"));
+}
+
+// Stop drops the messages queued so far. A message after the stop starts the next round at once,
+// so stop and send redirects the team without waiting for the step that ran. A team holds a
+// bounded number of messages.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_then_a_message_redirects_the_team_at_once() {
+    let e = env();
+    orchestrating_claude(
+        &e,
+        r#"{"steps":[{"role":"planner","task":"plan it"}]}"#,
+        "sleep 30",
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let id = started.id.clone();
+    wait_until(&t, &id, |t| {
+        t.stages
+            .iter()
+            .any(|s| s.role == Role::Planner && s.session_id.is_some())
+    });
+
+    for n in 0..rookd::teams::QUEUE_MAX {
+        t.follow_up(&id, format!("message {n}")).await.unwrap();
+    }
+    let full = t.follow_up(&id, "one too many".into()).await.unwrap_err();
+    assert!(full.to_string().contains("messages waiting"), "{full}");
+
+    let stopped = t.stop(&id).await.unwrap();
+    assert!(stopped.queued.is_empty(), "a stop drops the queue");
+    let stopped = settled(&t, &id).await;
+    assert_eq!(stopped.status, TeamStatus::Stopped, "{stopped:?}");
+    assert!(stopped.follow_ups.is_empty());
+
+    let next = t
+        .follow_up(&id, "write the docs instead".into())
+        .await
+        .unwrap();
+    assert_eq!(next.status, TeamStatus::Running);
+    assert_eq!(next.follow_ups, vec!["write the docs instead".to_string()]);
+    assert!(next.queued.is_empty());
+    let working = wait_until(&t, &id, |t| {
+        t.stages
+            .iter()
+            .any(|s| s.round == 1 && s.role == Role::Planner)
+    });
+    assert!(
+        working
+            .stages
+            .iter()
+            .any(|s| s.round == 1 && s.role == Role::Planner),
+        "{working:?}"
+    );
+    let calls = calls(&e);
+    let orchestrator = calls
+        .iter()
+        .rev()
+        .find(|c| c.contains("You are the orchestrator"))
+        .unwrap();
+    assert!(orchestrator.contains("Goal:\nwrite the docs instead"));
+    assert!(orchestrator.contains("It ended before every step ran: a person stopped it."));
+    assert!(orchestrator.contains("Not done yet:\n- the planner: plan it"));
+    t.stop(&id).await.unwrap();
+    settled(&t, &id).await;
 }

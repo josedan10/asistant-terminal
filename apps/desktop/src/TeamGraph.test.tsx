@@ -59,6 +59,7 @@ function team(extra: Partial<Team> = {}): Team {
     plannedBy: "pending",
     planNote: null,
     followUps: [],
+    queued: [],
     ...extra,
   };
 }
