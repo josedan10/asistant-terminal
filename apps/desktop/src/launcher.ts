@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type AdapterId = "claude" | "codex" | "grok";
+export type AdapterId = "claude" | "codex" | "grok" | "antigravity";
 
 export const ADAPTERS: { id: AdapterId; label: string; takesModel: boolean }[] = [
   { id: "claude", label: "Claude Code", takesModel: true },
   { id: "codex", label: "Codex", takesModel: true },
   { id: "grok", label: "Grok", takesModel: false },
+  // Antigravity runs Gemini models (and Claude) for personal Google accounts.
+  { id: "antigravity", label: "Antigravity (Gemini)", takesModel: true },
 ];
 
 export interface LaunchInput {
@@ -37,7 +39,7 @@ export interface ModelOption {
 /** The dropdown's choices per agent. Grok picks its own model, so it never has any. */
 export type Models = Record<AdapterId, ModelOption[]>;
 
-export const NO_MODELS: Models = { claude: [], codex: [], grok: [] };
+export const NO_MODELS: Models = { claude: [], codex: [], grok: [], antigravity: [] };
 
 export interface LauncherApi {
   models(): Promise<Models>;
@@ -74,9 +76,9 @@ const SOURCES = new Set(["builtin", "recent", "custom"]);
 
 /** `models.list` reply -> choices; malformed entries are dropped, never trusted. */
 export function parseModels(raw: unknown): Models {
-  const out: Models = { claude: [], codex: [], grok: [] };
+  const out: Models = { claude: [], codex: [], grok: [], antigravity: [] };
   if (!isObj(raw)) return out;
-  for (const agent of ["claude", "codex", "grok"] as const) {
+  for (const agent of ["claude", "codex", "grok", "antigravity"] as const) {
     const list = raw[agent];
     if (!Array.isArray(list)) continue;
     for (const m of list) {

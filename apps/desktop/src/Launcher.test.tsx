@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Launcher } from "./Launcher.tsx";
 import {
+  ADAPTERS,
   type LauncherApi,
   loadDir,
   type Models,
@@ -18,6 +19,7 @@ const MODELS: Models = {
   ],
   codex: [{ id: "gpt-5.5", label: "gpt-5.5", source: "recent" }],
   grok: [],
+  antigravity: [],
 };
 
 function api(over: Partial<LauncherApi> = {}): LauncherApi {
@@ -92,7 +94,16 @@ describe("parseModels", () => {
       ["no-label", "no-label"],
     ]);
     expect(got.codex).toEqual([]);
-    expect(parseModels(null)).toEqual({ claude: [], codex: [], grok: [] });
+    expect(parseModels(null)).toEqual({ claude: [], codex: [], grok: [], antigravity: [] });
+  });
+
+  it("offers Antigravity's Gemini and Claude models, and the adapter for it", () => {
+    const got = parseModels({
+      antigravity: [{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", source: "builtin" }],
+    });
+    expect(got.antigravity.map((m) => m.id)).toEqual(["gemini-4-neon-high"]);
+    expect(ADAPTERS.map((a) => a.id)).toContain("antigravity");
+    expect(ADAPTERS.find((a) => a.id === "antigravity")?.takesModel).toBe(true);
   });
 });
 

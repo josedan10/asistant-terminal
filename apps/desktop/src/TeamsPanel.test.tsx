@@ -9,6 +9,7 @@ const models: Models = {
   claude: [{ id: "claude-opus-5-5", label: "Opus 5.5", source: "builtin" }],
   codex: [],
   grok: [],
+  antigravity: [],
 };
 const launcher: Pick<LauncherApi, "models"> = { models: async () => models };
 

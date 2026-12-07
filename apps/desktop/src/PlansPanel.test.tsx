@@ -40,6 +40,15 @@ describe("PlansPanel", () => {
           source: "parsed_log",
           observedAt: NOW,
         },
+        {
+          provider: "xai",
+          account: "grok",
+          window: "weekly",
+          usedPct: 37,
+          resetsAt: NOW + 2 * 24 * 3600_000,
+          source: "parsed_log",
+          observedAt: NOW,
+        },
         { provider: "x" },
       ]),
     });
@@ -47,8 +56,9 @@ describe("PlansPanel", () => {
     expect(
       bars.map((b) => [b.getAttribute("aria-label"), b.getAttribute("aria-valuenow")]),
     ).toEqual([
-      ["anthropic 5-hour", "42"],
-      ["openai weekly", "91"],
+      ["Claude 5-hour", "42"],
+      ["Codex weekly", "91"],
+      ["Grok weekly", "37"],
     ]);
     const panel = screen.getByRole("region", { name: "plans" });
     expect(panel.textContent).toContain("reported");
