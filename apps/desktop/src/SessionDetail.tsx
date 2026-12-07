@@ -214,7 +214,7 @@ export function SessionDetail({
             sharing={sharing}
             assisted={card.assisted === true}
           />
-          <ReplyBox onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
+          <ReplyBox cwd={card.cwd} onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
         </div>
       )}
     </section>

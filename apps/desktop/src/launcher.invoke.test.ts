@@ -46,6 +46,17 @@ describe("what the app sends to the daemon", () => {
     expect(sent.every((l) => l.conversation === true)).toBe(true);
   });
 
+  it("sends pasted images to the launch as base64 only", async () => {
+    await tauriLauncher.launch({
+      ...input("claude"),
+      images: [
+        { id: "1", name: "a", type: "image/png", size: 1, dataUrl: "data:image/png;base64,QUJD" },
+      ],
+    });
+    await tauriLauncher.launch(input("claude"));
+    expect(invoke.mock.calls.map((c) => c[1].launch.images)).toEqual([["QUJD"], []]);
+  });
+
   it("sends a reply to its own session", async () => {
     invoke.mockResolvedValue({ sessionId: "s1" });
     await tauriControls.reply("s1", "go on");

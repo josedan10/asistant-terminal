@@ -12,6 +12,8 @@ import {
   tauriLauncher,
   type Worktree,
 } from "./launcher.ts";
+import { PromptImageChips } from "./PromptImageChips.tsx";
+import { usePromptImages } from "./promptImages.ts";
 
 /** The dropdown value that means "let me type an id". */
 const OTHER = "\u0000other";
@@ -97,6 +99,7 @@ export function Launcher({
     base: "",
     assisted: false,
   }));
+  const pics = usePromptImages();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [models, setModels] = useState<Models>(NO_MODELS);
@@ -117,7 +120,8 @@ export function Launcher({
   const choices = models[input.adapter];
   const known = choices.some((m) => m.id === input.model);
   const selected = typing || (input.model !== "" && !known) ? OTHER : input.model;
-  const invalid = problem(input);
+  const withImages = { ...input, images: pics.images };
+  const invalid = problem(withImages);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -125,7 +129,7 @@ export function Launcher({
     setBusy(true);
     setError(null);
     try {
-      const r = await api.launch({ ...input, model: takesModel ? input.model : "" });
+      const r = await api.launch({ ...withImages, model: takesModel ? input.model : "" });
       saveDir(input.dir.trim());
       onLaunched(r.sessionId);
     } catch (err) {
@@ -219,8 +223,18 @@ export function Launcher({
             className={`${field} h-24`}
             value={input.prompt}
             onChange={(e) => set("prompt", e.target.value)}
+            onPaste={pics.onPaste}
+            onDragOver={pics.onDragOver}
+            onDrop={pics.onDrop}
           />
         </label>
+        <PromptImageChips
+          images={pics.images}
+          error={pics.error}
+          disabled={busy}
+          onAdd={(f) => void pics.add(f)}
+          onRemove={pics.remove}
+        />
         <label className="flex items-center gap-2 text-sm text-neutral-300">
           <input
             type="checkbox"
