@@ -196,7 +196,7 @@ fn the_session_maps_to_events_with_a_subagent_child() {
     ));
     assert!(
         root.iter()
-            .any(|e| matches!(e, EventKind::ToolCall { name, .. } if name == "spawn_subagent"))
+            .any(|e| matches!(e, EventKind::ToolCall { name, .. } if name == "Task"))
     );
     assert!(
         root.iter()
@@ -212,7 +212,7 @@ fn the_session_maps_to_events_with_a_subagent_child() {
         }
     ));
     assert!(child.iter().any(
-        |e| matches!(e, EventKind::ToolCall { name, summary, .. } if name == "grep" && summary.starts_with("def add"))
+        |e| matches!(e, EventKind::ToolCall { name, summary, .. } if name == "Grep" && summary.starts_with("def add"))
     ));
     assert!(
         child.iter().any(|e| matches!(e, EventKind::Message { .. })),
