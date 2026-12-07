@@ -10,7 +10,7 @@ export type StageRole = (typeof STAGE_ROLES)[number];
 export type TeamRole = "orchestrator" | StageRole;
 export type TeamStatus = "running" | "done" | "failed" | "stopped" | "deferred";
 export type RoleSource = "routed" | "chosen" | "unrouted";
-/** Who decided the current round's stages: not yet, the orchestrator, or no one (every stage). */
+/** Who decided the current round's stages: not yet, the orchestrator, or no one (`every`: the coder alone). */
 export type PlannedBy = "pending" | "orchestrator" | "every";
 
 /** Agents a stage can run on today (the ones with a structured adapter). */
@@ -36,7 +36,7 @@ export interface Stage {
   round: number;
 }
 
-/** One step of the current round's plan; `task` is empty when every stage runs without a plan. */
+/** One step of the current round's plan; `task` is empty when the coder runs without a plan. */
 export interface Step {
   role: StageRole;
   task: string;
@@ -54,7 +54,7 @@ export interface Team {
   roles: RoleLine[];
   steps: Step[];
   plannedBy: PlannedBy;
-  /** Why every stage runs, when the orchestrator could not plan. */
+  /** Why the coder alone runs, when the orchestrator could not plan. */
   planNote: string | null;
   /** Goals given after the first, oldest first. */
   followUps: string[];

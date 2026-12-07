@@ -387,10 +387,15 @@ async fn a_reply_that_cannot_start_leaves_the_conversation_waiting() {
 }
 
 /// Wait until the store has the continuation of `id` (it is written just after the turn ends).
+/// The continuation a restarted daemon would bring back: stored, and with the session stored as
+/// waiting. The state is written from events, so it can trail the live session's own state and
+/// the continuation; a restart before then would not find the conversation.
 async fn stored_continuation(bus: &Bus, id: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some((_, Some(json))) = bus.store().continuation(id).unwrap() {
+        if let Some((state, Some(json))) = bus.store().continuation(id).unwrap()
+            && state == "waiting_input"
+        {
             return json;
         }
         assert!(Instant::now() < deadline, "no continuation was stored");
