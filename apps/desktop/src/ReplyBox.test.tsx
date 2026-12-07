@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { REPLY_MAX, ReplyBox } from "./ReplyBox.tsx";
 
@@ -86,5 +86,78 @@ describe("ReplyBox", () => {
     });
     expect(onSend).toHaveBeenCalledTimes(1);
     await act(async () => finish());
+  });
+
+  describe("images", () => {
+    const png = () => new File(["x"], "shot.png", { type: "image/png" });
+    const paste = (files: File[]) =>
+      fireEvent.paste(box(), { clipboardData: { files, types: ["Files"] } });
+    const attached = async () => waitFor(() => screen.getByAltText("shot.png"));
+
+    it("takes a pasted screenshot, saves it in the session folder and names it in the reply", async () => {
+      const onSend = vi.fn(async () => undefined);
+      const save = vi.fn(async () => ["/w/.rook/attachments/a.png"]);
+      render(<ReplyBox onSend={onSend} cwd="/w" save={save} />);
+      paste([png()]);
+      await attached();
+      type("what is wrong here?");
+      await act(async () => {
+        fireEvent.click(send());
+      });
+      expect(save).toHaveBeenCalledWith("/w", expect.arrayContaining([expect.anything()]));
+      expect(onSend).toHaveBeenCalledWith(
+        "what is wrong here?\n\nRead these image files:\n- /w/.rook/attachments/a.png",
+      );
+      expect(screen.queryByAltText("shot.png")).toBeNull();
+    });
+
+    it("sends images alone with a fixed sentence", async () => {
+      const onSend = vi.fn(async () => undefined);
+      render(
+        <ReplyBox onSend={onSend} cwd="/w" save={async () => ["/w/.rook/attachments/a.png"]} />,
+      );
+      paste([png()]);
+      await attached();
+      expect(send().disabled).toBe(false);
+      await act(async () => {
+        fireEvent.click(send());
+      });
+      expect(onSend).toHaveBeenCalledWith(
+        expect.stringMatching(/^Look at the attached images\.\n\nRead these image files:/),
+      );
+    });
+
+    it("lets a chip be removed before sending", async () => {
+      render(<ReplyBox onSend={vi.fn()} cwd="/w" save={vi.fn()} />);
+      paste([png()]);
+      await attached();
+      fireEvent.click(screen.getByRole("button", { name: "Remove shot.png" }));
+      expect(screen.queryByAltText("shot.png")).toBeNull();
+      expect(send().disabled).toBe(true);
+    });
+
+    it("refuses an unsupported image type with a reason", async () => {
+      render(<ReplyBox onSend={vi.fn()} cwd="/w" save={vi.fn()} />);
+      paste([new File(["x"], "v.svg", { type: "image/svg+xml" })]);
+      await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("only PNG"));
+    });
+
+    it("keeps images and text when saving fails", async () => {
+      const onSend = vi.fn();
+      render(<ReplyBox onSend={onSend} cwd="/w" save={async () => Promise.reject("disk full")} />);
+      paste([png()]);
+      await attached();
+      await act(async () => {
+        fireEvent.click(send());
+      });
+      expect(onSend).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toContain("disk full");
+      expect(screen.getByAltText("shot.png")).toBeTruthy();
+    });
+
+    it("has no image controls without a session folder", () => {
+      render(<ReplyBox onSend={vi.fn()} />);
+      expect(screen.queryByText("Attach image")).toBeNull();
+    });
   });
 });
