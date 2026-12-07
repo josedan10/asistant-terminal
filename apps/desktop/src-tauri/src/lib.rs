@@ -188,6 +188,20 @@ async fn session_set_model(
     .await
 }
 
+/// Choose what a Codex conversation's next message may touch (`sessions.setSandbox`):
+/// `read-only` or `workspace-write` (its folder). The daemon refuses anything else.
+#[tauri::command]
+async fn session_set_sandbox(
+    session_id: String,
+    sandbox: String,
+) -> Result<serde_json::Value, String> {
+    oneshot(
+        "sessions.setSandbox",
+        serde_json::json!({ "sessionId": session_id, "sandbox": sandbox }),
+    )
+    .await
+}
+
 /// Turn assisted mode on or off for a conversation (`sessions.setAssisted`): the person's own
 /// shell beside an agent that only reads, explains and suggests.
 #[tauri::command]
@@ -614,6 +628,7 @@ pub fn run() {
             session_reply,
             images_save,
             session_set_model,
+            session_set_sandbox,
             session_set_assisted,
             session_share,
             session_shared,
