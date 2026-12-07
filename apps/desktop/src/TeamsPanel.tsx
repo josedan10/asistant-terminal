@@ -13,6 +13,8 @@ import {
   tauriLauncher,
 } from "./launcher.ts";
 import type { MainKeyHandler } from "./mainFocus.ts";
+import { PromptImageChips } from "./PromptImageChips.tsx";
+import { composePrompt, saveImages, usePromptImages } from "./promptImages.ts";
 import { ReplyBox } from "./ReplyBox.tsx";
 import { SessionStats } from "./SessionDetail.tsx";
 import { TeamGraph } from "./TeamGraph.tsx";
@@ -52,6 +54,7 @@ export function TeamsPanel({
   onZoom,
   onOpenSession,
   keys,
+  save = saveImages,
 }: {
   /** The project a new team works in (a git repository). */
   cwd: string;
@@ -70,11 +73,14 @@ export function TeamsPanel({
   onOpenSession?: (sessionId: string) => void;
   /** Where the main region's keys go while the team graph is on screen. */
   keys?: MutableRefObject<MainKeyHandler | null>;
+  /** Writes pasted images to a folder and returns their paths (the goal names them). */
+  save?: typeof saveImages;
 }) {
   const ownKeys = useRef<MainKeyHandler | null>(null);
   const [teams, setTeams] = useState<Team[]>([]);
   const [models, setModels] = useState<Models>(NO_MODELS);
   const [goal, setGoal] = useState("");
+  const pics = usePromptImages();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
@@ -140,17 +146,21 @@ export function TeamsPanel({
     }
   };
 
+  const empty = goal.trim() === "" && pics.images.length === 0;
   const start = async (e: FormEvent) => {
     e.preventDefault();
-    if (busy || goal.trim() === "" || cwd === "") return;
+    if (busy || empty || cwd === "") return;
     setBusy(true);
     setError(null);
     try {
-      const team = await api.start(goal.trim(), cwd);
+      // Images are files in the project's ignored attachments folder; the goal names them.
+      const paths = pics.images.length > 0 ? await save(cwd, pics.images) : [];
+      const team = await api.start(composePrompt(goal.trim(), paths), cwd);
       setTeams((cur) => [team, ...cur]);
       setFocus(team.id);
       setSelection(null);
       setGoal("");
+      pics.clear();
     } catch (err) {
       setError(String(err));
     } finally {
@@ -188,6 +198,9 @@ export function TeamsPanel({
         <form
           aria-label="start team"
           onSubmit={(e) => void start(e)}
+          onPaste={cwd ? pics.onPaste : undefined}
+          onDragOver={cwd ? pics.onDragOver : undefined}
+          onDrop={cwd ? pics.onDrop : undefined}
           className="flex flex-col gap-1"
         >
           <textarea
@@ -198,10 +211,19 @@ export function TeamsPanel({
             placeholder="A goal for a team of agents…"
             className="resize-none border border-hud-line bg-hud-panel px-2 py-1 text-sm text-hud-ice"
           />
+          {cwd !== "" && (
+            <PromptImageChips
+              images={pics.images}
+              error={pics.error}
+              disabled={busy}
+              onAdd={(f) => void pics.add(f)}
+              onRemove={pics.remove}
+            />
+          )}
           <div className="flex items-center gap-2 text-xs text-hud-dim">
             <button
               type="submit"
-              disabled={busy || goal.trim() === "" || cwd === ""}
+              disabled={busy || empty || cwd === ""}
               className="border border-hud-cyan/60 px-2 py-0.5 text-hud-cyan hover:bg-hud-cyan/10 disabled:opacity-40"
             >
               Start team
@@ -225,6 +247,23 @@ export function TeamsPanel({
             cards={cards}
             onOpen={(node) => openNode(focusedTeam, node)}
             keys={keys ?? ownKeys}
+          />
+        )}
+        {focusedTeam && (
+          <TeamMessage
+            key={`message-${focusedTeam.id}`}
+            team={focusedTeam}
+            save={save}
+            onSend={async (text) => {
+              setError(null);
+              try {
+                replace(await api.followUp(focusedTeam.id, text));
+                return true;
+              } catch (e) {
+                setError(String(e));
+                return false;
+              }
+            }}
           />
         )}
         {teams.length === 0 ? (
@@ -270,6 +309,7 @@ export function TeamsPanel({
           focus={selection.node}
           stage={stage}
           sessionId={stage?.sessionId ?? null}
+          worktree={selectedTeam.worktree}
           store={store}
           fetcher={timelineFetcher}
           controls={controls}
@@ -397,6 +437,111 @@ function TeamCard({
         </ol>
       )}
     </li>
+  );
+}
+
+/**
+ * The conversation with a team: a person can send a message at any time. A team that has ended
+ * starts a new round on it; a working team holds it until its next step, when the orchestrator
+ * plans again and may keep, change or drop what is left.
+ */
+function TeamMessage({
+  team,
+  onSend,
+  save,
+}: {
+  team: Team;
+  /** Sends the message; true when the daemon took it. */
+  onSend: (text: string) => Promise<boolean>;
+  save: typeof saveImages;
+}) {
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const pics = usePromptImages();
+  const ended = ENDED.has(team.status);
+  // Images are saved in the team's worktree, where its agents work.
+  const canAttach = team.worktree !== "";
+  const empty = text.trim() === "" && pics.images.length === 0;
+  const send = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (sending || empty) return;
+    setSending(true);
+    setProblem(null);
+    try {
+      const paths = pics.images.length > 0 ? await save(team.worktree, pics.images) : [];
+      if (await onSend(composePrompt(text.trim(), paths))) {
+        setText("");
+        pics.clear();
+      }
+    } catch (err) {
+      setProblem(String(err));
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <form
+      aria-label={`message team ${team.id}`}
+      onSubmit={(e) => void send(e)}
+      onPaste={canAttach ? pics.onPaste : undefined}
+      onDragOver={canAttach ? pics.onDragOver : undefined}
+      onDrop={canAttach ? pics.onDrop : undefined}
+      className="flex flex-col gap-1"
+    >
+      {team.queued.length > 0 && (
+        <section aria-label="queued messages" className="text-xs text-hud-dim">
+          <p>Waiting for the orchestrator, before the next step:</p>
+          <ol className="list-inside list-decimal text-hud-ice">
+            {team.queued.map((m, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: messages may repeat and have no id
+              <li key={i} className="truncate">
+                {m}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+      <textarea
+        aria-label="message to team"
+        value={text}
+        rows={2}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send();
+        }}
+        placeholder={ended ? "Give this team another goal…" : "Redirect this team or add a task…"}
+        className="resize-none border border-hud-line bg-hud-panel px-2 py-1 text-sm text-hud-ice"
+      />
+      {canAttach && (
+        <PromptImageChips
+          images={pics.images}
+          error={pics.error}
+          disabled={sending}
+          onAdd={(f) => void pics.add(f)}
+          onRemove={pics.remove}
+        />
+      )}
+      <div className="flex items-center gap-2 text-xs text-hud-dim">
+        <button
+          type="submit"
+          disabled={sending || empty}
+          className="border border-hud-cyan/60 px-2 py-0.5 text-hud-cyan hover:bg-hud-cyan/10 disabled:opacity-40"
+        >
+          Send to team
+        </button>
+        <span>
+          {ended
+            ? "Starts a new round in the same worktree."
+            : "The orchestrator replans before the next step. Stop the team first to redirect it now."}
+        </span>
+      </div>
+      {problem && (
+        <p role="alert" className="text-xs text-hud-red">
+          {problem}
+        </p>
+      )}
+    </form>
   );
 }
 
@@ -608,6 +753,7 @@ function StageChat({
   focus,
   stage,
   sessionId,
+  worktree,
   store,
   fetcher,
   controls,
@@ -615,6 +761,8 @@ function StageChat({
   focus: NodeKey;
   stage: Stage | undefined;
   sessionId: string | null;
+  /** The team's worktree: images in a reply are saved there. */
+  worktree: string;
   store?: BoardStore;
   fetcher?: FetchPage;
   controls?: Controls;
@@ -640,7 +788,9 @@ function StageChat({
               speakers={["you", "agent"]}
             />
           </div>
-          {store && <StageReply store={store} id={sessionId} controls={controls} />}
+          {store && (
+            <StageReply store={store} id={sessionId} controls={controls} worktree={worktree} />
+          )}
         </>
       )}
     </aside>
@@ -651,10 +801,12 @@ function StageReply({
   store,
   id,
   controls,
+  worktree,
 }: {
   store: BoardStore;
   id: string;
   controls?: Controls;
+  worktree: string;
 }) {
   const card = useBoard(store, (s) => s.cards.get(id));
   const waiting =
@@ -662,6 +814,9 @@ function StageReply({
     (card.agent === "claude" || card.agent === "codex" || card.agent === "grok") &&
     !card.parentId;
   return waiting ? (
-    <ReplyBox onSend={(text) => (controls ?? tauriControls).reply(id, text)} />
+    <ReplyBox
+      onSend={(text) => (controls ?? tauriControls).reply(id, text)}
+      cwd={worktree || undefined}
+    />
   ) : null;
 }

@@ -42,6 +42,7 @@ function team(extra: Partial<Team> = {}): Team {
     plannedBy: "pending",
     planNote: null,
     followUps: [],
+    queued: [],
     ...extra,
   };
 }
@@ -61,6 +62,12 @@ function api(
       }),
     ),
     stop: vi.fn(async () => team({ status: "stopped" })),
+    followUp: vi.fn(async (id: string, goal: string) => {
+      const t = teams.find((x) => x.id === id) ?? team({ id });
+      return t.status === "running"
+        ? { ...t, queued: [...t.queued, goal] }
+        : { ...t, status: "running", followUps: [...t.followUps, goal] };
+    }),
   } as never;
 }
 
@@ -166,6 +173,116 @@ describe("TeamsPanel", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start team" })));
     expect(a.start).toHaveBeenCalledWith("add subtract", "/repo");
     expect(await screen.findByLabelText("team t2")).toBeTruthy();
+  });
+
+  it("sends a message to a working team, which waits for the orchestrator", async () => {
+    const a = api();
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    const box = await screen.findByLabelText("message to team");
+    expect(screen.getByText(/replans before the next step/)).toBeTruthy();
+    const send = screen.getByRole("button", { name: "Send to team" });
+    expect(send.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(box, { target: { value: "  use a bigint " } });
+    await act(async () => fireEvent.click(send));
+    expect(a.followUp).toHaveBeenCalledWith("t1", "use a bigint");
+    const queued = await screen.findByLabelText("queued messages");
+    expect(queued.textContent).toContain("use a bigint");
+    expect((box as HTMLTextAreaElement).value).toBe("");
+
+    // A second message, sent with the keyboard, joins the first.
+    fireEvent.change(box, { target: { value: "and add tests" } });
+    await act(async () => fireEvent.keyDown(box, { key: "Enter", metaKey: true }));
+    expect(a.followUp).toHaveBeenLastCalledWith("t1", "and add tests");
+  });
+
+  it("gives a team that has ended another goal", async () => {
+    const a = api([team({ status: "done" })]);
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    const box = await screen.findByLabelText("message to team");
+    expect(screen.getByText("Starts a new round in the same worktree.")).toBeTruthy();
+    fireEvent.change(box, { target: { value: "open the pull request" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to team" })));
+    expect(a.followUp).toHaveBeenCalledWith("t1", "open the pull request");
+    await waitFor(() => expect(screen.getByText(/replans before the next step/)).toBeTruthy());
+    expect(screen.queryByLabelText("queued messages")).toBeNull();
+  });
+
+  it("keeps a refused message and shows why", async () => {
+    const a = api();
+    a.followUp = vi.fn(async () => {
+      throw new Error("the team already has 20 messages waiting for its orchestrator");
+    }) as never;
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    const box = await screen.findByLabelText("message to team");
+    fireEvent.change(box, { target: { value: "one more" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to team" })));
+    expect((await screen.findByRole("alert")).textContent).toContain("messages waiting");
+    expect((box as HTMLTextAreaElement).value).toBe("one more");
+  });
+
+  const png = () => new File(["x"], "shot.png", { type: "image/png" });
+  const paste = (target: HTMLElement) =>
+    fireEvent.paste(target, { clipboardData: { files: [png()], types: ["Files"] } });
+
+  it("starts a team on a pasted screenshot, saved in the project and named in the goal", async () => {
+    const a = api([]);
+    const save = vi.fn(async () => ["/repo/.rook/attachments/a.png"]);
+    render(
+      <TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} save={save as never} />,
+    );
+    const goal = screen.getByLabelText("team goal");
+    paste(goal);
+    await waitFor(() => screen.getByAltText("shot.png"));
+    // An image alone is enough to start.
+    const start = screen.getByRole("button", { name: "Start team" });
+    expect(start.hasAttribute("disabled")).toBe(false);
+    fireEvent.change(goal, { target: { value: "match this design" } });
+    await act(async () => fireEvent.click(start));
+    expect(save).toHaveBeenCalledWith("/repo", expect.arrayContaining([expect.anything()]));
+    expect(a.start).toHaveBeenCalledWith(
+      "match this design\n\nRead these image files:\n- /repo/.rook/attachments/a.png",
+      "/repo",
+    );
+    expect(screen.queryByAltText("shot.png")).toBeNull();
+  });
+
+  it("sends an image to a team, saved in the team's worktree", async () => {
+    const a = api();
+    const save = vi.fn(async () => ["/wt/.rook/attachments/b.png"]);
+    render(
+      <TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} save={save as never} />,
+    );
+    const box = await screen.findByLabelText("message to team");
+    paste(box);
+    await waitFor(() => screen.getByAltText("shot.png"));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to team" })));
+    expect(save).toHaveBeenCalledWith("/wt", expect.arrayContaining([expect.anything()]));
+    expect(a.followUp).toHaveBeenCalledWith(
+      "t1",
+      "Look at the attached images.\n\nRead these image files:\n- /wt/.rook/attachments/b.png",
+    );
+  });
+
+  it("keeps the message and its images when they cannot be saved", async () => {
+    const a = api();
+    render(
+      <TeamsPanel
+        cwd="/repo"
+        api={a}
+        launcher={launcher}
+        every={60_000}
+        save={(async () => Promise.reject("disk full")) as never}
+      />,
+    );
+    const box = await screen.findByLabelText("message to team");
+    paste(box);
+    await waitFor(() => screen.getByAltText("shot.png"));
+    fireEvent.change(box, { target: { value: "see this" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to team" })));
+    expect((await screen.findByRole("alert")).textContent).toContain("disk full");
+    expect(a.followUp).not.toHaveBeenCalled();
+    expect((box as HTMLTextAreaElement).value).toBe("see this");
+    expect(screen.getByAltText("shot.png")).toBeTruthy();
   });
 
   it("will not start without a project directory", () => {
