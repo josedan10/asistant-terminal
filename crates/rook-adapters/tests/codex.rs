@@ -472,3 +472,21 @@ fn an_assisted_run_pins_the_sandbox_to_read_only_in_both_command_shapes() {
     assert_eq!(pinned.last().map(String::as_str), Some("--sandbox"));
     assert!(!pinned.iter().any(|a| a == "workspace-write"));
 }
+
+// A conversation that started read-only can be let edit its folder from its next turn, in both
+// command shapes; the prompt stays as it was.
+#[test]
+fn a_read_only_run_can_be_let_write_its_workspace() {
+    use rook_adapters::codex::{resume_argv, with_sandbox};
+    let first = argv("codex", "x", None, Sandbox::ReadOnly);
+    let widened = with_sandbox(&first, Sandbox::WorkspaceWrite);
+    let at = widened.iter().position(|a| a == "--sandbox").unwrap();
+    assert_eq!(widened[at + 1], "workspace-write");
+    assert_eq!(widened.len(), first.len());
+
+    let resumed = resume_argv(&widened, THREAD, "next").unwrap();
+    assert!(resumed.contains(&"sandbox_mode=\"workspace-write\"".to_string()));
+    let back = with_sandbox(&resumed, Sandbox::ReadOnly);
+    assert!(back.contains(&"sandbox_mode=\"read-only\"".to_string()));
+    assert_eq!(back.last().map(String::as_str), Some("next"));
+}

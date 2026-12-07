@@ -245,6 +245,45 @@ async fn a_workspace_write_conversation_keeps_that_sandbox_and_no_other() {
     );
 }
 
+// A conversation started read-only can be let edit its folder: the next turn resumes the same
+// thread with workspace-write, and the choice can be taken back. Full access is never offered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_conversation_can_be_let_edit_its_folder_from_the_next_turn() {
+    let e = env();
+    let live = e.m.start_conversation(conv_req(&e, None)).await.unwrap();
+    assert_eq!(
+        waiting_or_ended(&e.m, &live.id).await,
+        SessionState::WaitingInput
+    );
+    e.m.set_sandbox(&live.id, Sandbox::WorkspaceWrite)
+        .await
+        .unwrap();
+    e.m.reply(&live.id, "now edit it").await.unwrap();
+    waiting_or_ended(&e.m, &live.id).await;
+    let second = argv(&e, 1);
+    assert!(
+        second.contains(&"sandbox_mode=\"workspace-write\"".to_string()),
+        "{second:?}"
+    );
+    assert!(
+        !second.iter().any(|a| a.contains("read-only")),
+        "{second:?}"
+    );
+
+    e.m.set_sandbox(&live.id, Sandbox::ReadOnly).await.unwrap();
+    e.m.reply(&live.id, "only look").await.unwrap();
+    waiting_or_ended(&e.m, &live.id).await;
+    let third = argv(&e, 2);
+    assert!(
+        third.contains(&"sandbox_mode=\"read-only\"".to_string()),
+        "{third:?}"
+    );
+    assert!(matches!(
+        e.m.set_sandbox("nope", Sandbox::WorkspaceWrite).await,
+        Err(rookd::sessions::SessionError::Unknown(_))
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_conversation_can_go_on_for_any_number_of_messages() {
     let e = env();

@@ -142,6 +142,7 @@ describe("SessionDetail", () => {
           shared: vi.fn(async () => []),
           clearShared: vi.fn(),
           setAssisted: vi.fn(),
+          setSandbox: vi.fn(),
         }}
       />,
     );
@@ -178,6 +179,7 @@ describe("SessionDetail", () => {
           shared,
           clearShared: vi.fn(),
           setAssisted: vi.fn(),
+          setSandbox: vi.fn(),
         }}
       />,
     );

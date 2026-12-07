@@ -1051,6 +1051,27 @@ async fn model_share_and_role_choices_are_checked_over_rpc() {
         ),
         -32012
     );
+    // A sandbox is read-only or workspace-write; full access is never offered.
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.setSandbox",
+                json!({ "sessionId": "s1", "sandbox": "danger-full-access" })
+            )
+            .await
+        ),
+        -32602
+    );
+    assert_eq!(
+        code(
+            &h.call(
+                "sessions.setSandbox",
+                json!({ "sessionId": "nope", "sandbox": "workspace-write" })
+            )
+            .await
+        ),
+        -32012
+    );
     assert_eq!(
         code(
             &h.call(

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { type LauncherApi, type Models, NO_MODELS, tauriLauncher } from "./launcher.ts";
-import { type SharedItem, type SharingApi, tauriSharing } from "./sharing.ts";
+import { type Sandbox, type SharedItem, type SharingApi, tauriSharing } from "./sharing.ts";
 
 /** Agents that take a model on their command line (Grok picks its own). */
 type ModelAgent = "claude" | "codex";
@@ -31,6 +31,7 @@ export function ConversationControls({
       {hasModelChoice(agent) && (
         <ModelPicker id={id} agent={agent} sharing={sharing} launcher={launcher} />
       )}
+      {agent === "codex" && <SandboxPicker id={id} sharing={sharing} />}
       <SharedContext key={version} id={id} sharing={sharing} />
     </div>
   );
@@ -148,6 +149,60 @@ export function ModelPicker({
         ))}
       </select>
       {note && <span className="text-hud-ice normal-case tracking-normal">{note}</span>}
+      {error && (
+        <span role="alert" className="text-hud-red normal-case tracking-normal">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What a Codex conversation's next message may touch. A conversation started read-only (as every
+ * Codex launch was before it could edit) can be let edit its folder from here, and back. The
+ * choice is kept with the conversation; assisted mode still holds the agent to reading.
+ */
+export function SandboxPicker({
+  id,
+  sharing = tauriSharing,
+}: {
+  id: string;
+  sharing?: SharingApi;
+}) {
+  const [value, setValue] = useState<Sandbox | "">("");
+  const [error, setError] = useState<string | null>(null);
+  const choose = async (next: Sandbox | "") => {
+    if (next === "") return;
+    setError(null);
+    try {
+      await sharing.setSandbox(id, next);
+      setValue(next);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 font-hud text-[10px] tracking-[0.15em] text-hud-dim">
+      <label htmlFor={`sandbox-${id}`}>FILES</label>
+      <select
+        id={`sandbox-${id}`}
+        aria-label="what codex may touch"
+        value={value}
+        onChange={(e) => void choose(e.target.value as Sandbox | "")}
+        className="border border-hud-line bg-hud-panel px-1 py-0.5 text-xs text-hud-ice"
+      >
+        <option value="">As it started</option>
+        <option value="workspace-write">Can edit its folder</option>
+        <option value="read-only">Read-only</option>
+      </select>
+      {value && (
+        <span className="text-hud-ice normal-case tracking-normal">
+          {value === "workspace-write"
+            ? "Next message may edit files in this session's folder."
+            : "Next message only reads."}
+        </span>
+      )}
       {error && (
         <span role="alert" className="text-hud-red normal-case tracking-normal">
           {error}
