@@ -56,6 +56,29 @@ describe("problem", () => {
   });
 });
 
+describe("problem with images", () => {
+  const base = {
+    adapter: "claude",
+    prompt: "",
+    dir: "/x",
+    model: "",
+    worktree: true,
+    base: "",
+    assisted: false,
+  } as const;
+  const image = {
+    id: "1",
+    name: "a",
+    type: "image/png",
+    size: 1,
+    dataUrl: "data:image/png;base64,QQ==",
+  };
+  it("lets an image stand in for the prompt", () => {
+    expect(problem(base)).toMatch(/prompt/i);
+    expect(problem({ ...base, images: [image] })).toBeNull();
+  });
+});
+
 describe("remembered directory", () => {
   it("round-trips and tolerates broken storage", () => {
     const mem = new Map<string, string>();
@@ -144,6 +167,25 @@ describe("Launcher", () => {
     );
     expect(onLaunched).toHaveBeenCalledWith("s1");
     expect(localStorage.getItem("rook.launcher.dir")).toBe("/repo");
+  });
+
+  it("launches an image-only prompt with the pasted image", async () => {
+    const a = api();
+    render(<Launcher api={a} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    fill("/repo", "");
+    const start = screen.getByRole("button", { name: "Start" }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    const png = new File(["x"], "shot.png", { type: "image/png" });
+    fireEvent.paste(screen.getByLabelText("Prompt"), {
+      clipboardData: { files: [png], types: ["Files"] },
+    });
+    await screen.findByAltText("shot.png");
+    expect(start.disabled).toBe(false);
+    fireEvent.click(start);
+    await act(async () => {});
+    const sent = (a.launch as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(sent.prompt).toBe("");
+    expect(sent.images).toHaveLength(1);
   });
 
   it("hides the model for grok and drops it from the launch", async () => {

@@ -71,12 +71,14 @@ pub struct Launch {
     /// suggests. Goes with a conversation.
     #[serde(default)]
     pub assisted: bool,
+    /// Pasted images (base64). They are saved in the session's folder and named in the prompt.
+    #[serde(default)]
+    pub images: Vec<String>,
 }
 
-/// `sessions.start` params for a launch running in `cwd`.
-pub fn start_params(l: &Launch, cwd: &str) -> Value {
-    let task: String = l
-        .prompt
+/// `sessions.start` params for a launch running in `cwd`; `prompt` is the text sent to the agent.
+pub fn start_params(l: &Launch, cwd: &str, prompt: &str) -> Value {
+    let task: String = prompt
         .lines()
         .next()
         .unwrap_or_default()
@@ -84,7 +86,7 @@ pub fn start_params(l: &Launch, cwd: &str) -> Value {
         .take(80)
         .collect();
     let mut p = serde_json::json!({
-        "adapter": l.adapter, "prompt": l.prompt, "cwd": cwd, "task": task,
+        "adapter": l.adapter, "prompt": prompt, "cwd": cwd, "task": task,
     });
     if let Some(m) = l.model.as_ref().filter(|m| !m.is_empty()) {
         p["model"] = m.clone().into();
@@ -117,7 +119,20 @@ pub fn launch(socket: &Path, l: &Launch) -> Result<Value, String> {
         cwd = made["path"].as_str().ok_or("no worktree path")?.to_string();
         worktree_id = made["id"].as_str().map(String::from);
     }
-    match c.call("sessions.start", start_params(l, &cwd)) {
+    // The images go into the folder the agent really runs in, so after the worktree exists.
+    let prompt = match crate::images::save(Path::new(&cwd), &l.images) {
+        Ok(paths) => crate::images::compose(&l.prompt, &paths),
+        Err(e) => {
+            if let Some(id) = worktree_id {
+                let _ = c.call(
+                    "worktrees.remove",
+                    serde_json::json!({ "id": id, "force": true }),
+                );
+            }
+            return Err(e);
+        }
+    };
+    match c.call("sessions.start", start_params(l, &cwd, &prompt)) {
         Ok(r) => {
             let mut out = serde_json::json!({ "sessionId": r["sessionId"] });
             if let Some(id) = worktree_id {
@@ -227,10 +242,18 @@ mod tests {
             base: None,
             conversation: false,
             assisted: false,
+            images: Vec::new(),
         };
-        assert!(start_params(&l, "/w").get("conversation").is_none());
+        assert!(
+            start_params(&l, "/w", &l.prompt)
+                .get("conversation")
+                .is_none()
+        );
         l.conversation = true;
-        assert_eq!(start_params(&l, "/w")["conversation"], json!(true));
+        assert_eq!(
+            start_params(&l, "/w", &l.prompt)["conversation"],
+            json!(true)
+        );
         // The launcher's JSON may leave it out.
         let parsed: Launch =
             serde_json::from_value(json!({ "adapter": "codex", "prompt": "p", "dir": "/w" }))
@@ -241,14 +264,14 @@ mod tests {
     #[test]
     fn a_launch_asks_for_assisted_mode_only_with_a_conversation() {
         let mut l = launch_req(false);
-        assert!(start_params(&l, "/w").get("assisted").is_none());
+        assert!(start_params(&l, "/w", &l.prompt).get("assisted").is_none());
         l.assisted = true;
         assert!(
-            start_params(&l, "/w").get("assisted").is_none(),
+            start_params(&l, "/w", &l.prompt).get("assisted").is_none(),
             "a single run cannot be assisted"
         );
         l.conversation = true;
-        assert_eq!(start_params(&l, "/w")["assisted"], json!(true));
+        assert_eq!(start_params(&l, "/w", &l.prompt)["assisted"], json!(true));
         let parsed: Launch = serde_json::from_value(
             json!({ "adapter": "codex", "prompt": "p", "dir": "/w", "assisted": true }),
         )
@@ -350,18 +373,19 @@ mod tests {
             base: None,
             conversation: false,
             assisted: false,
+            images: Vec::new(),
         }
     }
 
     #[test]
     fn start_params_carry_a_short_task_and_only_a_set_model() {
-        let p = start_params(&launch_req(false), "/repo");
+        let p = start_params(&launch_req(false), "/repo", "fix the bug\nmore detail");
         assert_eq!(p["task"], "fix the bug");
         assert_eq!(p["cwd"], "/repo");
         assert_eq!(p["model"], "claude-sonnet-5-5");
         let mut l = launch_req(false);
         l.model = Some(String::new());
-        assert!(start_params(&l, "/repo").get("model").is_none());
+        assert!(start_params(&l, "/repo", &l.prompt).get("model").is_none());
     }
 
     #[test]
@@ -414,6 +438,74 @@ mod tests {
         let calls: Vec<_> = seen.try_iter().collect();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[1].1["cwd"], "/repo");
+    }
+
+    const PNG_B64: &str = "iVBORw0KGgowMDAw"; // the PNG signature and four bytes
+
+    #[test]
+    fn images_are_saved_in_the_worktree_and_named_in_the_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let seen = script(
+            &socket,
+            vec![
+                json!({ "result": { "id": "w1", "path": tree.path() } }),
+                json!({ "result": { "sessionId": "s1" } }),
+            ],
+        );
+        let mut l = launch_req(true);
+        l.prompt = String::new();
+        l.images = vec![PNG_B64.into()];
+        launch(&socket, &l).unwrap();
+        let calls: Vec<_> = seen.try_iter().collect();
+        let prompt = calls[2].1["prompt"].as_str().unwrap();
+        let saved: Vec<_> = std::fs::read_dir(tree.path().join(".rook/attachments"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "png"))
+            .collect();
+        assert_eq!(saved.len(), 1);
+        let path = saved[0].canonicalize().unwrap();
+        assert!(prompt.starts_with("Look at the attached images.\n\nRead these image files:\n"));
+        assert!(
+            prompt.ends_with(&format!("- {}", path.display())),
+            "{prompt}"
+        );
+        // Nothing was written into the original repo directory.
+        assert_eq!(calls[1].1, json!({ "repo": "/repo" }));
+    }
+
+    #[test]
+    fn a_launch_without_images_sends_its_prompt_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let seen = script(&socket, vec![json!({ "result": { "sessionId": "s1" } })]);
+        launch(&socket, &launch_req(false)).unwrap();
+        let calls: Vec<_> = seen.try_iter().collect();
+        assert_eq!(calls[1].1["prompt"], "fix the bug\nmore detail");
+    }
+
+    #[test]
+    fn a_bad_image_removes_the_worktree_and_never_starts_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let seen = script(
+            &socket,
+            vec![
+                json!({ "result": { "id": "w1", "path": tree.path() } }),
+                json!({ "result": { "ok": true } }),
+            ],
+        );
+        let mut l = launch_req(true);
+        l.images = vec!["bm90IGFuIGltYWdl".into()];
+        assert!(launch(&socket, &l).is_err());
+        let methods: Vec<_> = seen.try_iter().map(|c| c.0).collect();
+        assert_eq!(
+            methods,
+            ["rook.hello", "worktrees.create", "worktrees.remove"]
+        );
     }
 
     #[test]

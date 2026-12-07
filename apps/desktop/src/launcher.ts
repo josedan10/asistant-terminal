@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { base64Of, type PromptImage } from "./promptImages.ts";
 
 export type AdapterId = "claude" | "codex" | "grok" | "antigravity";
 
@@ -19,6 +20,8 @@ export interface LaunchInput {
   base: string;
   /** Assisted: the person works in a terminal of their own and the agent only reads and suggests. */
   assisted: boolean;
+  /** Pasted or dropped images; they are saved in the session's folder and named in the prompt. */
+  images?: PromptImage[];
 }
 
 export interface Worktree {
@@ -118,6 +121,7 @@ export const tauriLauncher: LauncherApi = {
         // Every agent the launcher offers stays open between turns so it can be replied to.
         conversation: true,
         assisted: input.assisted,
+        images: (input.images ?? []).map((i) => base64Of(i.dataUrl)),
       },
     });
     if (typeof r?.sessionId !== "string") throw new Error("the daemon did not return a session id");
@@ -146,7 +150,7 @@ export const MODEL_ID = /^[A-Za-z0-9._[\]][A-Za-z0-9._\-[\]]{0,99}$/;
 export function problem(input: LaunchInput): string | null {
   if (!input.dir.trim().startsWith("/") && !/^[A-Za-z]:[\\/]/.test(input.dir.trim()))
     return "Project directory must be an absolute path.";
-  if (!input.prompt.trim()) return "Write a prompt.";
+  if (!input.prompt.trim() && !input.images?.length) return "Write a prompt.";
   if (input.prompt.trim().startsWith("-")) return "The prompt must not start with '-'.";
   if (input.model.trim() && !MODEL_ID.test(input.model.trim()))
     return "A model id has only letters, digits and . _ - [ ] and does not start with '-'.";
