@@ -16,7 +16,12 @@ export interface SharingApi {
   clearShared(id: string): Promise<void>;
   /** Turn assisted mode on or off: a shell of the person's own, and an agent that only reads. */
   setAssisted(id: string, assisted: boolean): Promise<void>;
+  /** What a Codex conversation's next message may touch: nothing, or its own folder. */
+  setSandbox(id: string, sandbox: Sandbox): Promise<void>;
 }
+
+/** Codex sandboxes the desktop offers; full access never is. */
+export type Sandbox = "read-only" | "workspace-write";
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -47,5 +52,8 @@ export const tauriSharing: SharingApi = {
   },
   async setAssisted(id, assisted) {
     await invoke("session_set_assisted", { sessionId: id, assisted });
+  },
+  async setSandbox(id, sandbox) {
+    await invoke("session_set_sandbox", { sessionId: id, sandbox });
   },
 };

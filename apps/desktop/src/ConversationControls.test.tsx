@@ -17,6 +17,7 @@ function sharing(items: { source: string; chars: number }[] = []): SharingApi & 
   setModel: ReturnType<typeof vi.fn>;
   clearShared: ReturnType<typeof vi.fn>;
   setAssisted: ReturnType<typeof vi.fn>;
+  setSandbox: ReturnType<typeof vi.fn>;
 } {
   return {
     setModel: vi.fn(async () => undefined),
@@ -24,6 +25,7 @@ function sharing(items: { source: string; chars: number }[] = []): SharingApi & 
     shared: vi.fn(async () => items),
     clearShared: vi.fn(async () => undefined),
     setAssisted: vi.fn(async () => undefined),
+    setSandbox: vi.fn(async () => undefined),
   };
 }
 
@@ -44,6 +46,26 @@ describe("ConversationControls", () => {
     expect(screen.getByText("Next message runs on claude-opus-5-5.")).toBeTruthy();
     await act(async () => fireEvent.change(select, { target: { value: "" } }));
     expect(api.setModel).toHaveBeenLastCalledWith("s1", null);
+  });
+
+  it("lets a codex conversation edit its folder from the next message, and only codex", async () => {
+    const api = sharing();
+    const { rerender } = render(
+      <ConversationControls id="s1" agent="codex" version={1} sharing={api} launcher={launcher} />,
+    );
+    const select = screen.getByLabelText("what codex may touch");
+    await act(async () => fireEvent.change(select, { target: { value: "workspace-write" } }));
+    expect(api.setSandbox).toHaveBeenLastCalledWith("s1", "workspace-write");
+    expect(screen.getByText("Next message may edit files in this session's folder.")).toBeTruthy();
+
+    api.setSandbox.mockRejectedValueOnce("session s1 is not waiting for a reply");
+    await act(async () => fireEvent.change(select, { target: { value: "read-only" } }));
+    expect(screen.getByRole("alert").textContent).toContain("not waiting");
+
+    rerender(
+      <ConversationControls id="s1" agent="claude" version={1} sharing={api} launcher={launcher} />,
+    );
+    expect(screen.queryByLabelText("what codex may touch")).toBeNull();
   });
 
   it("shows what is shared with the next message and clears it", async () => {
