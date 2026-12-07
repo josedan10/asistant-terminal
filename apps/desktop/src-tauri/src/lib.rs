@@ -1,6 +1,7 @@
 pub mod account;
 mod board;
 mod images;
+mod links;
 mod oneshot;
 mod ready;
 mod terminal;
@@ -154,6 +155,12 @@ async fn terminal_start(cwd: String) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || oneshot::terminal(&socket, &cwd))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Open a web link from an agent's reply in the default browser (`http(s)` only).
+#[tauri::command]
+fn link_open(url: String) -> Result<(), String> {
+    links::open(&url).map_err(|e| e.to_string())
 }
 
 /// Write pasted images under `<cwd>/.rook/attachments` and return their absolute paths.
@@ -627,6 +634,7 @@ pub fn run() {
             terminal_start,
             session_reply,
             images_save,
+            link_open,
             session_set_model,
             session_set_sandbox,
             session_set_assisted,
