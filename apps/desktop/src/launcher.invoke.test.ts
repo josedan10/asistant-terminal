@@ -38,6 +38,17 @@ describe("what the app sends to the daemon", () => {
     await expect(tauriLauncher.terminal("/w")).rejects.toThrow("session id");
   });
 
+  it("opens the folder picker where the typed folder is, and returns the choice", async () => {
+    invoke.mockResolvedValue("/Users/me/code/app");
+    await expect(tauriLauncher.pickFolder?.(" /Users/me/code ")).resolves.toBe(
+      "/Users/me/code/app",
+    );
+    expect(invoke).toHaveBeenCalledWith("folder_pick", { start: "/Users/me/code" });
+    invoke.mockResolvedValue(null);
+    await expect(tauriLauncher.pickFolder?.("")).resolves.toBeNull();
+    expect(invoke).toHaveBeenLastCalledWith("folder_pick", { start: null });
+  });
+
   it("asks for assisted mode only when the launch says so", async () => {
     await tauriLauncher.launch(input("claude"));
     await tauriLauncher.launch({ ...input("codex"), assisted: true });

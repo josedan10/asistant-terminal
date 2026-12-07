@@ -169,6 +169,36 @@ describe("Launcher", () => {
     expect(localStorage.getItem("rook.launcher.dir")).toBe("/repo");
   });
 
+  it("browses the computer for the project folder, starting from what is typed", async () => {
+    const pickFolder = vi.fn(async () => "/Users/me/code/app");
+    render(<Launcher api={api({ pickFolder })} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    fill("/Users/me/code", "p");
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+    await act(async () => {});
+    expect(pickFolder).toHaveBeenCalledWith("/Users/me/code");
+    const dir = screen.getByLabelText("Project directory") as HTMLInputElement;
+    expect(dir.value).toBe("/Users/me/code/app");
+  });
+
+  it("keeps the typed folder when the picker is cancelled, and says when it fails", async () => {
+    const pickFolder = vi.fn(async (): Promise<string | null> => null);
+    render(<Launcher api={api({ pickFolder })} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    fill("/repo", "p");
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+    await act(async () => {});
+    expect((screen.getByLabelText("Project directory") as HTMLInputElement).value).toBe("/repo");
+    pickFolder.mockRejectedValueOnce(new Error("no window"));
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+    await act(async () => {});
+    expect(screen.getByRole("alert").textContent).toContain("Could not open the folder picker");
+    expect((screen.getByLabelText("Project directory") as HTMLInputElement).value).toBe("/repo");
+  });
+
+  it("has no Browse button when folders cannot be picked", () => {
+    render(<Launcher api={api()} onLaunched={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Browse…" })).toBeNull();
+  });
+
   it("launches an image-only prompt with the pasted image", async () => {
     const a = api();
     render(<Launcher api={a} onLaunched={vi.fn()} onClose={vi.fn()} />);
