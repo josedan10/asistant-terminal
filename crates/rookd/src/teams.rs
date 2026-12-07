@@ -6,6 +6,10 @@
 //! tester and reviewer. Only those stages run, in that order. When the orchestrator cannot plan
 //! (no candidate, it failed, or its reply is not a plan) every stage runs, as before.
 //!
+//! Every stage's prompt starts with the four roles and the stage's own files, goal and duties. The
+//! reviewer ends with a verdict; open comments send the round back to the coder, tester and
+//! reviewer, in that order, until none is left (at most [`MAX_REVISIONS`] times).
+//!
 //! Only what a stage said (its summary) reaches the next one, never its transcript. Reviewers may
 //! run side by side; every other role runs one candidate, so two agents never write to the
 //! worktree at once. A person can message a team at any time. A team that has ended starts a new
@@ -33,6 +37,8 @@ use crate::sessions::{Adapter, Manager, SessionError, StartRequest};
 
 /// Longest handoff kept for the next stage's prompt (characters).
 pub const HANDOFF_MAX: usize = 2_000;
+/// Most times a reviewer's open comments send a round back to the coder, tester and reviewer.
+pub const MAX_REVISIONS: u32 = 3;
 /// Longest task the orchestrator may give one role (characters).
 pub const TASK_MAX: usize = 1_000;
 /// Longest goal, for a team and for each follow-up (characters).
@@ -245,7 +251,9 @@ fn instruction(role: Role) -> &'static str {
         }
         Role::Reviewer => {
             "You are the reviewer for this goal. Review the change for security, correctness, \
-             practices and performance. Reply with findings, most severe first. Do not edit files."
+             practices and performance. Reply with findings, most severe first. Do not edit files. \
+             End your reply with one line: `VERDICT: APPROVED` when no comment is left open, or \
+             `VERDICT: COMMENTS` when you leave any comment that must be fixed."
         }
         Role::Orchestrator => {
             "You are the orchestrator for this goal in this repository. Decide which roles the goal \
@@ -256,6 +264,114 @@ fn instruction(role: Role) -> &'static str {
              only the coder; a new feature needs all four. Do not edit files. Reply with only this \
              JSON, no other text: {\"steps\":[{\"role\":\"coder\",\"task\":\"what the coder does\"}]}"
         }
+    }
+}
+
+/// What every stage is told before it starts: the four roles and their standing jobs, then the
+/// files, goal and responsibilities of the stage it is.
+fn roles_brief(role: Role) -> String {
+    let (files, goal, duties) = match role {
+        Role::Planner => (
+            "none. You are read-only: do not create, edit or delete any file.",
+            "a plan the coder can follow without asking you anything.",
+            "Name the exact files to change, the steps in order, and the risks.",
+        ),
+        Role::Coder => (
+            "the files the plan or your task names, and the tests that cover them. \
+             Touch no other file; if one is needed, say why in your reply.",
+            "the goal done in the code, and every review comment answered.",
+            "Implement the change; you have the last word on how. Fix each open review comment \
+             you are given. Add or update the tests for what you change. Reply with what you \
+             changed, file by file.",
+        ),
+        Role::Tester => (
+            "test files only: the test modules and test directories for the change. Do not edit \
+             any other file.",
+            "the change is covered by tests that pass.",
+            "Run the test suite, add or update the tests the change is missing, and reply with \
+             what passes and what fails. Never change behaviour to make a test pass; report the \
+             failure instead.",
+        ),
+        Role::Reviewer => (
+            "none. You are read-only: do not create, edit or delete any file.",
+            "a change with no open comment left.",
+            "Review the change for security, correctness, practices and performance. List each \
+             comment with its file and line, most severe first. Review only what the change \
+             touched. End with `VERDICT: APPROVED` or `VERDICT: COMMENTS`.",
+        ),
+        Role::Orchestrator => return String::new(),
+    };
+    format!(
+        "The team and its roles:\n\
+         - planner: researches the code and plans the change. Does not edit files.\n\
+         - coder: implements the change and has the last word on the implementation.\n\
+         - tester: runs the tests and adds the missing ones. Does not change behaviour to make a \
+         test pass.\n\
+         - reviewer: reviews the change and leaves comments. Does not edit files.\n\
+         When the reviewer leaves comments, the coder fixes them, the tester updates the tests and \
+         the reviewer reviews again, until no comment is open.\n\n\
+         You are the {name}.\n\
+         Files you may touch: {files}\n\
+         Your goal: {goal}\n\
+         Your responsibilities: {duties}",
+        name = role.name()
+    )
+}
+
+/// What a reviewer said about the change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// No comment is left open.
+    Approved,
+    /// The reviewer left comments that must be fixed.
+    Comments,
+}
+
+/// The verdict in a reviewer's reply: its last `VERDICT:` line. `None` when it has none.
+pub fn parse_verdict(reply: &str) -> Option<Verdict> {
+    let line = reply.lines().rev().find_map(|l| {
+        let l = l.trim().trim_matches(|c: char| c == '*' || c == '`');
+        let (key, value) = l.split_once(':')?;
+        key.trim_matches(|c: char| c == '*' || c == '`' || c.is_whitespace())
+            .eq_ignore_ascii_case("verdict")
+            .then(|| {
+                value
+                    .trim()
+                    .trim_matches(|c: char| c == '*' || c == '`')
+                    .to_string()
+            })
+    })?;
+    let word = line.to_ascii_lowercase();
+    if word.starts_with("approved") {
+        Some(Verdict::Approved)
+    } else if word.starts_with("comments") {
+        Some(Verdict::Comments)
+    } else {
+        None
+    }
+}
+
+/// Whether the reviewers' replies leave a comment open. One reviewer asking for changes is
+/// enough; a reply with no verdict raises none.
+fn has_open_comments(replies: &[String]) -> bool {
+    replies
+        .iter()
+        .any(|r| parse_verdict(r) == Some(Verdict::Comments))
+}
+
+/// The task of a stage that answers the reviewer's open comments.
+fn revision_task(role: Role) -> String {
+    match role {
+        Role::Coder => "The reviewer left open comments (see From the reviewer). Fix every one in \
+                        the files it names, and reply with what you changed."
+            .into(),
+        Role::Tester => "The coder changed the code to answer the reviewer's comments. Update or \
+                         add the tests for those changes, run the suite, and reply with what \
+                         passes and what fails."
+            .into(),
+        _ => "Review the change again: check that each of your earlier comments is fixed and look \
+              at what the fixes touched. End with `VERDICT: APPROVED` only when no comment is open."
+            .into(),
     }
 }
 
@@ -318,7 +434,11 @@ pub fn stage_prompt(
     earlier: Option<&Earlier>,
     handoffs: &[(Role, String)],
 ) -> String {
-    let mut prompt = format!("{}\n\nGoal:\n{goal}", instruction(role));
+    let mut prompt = format!(
+        "{}\n\n{}\n\nGoal:\n{goal}",
+        instruction(role),
+        roles_brief(role)
+    );
     if let Some(task) = task {
         prompt.push_str(&format!("\n\nYour task:\n{task}"));
     }
@@ -766,93 +886,48 @@ impl Teams {
                 "a person stopped it",
             );
         };
-        for (n, step) in steps.iter().enumerate() {
-            let role = step.role;
-            let lines = match self.wait_for_picks(run, role).await {
-                Wait::Picks(lines) => lines,
-                Wait::Stopped => {
-                    return RoundEnd::cut(
-                        handoffs,
-                        &steps[n..],
-                        TeamStatus::Stopped,
-                        None,
-                        "a person stopped it",
-                    );
-                }
-                Wait::Message => {
-                    return RoundEnd::cut(
-                        handoffs,
-                        &steps[n..],
-                        TeamStatus::Stopped,
-                        None,
-                        "a person sent a new message",
-                    );
-                }
-            };
-            // Reviewers may run side by side; every other role runs its first candidate only.
-            let picks: Vec<Candidate> = lines
+        let mut last_review: Vec<String> = Vec::new();
+        if let Some(end) = self
+            .pass(run, plan, &steps, &mut handoffs, &mut last_review)
+            .await
+        {
+            return end;
+        }
+        // Comments go back to the same roles, in order, until the reviewer leaves none open.
+        let again: Vec<Role> = [Role::Coder, Role::Tester, Role::Reviewer]
+            .into_iter()
+            .filter(|r| steps.iter().any(|s| s.role == *r))
+            .collect();
+        let mut revisions: u32 = 0;
+        while again.contains(&Role::Coder)
+            && again.contains(&Role::Reviewer)
+            && has_open_comments(&last_review)
+        {
+            if revisions == MAX_REVISIONS {
+                return RoundEnd {
+                    handoffs,
+                    cut: None,
+                    unfinished: Vec::new(),
+                    status: TeamStatus::Failed,
+                    detail: Some(format!(
+                        "the reviewer still had open comments after {MAX_REVISIONS} revisions"
+                    )),
+                };
+            }
+            revisions += 1;
+            let left: Vec<Planned> = again
                 .iter()
-                .map(|l| Candidate {
-                    agent: l.agent.clone().unwrap_or_default(),
-                    model: l.model.clone(),
-                    effort: None,
-                    for_tags: None,
+                .map(|r| Planned {
+                    role: *r,
+                    task: Some(revision_task(*r)),
                 })
                 .collect();
-            let picks: Vec<Candidate> = if role == Role::Reviewer {
-                picks
-            } else {
-                picks.into_iter().take(1).collect()
-            };
-            let prompt = stage_prompt(
-                role,
-                &plan.goal,
-                step.task.as_deref(),
-                plan.earlier.as_ref(),
-                &handoffs,
-            );
-            let mut set = JoinSet::new();
-            for pick in picks {
-                let (me, run) = (self.clone(), run.clone());
-                let slot = Slot {
-                    role,
-                    pick,
-                    prompt: prompt.clone(),
-                    worktree: plan.worktree.clone(),
-                    task: format!("{}: {}", role.name(), plan.goal),
-                    round: plan.round,
-                };
-                set.spawn(async move { me.run_stage(&run, slot).await });
+            if let Some(end) = self
+                .pass(run, plan, &left, &mut handoffs, &mut last_review)
+                .await
+            {
+                return end;
             }
-            let mut outcomes = Vec::new();
-            while let Some(joined) = set.join_next().await {
-                match joined {
-                    Ok(o) => outcomes.push(o),
-                    Err(e) => outcomes.push(Outcome {
-                        state: StageState::Failed,
-                        summary: e.to_string(),
-                    }),
-                }
-            }
-            if let Some(bad) = outcomes.iter().find(|o| o.state != StageState::Done) {
-                let status = match bad.state {
-                    StageState::Stopped => TeamStatus::Stopped,
-                    _ => TeamStatus::Failed,
-                };
-                let (detail, cut) = if status == TeamStatus::Failed {
-                    let why = format!("the {} stage failed", role.name());
-                    (Some(why.clone()), why)
-                } else {
-                    (None, "a person stopped it".to_string())
-                };
-                return RoundEnd::cut(handoffs, &steps[n..], status, detail, &cut);
-            }
-            let summary = outcomes
-                .iter()
-                .map(|o| o.summary.as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            handoffs.push((role, summary));
         }
         RoundEnd {
             handoffs,
@@ -861,6 +936,120 @@ impl Teams {
             status: TeamStatus::Done,
             detail: None,
         }
+    }
+
+    /// Run `steps` in order, each on the agents routed for its role. A reviewer's replies are kept
+    /// in `last_review`. `Some` is the round ending early.
+    async fn pass(
+        self: &Arc<Self>,
+        run: &Arc<Run>,
+        plan: &Plan,
+        steps: &[Planned],
+        handoffs: &mut Vec<(Role, String)>,
+        last_review: &mut Vec<String>,
+    ) -> Option<RoundEnd> {
+        for (n, step) in steps.iter().enumerate() {
+            match self
+                .stage(
+                    run,
+                    plan,
+                    step.role,
+                    step.task.as_deref(),
+                    handoffs,
+                    &steps[n..],
+                )
+                .await
+            {
+                Ok(replies) => {
+                    if step.role == Role::Reviewer {
+                        last_review.clone_from(&replies);
+                    }
+                    handoffs.retain(|(r, _)| *r != step.role);
+                    handoffs.push((step.role, replies.join("\n\n")));
+                }
+                Err(end) => return Some(end),
+            }
+        }
+        None
+    }
+
+    /// One stage of the round on its routed agents: wait for them, run them, and give back what
+    /// each said. `Err` is the round ending early; `left` is the steps from this one on.
+    async fn stage(
+        self: &Arc<Self>,
+        run: &Arc<Run>,
+        plan: &Plan,
+        role: Role,
+        task: Option<&str>,
+        handoffs: &[(Role, String)],
+        left: &[Planned],
+    ) -> Result<Vec<String>, RoundEnd> {
+        let cut =
+            |status, detail, why: &str| RoundEnd::cut(handoffs.to_vec(), left, status, detail, why);
+        let lines = match self.wait_for_picks(run, role).await {
+            Wait::Picks(lines) => lines,
+            Wait::Stopped => return Err(cut(TeamStatus::Stopped, None, "a person stopped it")),
+            Wait::Message => {
+                return Err(cut(
+                    TeamStatus::Stopped,
+                    None,
+                    "a person sent a new message",
+                ));
+            }
+        };
+        // Reviewers may run side by side; every other role runs its first candidate only.
+        let picks: Vec<Candidate> = lines
+            .iter()
+            .map(|l| Candidate {
+                agent: l.agent.clone().unwrap_or_default(),
+                model: l.model.clone(),
+                effort: None,
+                for_tags: None,
+            })
+            .collect();
+        let picks: Vec<Candidate> = if role == Role::Reviewer {
+            picks
+        } else {
+            picks.into_iter().take(1).collect()
+        };
+        let prompt = stage_prompt(role, &plan.goal, task, plan.earlier.as_ref(), handoffs);
+        let mut set = JoinSet::new();
+        for pick in picks {
+            let (me, run) = (self.clone(), run.clone());
+            let slot = Slot {
+                role,
+                pick,
+                prompt: prompt.clone(),
+                worktree: plan.worktree.clone(),
+                task: format!("{}: {}", role.name(), plan.goal),
+                round: plan.round,
+            };
+            set.spawn(async move { me.run_stage(&run, slot).await });
+        }
+        let mut outcomes = Vec::new();
+        while let Some(joined) = set.join_next().await {
+            match joined {
+                Ok(o) => outcomes.push(o),
+                Err(e) => outcomes.push(Outcome {
+                    state: StageState::Failed,
+                    summary: e.to_string(),
+                }),
+            }
+        }
+        if let Some(bad) = outcomes.iter().find(|o| o.state != StageState::Done) {
+            let status = match bad.state {
+                StageState::Stopped => TeamStatus::Stopped,
+                _ => TeamStatus::Failed,
+            };
+            let (detail, why) = if status == TeamStatus::Failed {
+                let why = format!("the {} stage failed", role.name());
+                (Some(why.clone()), why)
+            } else {
+                (None, "a person stopped it".to_string())
+            };
+            return Err(cut(status, detail, &why));
+        }
+        Ok(outcomes.into_iter().map(|o| o.summary).collect())
     }
 
     /// The round's steps: the orchestrator's plan, or every stage (without a task) when it cannot
@@ -1228,7 +1417,88 @@ mod tests {
         assert!(p.contains("Goal:\nadd subtract"));
         assert!(p.contains("From the planner:\nedit src/math.ts"));
         assert!(!p.contains("Your task"), "no task without a plan");
-        assert!(!p.contains("reviewer"), "a stage never sees later stages");
+        assert!(
+            !p.contains("From the reviewer"),
+            "no summary from a later stage"
+        );
+    }
+
+    #[test]
+    fn every_stage_is_told_all_the_roles_and_its_own_files_before_the_goal() {
+        for role in STAGES {
+            let p = stage_prompt(role, "add subtract", None, None, &[]);
+            let goal = p.find("Goal:\nadd subtract").unwrap();
+            let brief = p.find("The team and its roles:").unwrap();
+            assert!(brief < goal, "{role:?}: the roles come before the goal");
+            for line in [
+                "- planner: researches",
+                "- coder: implements the change and has the last word",
+                "- tester: runs the tests",
+                "- reviewer: reviews the change",
+                "until no comment is open",
+            ] {
+                assert!(p.contains(line), "{role:?} lacks {line:?}");
+            }
+            assert!(p.contains(&format!("You are the {}.", role.name())));
+            assert!(p.contains("Files you may touch: "));
+            assert!(p.contains("Your goal: "));
+            assert!(p.contains("Your responsibilities: "));
+        }
+        let files = |role| {
+            let p = stage_prompt(role, "g", None, None, &[]);
+            let from = p.find("Files you may touch: ").unwrap();
+            p[from..].lines().next().unwrap().to_string()
+        };
+        assert!(files(Role::Planner).contains("none"));
+        assert!(files(Role::Reviewer).contains("none"));
+        assert!(files(Role::Coder).contains("the plan or your task names"));
+        assert!(files(Role::Tester).contains("test files only"));
+        let orchestrator = orchestrator_prompt("g", None);
+        assert!(!orchestrator.contains("Files you may touch"));
+    }
+
+    #[test]
+    fn a_reviewers_verdict_is_its_last_verdict_line() {
+        let v = parse_verdict;
+        assert_eq!(v("fine.\nVERDICT: APPROVED"), Some(Verdict::Approved));
+        assert_eq!(
+            v("a.rs:3 bug\n\nVerdict: comments"),
+            Some(Verdict::Comments)
+        );
+        assert_eq!(v("**VERDICT: COMMENTS**"), Some(Verdict::Comments));
+        assert_eq!(v("`VERDICT: APPROVED`\n"), Some(Verdict::Approved));
+        assert_eq!(
+            v("VERDICT: COMMENTS\nfixed since\nVERDICT: APPROVED"),
+            Some(Verdict::Approved),
+            "the last one counts"
+        );
+        assert_eq!(v("looks good to me"), None);
+        assert_eq!(v("VERDICT: maybe"), None);
+        let open = |replies: &[&str]| {
+            has_open_comments(&replies.iter().map(|r| r.to_string()).collect::<Vec<_>>())
+        };
+        assert!(!open(&["all good\nVERDICT: APPROVED"]));
+        assert!(
+            !open(&["no verdict at all"]),
+            "no verdict raises no comment"
+        );
+        assert!(open(&["ok\nVERDICT: APPROVED", "bug\nVERDICT: COMMENTS"]));
+        assert!(!open(&[]));
+    }
+
+    #[test]
+    fn a_revision_task_tells_each_role_what_to_redo() {
+        assert!(revision_task(Role::Coder).contains("Fix every one"));
+        assert!(revision_task(Role::Tester).contains("Update or add the tests"));
+        assert!(revision_task(Role::Reviewer).contains("VERDICT: APPROVED"));
+        let p = stage_prompt(
+            Role::Coder,
+            "g",
+            Some(&revision_task(Role::Coder)),
+            None,
+            &[(Role::Reviewer, "a.rs:3 bug\nVERDICT: COMMENTS".into())],
+        );
+        assert!(p.contains("From the reviewer:\na.rs:3 bug"));
     }
 
     #[test]
@@ -1298,9 +1568,9 @@ mod tests {
 
     #[test]
     fn a_long_handoff_is_cut_to_the_limit() {
-        let long = "x".repeat(HANDOFF_MAX + 500);
+        let long = "\u{3a9}".repeat(HANDOFF_MAX + 500);
         let p = stage_prompt(Role::Tester, "g", None, None, &[(Role::Coder, long)]);
-        assert_eq!(p.matches('x').count(), HANDOFF_MAX);
+        assert_eq!(p.matches('\u{3a9}').count(), HANDOFF_MAX);
     }
 
     #[test]
