@@ -1,5 +1,6 @@
 pub mod account;
 mod board;
+mod images;
 mod oneshot;
 mod ready;
 mod terminal;
@@ -151,6 +152,14 @@ async fn session_launch(launch: oneshot::Launch) -> Result<serde_json::Value, St
 async fn terminal_start(cwd: String) -> Result<serde_json::Value, String> {
     let socket = socket()?;
     tauri::async_runtime::spawn_blocking(move || oneshot::terminal(&socket, &cwd))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Write pasted images under `<cwd>/.rook/attachments` and return their absolute paths.
+#[tauri::command]
+async fn images_save(cwd: String, images: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || images::save(std::path::Path::new(&cwd), &images))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -602,6 +611,7 @@ pub fn run() {
             session_launch,
             terminal_start,
             session_reply,
+            images_save,
             session_set_model,
             session_set_assisted,
             session_share,
