@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rook_adapters::codex::Sandbox;
 use rook_adapters::mcp::McpServer;
-use rook_adapters::{Context, Out, PermissionAsk, StreamParser, acp, claude, codex};
+use rook_adapters::{Context, Out, PermissionAsk, StreamParser, acp, antigravity, claude, codex};
 use rook_protocol::{AgentEvent, AgentKind, EventKind, Risk, SessionState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
@@ -51,6 +51,8 @@ pub enum Adapter {
     Codex,
     /// Grok Build over the Agent Client Protocol (`grok agent stdio`).
     Grok,
+    /// Antigravity's print mode (`agy -p … --output-format stream-json`); Gemini models run here.
+    Antigravity,
 }
 
 impl Adapter {
@@ -59,6 +61,7 @@ impl Adapter {
             Adapter::Claude => AgentKind::Claude,
             Adapter::Codex => AgentKind::Codex,
             Adapter::Grok => AgentKind::Grok,
+            Adapter::Antigravity => AgentKind::Antigravity,
         }
     }
 
@@ -80,6 +83,12 @@ impl Adapter {
             Adapter::Claude => claude::argv("claude", prompt, model),
             Adapter::Codex => codex::argv("codex", prompt, model, sandbox.unwrap_or_default()),
             Adapter::Grok => acp::grok_argv("grok"),
+            Adapter::Antigravity => antigravity::argv(
+                antigravity::PROGRAM,
+                prompt,
+                model,
+                sandbox.unwrap_or_default(),
+            ),
         }
     }
 
@@ -95,6 +104,7 @@ impl Adapter {
             Adapter::Claude => claude::resume_argv(argv, session_id, prompt),
             Adapter::Codex => codex::resume_argv(argv, session_id, prompt),
             Adapter::Grok => None,
+            Adapter::Antigravity => antigravity::resume_argv(argv, session_id, prompt),
         }
     }
 
@@ -128,7 +138,7 @@ impl Adapter {
     fn without_prompt(self, argv: &[String]) -> Vec<String> {
         let mut v = argv.to_vec();
         let at = match self {
-            Adapter::Claude => v.iter().position(|a| a == "-p"),
+            Adapter::Claude | Adapter::Antigravity => v.iter().position(|a| a == "-p"),
             Adapter::Codex => v.iter().rposition(|a| a == "--"),
             Adapter::Grok => None,
         };
@@ -155,6 +165,7 @@ impl Adapter {
         match self {
             Adapter::Claude => Box::new(claude::ClaudeParser::new(ctx)),
             Adapter::Codex => Box::new(codex::CodexParser::new(ctx)),
+            Adapter::Antigravity => Box::new(antigravity::AntigravityParser::new(ctx)),
             Adapter::Grok => Box::new(
                 acp::AcpClient::new(ctx, prompt)
                     .with_mcp_servers(servers)
@@ -166,7 +177,7 @@ impl Adapter {
     /// Where the agent keeps the session log named by the parser's `log_key`, if it has one.
     fn session_log(self, env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {
         match self {
-            Adapter::Claude | Adapter::Grok => None,
+            Adapter::Claude | Adapter::Grok | Adapter::Antigravity => None,
             Adapter::Codex => agent_logs::codex_rollout(&agent_logs::codex_home(env)?, key),
         }
     }

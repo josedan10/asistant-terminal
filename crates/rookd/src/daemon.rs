@@ -87,6 +87,14 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         manager.clone(),
     );
     sync.resume().await;
+    if watch_codex && let Some(home) = grok_home() {
+        tokio::spawn(plan_sources::watch_grok(
+            store.clone(),
+            home,
+            plan_sources::EVERY,
+            shutdown_rx.clone(),
+        ));
+    }
     if watch_codex && let Some(home) = codex_home() {
         tokio::spawn(plan_sources::watch_codex(
             store.clone(),
@@ -134,6 +142,11 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(paths.socket());
     tracing::info!("rookd stopped");
     Ok(())
+}
+
+/// Where Grok keeps its data: `~/.grok` (its unified log has the billing readings).
+fn grok_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".grok"))
 }
 
 /// Where Codex keeps its data: `$CODEX_HOME`, else `~/.codex`.

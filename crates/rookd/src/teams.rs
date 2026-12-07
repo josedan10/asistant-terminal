@@ -349,6 +349,7 @@ pub fn adapter_for(agent: &str) -> Result<Adapter, String> {
         "claude" => Ok(Adapter::Claude),
         "codex" => Ok(Adapter::Codex),
         "grok" => Ok(Adapter::Grok),
+        "antigravity" => Ok(Adapter::Antigravity),
         other => Err(format!("no structured adapter for {other} yet")),
     }
 }

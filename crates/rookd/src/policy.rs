@@ -82,7 +82,7 @@ pub struct Verdict {
 }
 
 /// The agent CLIs Rook drives are allowed by default; anything else needs a rule.
-pub const DEFAULT_ALLOW: &[&str] = &["claude", "codex", "agent", "grok", "gemini"];
+pub const DEFAULT_ALLOW: &[&str] = &["claude", "codex", "agent", "grok", "gemini", "agy"];
 
 impl Default for Policy {
     fn default() -> Self {
