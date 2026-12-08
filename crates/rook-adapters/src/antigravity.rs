@@ -225,9 +225,13 @@ impl AntigravityParser {
                     text: truncate(text.trim_end(), TEXT_MAX),
                 })]
             }
-            Some("subagent") => self.subagents(u, index, done),
+            Some("subagent") => self.subagents(u, index, state),
             Some("tool") => self.tool(u, index, state),
-            // The user's own prompt, and system notices, carry nothing to show.
+            // A system notice after a dispatch is the subagents reporting back: the ones still
+            // out are finished. (Inferred from the recorded runs: a run whose parent waited has
+            // one; a run that ended right after the dispatch has none.)
+            Some("system_message") if done => self.close_children(SessionState::Done),
+            // The user's own prompt carries nothing to show.
             _ => Vec::new(),
         }
     }
@@ -259,15 +263,27 @@ impl AntigravityParser {
         out
     }
 
-    /// A subagent step: each subagent it names is a child session, running until the step is done.
-    fn subagents(&mut self, u: &Value, index: u64, done: bool) -> Vec<Out> {
+    /// Every subagent still out ends in `state`.
+    fn close_children(&mut self, state: SessionState) -> Vec<Out> {
+        let mut open: Vec<(u64, Vec<String>)> = self.children.drain().collect();
+        open.sort_by_key(|(index, _)| *index);
+        open.into_iter()
+            .flat_map(|(_, ids)| ids)
+            .map(|id| self.child(&id, EventKind::State { state }))
+            .collect()
+    }
+
+    /// A subagent step: each subagent it names is a child session. The step is `DONE` once the
+    /// subagent is dispatched, not once it has finished, so the child keeps running until the
+    /// parent hears back (see `system_message`) or the run ends; a step that errors fails it.
+    fn subagents(&mut self, u: &Value, index: u64, state: &str) -> Vec<Out> {
         let subs = u
             .get("subagent_info")
             .and_then(|i| i.get("subagents"))
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if done {
+        if matches!(state, "ERROR" | "CANCELED" | "CANCELLED") {
             let ids = self.children.remove(&index).unwrap_or_default();
             return ids
                 .into_iter()
@@ -275,11 +291,14 @@ impl AntigravityParser {
                     self.child(
                         &id,
                         EventKind::State {
-                            state: SessionState::Done,
+                            state: SessionState::Failed,
                         },
                     )
                 })
                 .collect();
+        }
+        if state == "DONE" {
+            return Vec::new();
         }
         if self.children.contains_key(&index) {
             return Vec::new();
@@ -330,13 +349,39 @@ impl AntigravityParser {
 
     fn result(&mut self, r: &Value) -> Vec<Out> {
         self.result = Some(r.clone());
+        let mut out = Vec::new();
         // A failed or interrupted run says why; a successful one has no error to report.
-        match s(r, "error").filter(|e| !e.is_empty()) {
-            Some(message) => vec![self.root(EventKind::Error {
+        if let Some(message) = s(r, "error").filter(|e| !e.is_empty()) {
+            out.push(self.root(EventKind::Error {
                 message: truncate(message, SUMMARY_MAX),
-            })],
-            None => Vec::new(),
+            }));
         }
+        // Print mode cannot ask for permission, so what the agent wanted to do and was refused
+        // is only known here, and it often explains a run that ended early.
+        let denied: Vec<String> = r
+            .get("denied_actions")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|d| s(d, "display_name").or_else(|| s(d, "action")))
+                    .map(|n| truncate(n, 60))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !denied.is_empty() {
+            out.push(self.root(EventKind::Error {
+                message: truncate(
+                    &format!(
+                        "agy refused {} action{} it cannot ask permission for in print mode: {}",
+                        denied.len(),
+                        if denied.len() == 1 { "" } else { "s" },
+                        denied.join(", ")
+                    ),
+                    SUMMARY_MAX,
+                ),
+            }));
+        }
+        out
     }
 
     fn usage(&self) -> Vec<Out> {
@@ -396,7 +441,21 @@ impl StreamParser for AntigravityParser {
     }
 
     fn finish(&mut self) -> Vec<Out> {
-        let mut out = self.usage();
+        // Subagents that never reported back were cancelled when agy exited at the end of its
+        // turn: say so, instead of showing them as done.
+        let mut out = Vec::new();
+        let left: usize = self.children.values().map(Vec::len).sum();
+        if left > 0 {
+            out.extend(self.close_children(SessionState::Stopped));
+            out.push(self.root(EventKind::Error {
+                message: format!(
+                    "agy ended its turn before {left} subagent{} reported back, and cancelled {} when it exited",
+                    if left == 1 { "" } else { "s" },
+                    if left == 1 { "it" } else { "them" },
+                ),
+            }));
+        }
+        out.extend(self.usage());
         let summary = self
             .result
             .as_ref()
@@ -483,6 +542,85 @@ mod tests {
             out.last().map(|o| &o.kind),
             Some(EventKind::Finished { summary: Some(s) }) if s == "Sample project for Rook agent spikes."
         ));
+    }
+
+    /// A run as `agy` printed it when it dispatched a subagent and ended its turn at once
+    /// (sanitized): the dispatch step is `DONE` in under a second, no report comes back, and the
+    /// result lists the command the subagent was refused.
+    const ABANDONED: &str = r#"{"event":"init","conversation_id":"11111111-2222-4333-8444-555555555555","init":{"model":"m","cwd":"/repo","tools":[]}}
+{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":10,"output_tokens":2}}}
+{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"subagent","tool_name":"invoke_subagent","subagent_info":{"subagents":[{"type_name":"research","role":"Backlog Researcher","initial_prompt":"Find the next task."}]}}}
+{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"subagent","tool_name":"invoke_subagent","duration_seconds":0.4,"subagent_info":{"subagents":[{"type_name":"research","role":"Backlog Researcher","initial_prompt":"Find the next task."}]}}}
+{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"Checking the backlog."}}
+{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"\n","usage":{"input_tokens":5,"output_tokens":1}}}
+{"event":"result","result":{"status":"SUCCESS","response":"Checking the backlog.\n","num_turns":1,"usage":{"input_tokens":15,"output_tokens":3},"denied_actions":[{"action":"command","display_name":"Bash"}]}}
+"#;
+
+    fn child_states(out: &[Out]) -> Vec<SessionState> {
+        out.iter()
+            .filter(|o| o.parent_id.is_some())
+            .filter_map(|o| match o.kind {
+                EventKind::State { state } => Some(state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn errors(out: &[Out]) -> Vec<&str> {
+        out.iter()
+            .filter_map(|o| match &o.kind {
+                EventKind::Error { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_subagent_dispatched_and_never_heard_from_is_stopped_not_done() {
+        let out = run(ABANDONED);
+        assert_eq!(
+            child_states(&out),
+            vec![SessionState::Running, SessionState::Stopped]
+        );
+        let errors = errors(&out);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(
+            errors[0],
+            "agy refused 1 action it cannot ask permission for in print mode: Bash"
+        );
+        assert_eq!(
+            errors[1],
+            "agy ended its turn before 1 subagent reported back, and cancelled it when it exited"
+        );
+        assert!(matches!(
+            out.last().map(|o| &o.kind),
+            Some(EventKind::Finished { summary: Some(s) }) if s == "Checking the backlog."
+        ));
+    }
+
+    #[test]
+    fn a_subagent_that_reports_back_is_done_and_the_run_has_no_error() {
+        let out = run(BASIC);
+        assert_eq!(
+            child_states(&out),
+            vec![SessionState::Running, SessionState::Done]
+        );
+        assert!(errors(&out).is_empty());
+    }
+
+    #[test]
+    fn a_subagent_step_that_errors_fails_its_child() {
+        let lines = [
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"subagent","subagent_info":{"subagents":[{"type_name":"research","role":"r"}]}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"subagent"}}"#,
+        ];
+        let mut p = AntigravityParser::new(ctx());
+        let out: Vec<Out> = lines.iter().flat_map(|l| p.feed(l)).collect();
+        assert_eq!(
+            child_states(&out),
+            vec![SessionState::Running, SessionState::Failed]
+        );
+        assert!(errors(&p.finish()).is_empty());
     }
 
     #[test]
