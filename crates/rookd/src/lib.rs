@@ -23,6 +23,7 @@ pub mod proctree;
 pub mod profiles;
 pub mod projects;
 pub mod pty;
+pub mod raw_log;
 pub mod ring;
 pub mod routing;
 pub mod rpc;

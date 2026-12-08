@@ -617,6 +617,8 @@ pub struct Manager {
     projects: Arc<crate::projects::Projects>,
     refresh_dir: Option<PathBuf>,
     codex_home: Option<PathBuf>,
+    /// Where a structured agent's raw output is copied to, when that is turned on.
+    raw_log_dir: Option<PathBuf>,
     refresh_throttle: crate::usage_refresh::Throttle,
     models_file: Option<PathBuf>,
     /// The daemon's socket, so Claude Code's permission server can reach back (see `permission_ask`).
@@ -647,6 +649,7 @@ impl Manager {
             refresh_dir: None,
             socket: None,
             codex_home: None,
+            raw_log_dir: None,
             refresh_throttle: Default::default(),
             models_file: None,
         }
@@ -690,6 +693,12 @@ impl Manager {
     /// Where Codex keeps its logs, so a refresh can read them at once.
     pub fn with_codex_home(mut self, home: Option<PathBuf>) -> Self {
         self.codex_home = home;
+        self
+    }
+
+    /// Copy what each structured agent prints to a file in `dir` (see [`crate::raw_log`]).
+    pub fn with_raw_log_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.raw_log_dir = dir;
         self
     }
 
@@ -1357,6 +1366,10 @@ impl Manager {
                     task: req.task,
                     now_ms,
                 };
+                let raw = self
+                    .raw_log_dir
+                    .as_deref()
+                    .and_then(|dir| crate::raw_log::RawLog::open(dir, &id));
                 Some(spawn_parser(Wiring {
                     bus: self.bus.clone(),
                     agent: req.agent,
@@ -1375,6 +1388,7 @@ impl Manager {
                     policy: self.policy.clone(),
                     continuing,
                     awake: self.awake.clone(),
+                    raw,
                 }))
             }
             _ => None,
@@ -1786,6 +1800,8 @@ struct Wiring {
     /// A later turn of a conversation: the card already exists, so a second `Started` is dropped.
     continuing: bool,
     awake: Arc<KeepAwake>,
+    /// A copy of every line the agent prints, when turned on.
+    raw: Option<crate::raw_log::RawLog>,
 }
 
 type SharedStdin = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
@@ -1883,6 +1899,7 @@ fn spawn_parser(mut w: Wiring) -> std::thread::JoinHandle<()> {
         // Shared so a live conversation's next prompt can be queued while this thread reads.
         let shared: Arc<Mutex<Box<dyn StreamParser>>> = Arc::new(Mutex::new(first));
         let stdout = std::mem::replace(&mut w.stdout, Box::new(std::io::empty()));
+        let mut raw = w.raw.take();
         let mut closed = false;
         let mut talk = |parser: &mut Box<dyn StreamParser>| {
             for line in parser.outgoing() {
@@ -1941,6 +1958,9 @@ fn spawn_parser(mut w: Wiring) -> std::thread::JoinHandle<()> {
         }
         talk(&mut lock(&shared));
         for_each_line(stdout, |line| {
+            if let Some(raw) = raw.as_mut() {
+                raw.line(line);
+            }
             let mut parser = lock(&shared);
             publish(parser.feed(line));
             talk(&mut parser);

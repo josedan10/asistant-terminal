@@ -24,6 +24,11 @@ struct Env {
 }
 
 fn env() -> Env {
+    env_with_raw_log(false)
+}
+
+/// An environment that copies what the agent prints to `<root>/raw-logs` when `raw` is set.
+fn env_with_raw_log(raw: bool) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let bin = root.join("bin");
@@ -53,7 +58,8 @@ fn env() -> Env {
     )
     .with_parent_env(parent)
     .with_refresh_dir(root.join("refresh"))
-    .with_codex_home(Some(root.join("codex")));
+    .with_codex_home(Some(root.join("codex")))
+    .with_raw_log_dir(raw.then(|| root.join("raw-logs")));
     Env {
         _dir: dir,
         root,
@@ -499,4 +505,29 @@ async fn a_codex_refresh_reads_the_log_now() {
             .all(|p| p.provider == rook_protocol::Provider::Openai)
     );
     bus.store().close().await;
+}
+
+// What the agent printed is copied line for line to a private file when that is turned on, and
+// to nothing when it is off.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_raw_output_is_kept_only_when_asked_for() {
+    for on in [true, false] {
+        let e = env_with_raw_log(on);
+        fake_claude(&e.bin, r#"cat "$ROOK_FAKE_STREAM""#);
+        let live =
+            e.m.start(req(&e, &[("ROOK_FAKE_STREAM", fixture("subagent"))]))
+                .await
+                .unwrap();
+        assert_eq!(final_state(&e.m, &live.id).await, SessionState::Done);
+        let file = e.root.join("raw-logs").join(format!("{}.jsonl", live.id));
+        if on {
+            let copy = std::fs::read_to_string(&file).unwrap();
+            let original = std::fs::read_to_string(fixture("subagent")).unwrap();
+            let lines = |t: &str| t.lines().filter(|l| !l.trim().is_empty()).count();
+            assert_eq!(lines(&copy), lines(&original));
+            assert!(copy.starts_with(original.lines().next().unwrap()));
+        } else {
+            assert!(!e.root.join("raw-logs").exists());
+        }
+    }
 }

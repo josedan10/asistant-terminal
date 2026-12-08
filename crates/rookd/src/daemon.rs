@@ -57,6 +57,11 @@ pub fn run(paths: &Paths) -> Result<(), RunError> {
     rt.block_on(serve(paths)).map_err(RunError::Other)
 }
 
+/// Where raw agent output is copied: `<home>/raw-logs` when `ROOK_RAW_LOG=1`, else nowhere.
+fn raw_log_dir(paths: &Paths) -> Option<std::path::PathBuf> {
+    (std::env::var("ROOK_RAW_LOG").as_deref() == Ok("1")).then(|| paths.home.join("raw-logs"))
+}
+
 async fn serve(paths: &Paths) -> anyhow::Result<()> {
     let policy = Policy::load(&paths.policy())?;
     let watch_codex = policy.watch_codex_logs;
@@ -77,6 +82,7 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         .with_projects(crate::projects::Projects::open(paths.projects())?)
         .with_refresh_dir(paths.refresh())
         .with_codex_home(codex_home())
+        .with_raw_log_dir(raw_log_dir(paths))
         .with_models_file(paths.models())
         .with_socket(paths.socket()),
     );
