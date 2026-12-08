@@ -1,4 +1,5 @@
-import { Fragment, type ReactNode, useMemo } from "react";
+import { Fragment, type ReactNode, useContext, useMemo, useState } from "react";
+import { LinkOpenerContext } from "./links.ts";
 import { type Align, type Block, type Inline, parseBlocks } from "./markdown.ts";
 
 const ALIGN: Record<Exclude<Align, null>, string> = {
@@ -8,6 +9,33 @@ const ALIGN: Record<Exclude<Align, null>, string> = {
 };
 
 const HEADING = ["text-base", "text-[15px]", "text-sm", "text-sm", "text-sm", "text-sm"];
+
+/**
+ * A link opens in the browser, never in Rook's own window: the click is stopped and handed to the
+ * shell, which checks the address again.
+ */
+function Link({ href, label }: { href: string; label: Inline[] }) {
+  const open = useContext(LinkOpenerContext);
+  const [failed, setFailed] = useState(false);
+  return (
+    <a
+      href={href}
+      title={failed ? `Could not open ${href}` : href}
+      rel="noopener noreferrer"
+      onAuxClick={(e) => e.preventDefault()}
+      onClick={(e) => {
+        e.preventDefault();
+        open(href).then(
+          () => setFailed(false),
+          () => setFailed(true),
+        );
+      }}
+      className={`cursor-pointer underline underline-offset-2 hover:decoration-2 ${failed ? "text-hud-red decoration-hud-red/60" : "text-hud-cyan decoration-hud-cyan/50"}`}
+    >
+      <Spans spans={label} />
+    </a>
+  );
+}
 
 function Spans({ spans }: { spans: Inline[] }): ReactNode {
   return spans.map((s, k) => {
@@ -47,17 +75,8 @@ function Spans({ spans }: { spans: Inline[] }): ReactNode {
           </del>
         );
       case "link":
-        // Shown, not followed: the window has no way to open a page outside Rook.
-        return (
-          <span
-            // biome-ignore lint/suspicious/noArrayIndexKey: spans are positional and never reorder
-            key={k}
-            title={s.href}
-            className="text-hud-cyan underline decoration-hud-cyan/50 underline-offset-2"
-          >
-            <Spans spans={s.children} />
-          </span>
-        );
+        // biome-ignore lint/suspicious/noArrayIndexKey: spans are positional and never reorder
+        return <Link key={k} href={s.href} label={s.children} />;
     }
     return null;
   });

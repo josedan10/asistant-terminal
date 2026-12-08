@@ -199,6 +199,7 @@ This ships on the desktop session the user already launches, ahead of the Phase 
 Progress: **10A done** (backend): role routing per task (profiles from `config/agent-roles.json` or `$ROOK_HOME/agent-roles.json`, complexity → `hard`, plan-window switch at 85%, skip reasons) and teams: a goal runs planner → coder → tester → reviewer on the routed agents in one worktree, over `teams.*` RPC. Desktop panel and durable team state are not done.
 
 - Review loop: every stage is told the roles and its own files, goal and duties before it starts; reviewer comments send the work back to the same agents (coder, tester, reviewer) until none is open
+- Leaner teams: the orchestrator picks the smallest set of roles; a plan it cannot make runs the coder alone instead of every stage; the planner's files, change and check reach the coder whole, and each reviewer is capped on its own
 - Break one goal into subtasks across agents (rules first, model-assisted later); writes child tasks into the backlog
 - Routing by task type, cost, remaining plan capacity and agent availability; user override always available
 - Cross-agent progress roll-up on board and mobile
