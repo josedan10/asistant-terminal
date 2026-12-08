@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Board, folderName } from "./Board.tsx";
 import { BoardStore } from "./board.ts";
 import type { DirectoryStatus } from "./directoryStatus.ts";
+import { parseTeam, type Team } from "./teams.ts";
 import { card, stubLayout } from "./testing.ts";
 
 stubLayout();
@@ -11,8 +12,58 @@ function store() {
   return new BoardStore(() => () => undefined);
 }
 
+function team(extra: Record<string, unknown> = {}): Team {
+  return parseTeam({
+    id: "t1",
+    goal: "add subtract",
+    status: "running",
+    worktree: "/wt",
+    createdAt: 5,
+    roles: [],
+    stages: [
+      { role: "orchestrator", agent: "claude", sessionId: "o", state: "done", round: 0 },
+      { role: "coder", agent: "claude", sessionId: "c", state: "running", round: 0 },
+    ],
+    ...extra,
+  }) as Team;
+}
+
 describe("Board", () => {
   afterEach(cleanup);
+
+  it("shows a team once, not each of its sessions, and opens it from its row", () => {
+    const s = store();
+    s.push({
+      type: "snapshot",
+      cards: [
+        card("o", { cwd: "/wt", updatedAt: 3, state: "done" }),
+        card("c", { cwd: "/wt", updatedAt: 4 }),
+        card("m", { cwd: "/wt", updatedAt: 1, task: "mine" }),
+      ],
+      seq: 1,
+      version: null,
+    });
+    s.flush();
+    const opened: string[] = [];
+    render(<Board store={s} teams={[team()]} onSelectTeam={(id) => opened.push(id)} />);
+    expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual([
+      "team add subtract",
+      "claude session m",
+    ]);
+    expect(screen.getByRole("heading").textContent).toBe("wt · 2");
+    expect(screen.getByText("2 stages · coder running")).toBeTruthy();
+    screen.getByRole("button", { name: "add subtract" }).click();
+    expect(opened).toEqual(["t1"]);
+  });
+
+  it("lists a team whose sessions are gone from the board", () => {
+    const s = store();
+    s.push({ type: "snapshot", cards: [card("x", { cwd: "/y" })], seq: 1, version: null });
+    s.flush();
+    render(<Board store={s} teams={[team({ status: "done" })]} />);
+    expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["wt · 1", "y · 1"]);
+    expect(screen.getByText("done")).toBeTruthy();
+  });
 
   it("explains each empty state", () => {
     const s = store();

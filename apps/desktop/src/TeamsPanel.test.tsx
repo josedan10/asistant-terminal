@@ -45,6 +45,7 @@ function team(extra: Partial<Team> = {}): Team {
     dropped: [],
     followUps: [],
     queued: [],
+    createdAt: 0,
     ...extra,
   };
 }
@@ -199,6 +200,27 @@ describe("TeamsPanel", () => {
     expect(screen.getByLabelText("conversation with team t2").textContent).toContain(
       "another goal",
     );
+  });
+
+  it("tells the board its teams, and focuses the one the board chose", async () => {
+    const teams = api([team(), team({ id: "t2", goal: "another goal" })]);
+    const seen: Team[][] = [];
+    const panel = (show: { id: string; n: number } | null) => (
+      <TeamsPanel
+        cwd="/repo"
+        api={teams}
+        launcher={launcher}
+        every={60_000}
+        zoom={1}
+        onTeams={(list) => seen.push(list)}
+        show={show}
+      />
+    );
+    const { rerender } = render(panel(null));
+    await screen.findByLabelText("conversation with team t1");
+    expect(seen.at(-1)?.map((t) => t.id)).toEqual(["t1", "t2"]);
+    rerender(panel({ id: "t2", n: 1 }));
+    expect(screen.getByLabelText("conversation with team t2")).toBeTruthy();
   });
 
   it("offers a reply to a stage that waits for one, under the conversation", async () => {

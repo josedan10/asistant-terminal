@@ -61,6 +61,7 @@ function team(extra: Partial<Team> = {}): Team {
     dropped: [],
     followUps: [],
     queued: [],
+    createdAt: 0,
     ...extra,
   };
 }
