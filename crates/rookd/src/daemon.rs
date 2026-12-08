@@ -108,6 +108,10 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         bus.clone(),
         crate::teams::RolesSource::File(Some(paths.home.join("agent-roles.json"))),
     ));
+    let restored = teams.restore().await;
+    if restored > 0 {
+        tracing::info!(teams = restored, "teams restored");
+    }
     let ctx = Arc::new(Ctx {
         bus,
         started: Instant::now(),

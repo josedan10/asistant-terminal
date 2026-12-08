@@ -1462,3 +1462,77 @@ async fn a_failed_planner_cannot_drop_the_planned_stages() {
     );
     assert!(end.dropped.is_empty(), "{:?}", end.dropped);
 }
+
+// A finished team is read back whole after a daemon restart: the goal, the plan, every stage with
+// its session, and a new message starts another round in the same worktree.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_team_is_read_back_whole_after_a_restart() {
+    let e = env();
+    orchestrating_claude(
+        &e,
+        r#"{"steps":[{"role":"coder","task":"write subtract"}]}"#,
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
+    );
+    let first = teams(&e, roles("claude"));
+    let started = first.start(request(&e)).await.unwrap();
+    let done = settled(&first, &started.id).await;
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    assert!(done.stages.len() >= 2, "{done:?}");
+
+    // A new `Teams` on the same store is what a restarted daemon has.
+    let second = teams(&e, roles("claude"));
+    assert_eq!(second.restore().await, 1);
+    let back = second.get(&started.id).unwrap();
+    assert_eq!(back, done);
+    assert_eq!(second.list().len(), 1);
+
+    let again = second
+        .follow_up(&started.id, "also add multiply".into())
+        .await
+        .unwrap();
+    assert_eq!(again.follow_ups, vec!["also add multiply".to_string()]);
+    assert_eq!(again.worktree, done.worktree);
+    let finished = settled(&second, &started.id).await;
+    assert_eq!(finished.status, TeamStatus::Done, "{finished:?}");
+}
+
+// A team that was working when the daemon went away is read back stopped, with its running stage
+// stopped and its queued messages gone; what it had done stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_team_that_was_working_is_read_back_stopped() {
+    let e = env();
+    fake(&e.bin, "claude", "sleep 30");
+    let first = teams(&e, roles("codex"));
+    let started = first.start(request(&e)).await.unwrap();
+    first
+        .follow_up(&started.id, "and then this".into())
+        .await
+        .unwrap();
+
+    // Wait until the store holds the running stage with its session.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let saved = e.bus.store().teams_async().await.unwrap();
+        if saved
+            .iter()
+            .any(|j| j.contains("\"sessionId\":\"") && j.contains("and then this"))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the team was never saved");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let second = teams(&e, roles("codex"));
+    assert_eq!(second.restore().await, 1);
+    let back = second.get(&started.id).unwrap();
+    assert_eq!(back.status, TeamStatus::Stopped, "{back:?}");
+    assert!(back.detail.as_deref().unwrap_or("").contains("restarted"));
+    assert!(back.queued.is_empty());
+    assert!(!back.stages.is_empty());
+    assert!(back.stages.iter().all(|s| s.state == StageState::Stopped));
+    assert_eq!(back.goal, "add subtract");
+
+    first.stop(&started.id).await.unwrap();
+    settled(&first, &started.id).await;
+}

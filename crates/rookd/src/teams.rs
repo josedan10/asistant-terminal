@@ -28,8 +28,10 @@
 //! orchestrator plans a new round with the message and what is left of the current one, so it can
 //! keep, change or drop the steps not done yet. Every round runs in the same worktree.
 //!
-//! Team state lives in memory: a daemon restart ends a team's run, while the stage sessions it
-//! started stay on the board like any other session.
+//! A team's state is saved to the store as it changes. After a daemon restart the teams are read
+//! back (see [`Teams::restore`]): the whole flow stays readable, and a team that was working is
+//! stopped (its run ended with the daemon) and can take a new message. The stage sessions stay in
+//! the store like any other session.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -56,6 +58,8 @@ pub const TASK_MAX: usize = 1_000;
 pub const GOAL_MAX: usize = 4_000;
 /// Most messages a team holds for its orchestrator at once.
 pub const QUEUE_MAX: usize = 20;
+/// How often a working team's state is written to the store.
+const SAVE_EVERY: Duration = Duration::from_millis(500);
 /// The order of the pipeline. The orchestrator plans it and has no stage of its own in it.
 const STAGES: [Role; 4] = [Role::Planner, Role::Coder, Role::Tester, Role::Reviewer];
 
@@ -90,7 +94,7 @@ pub enum RolesSource {
     Fixed(Box<RolesConfig>),
 }
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum TeamStatus {
     Running,
@@ -101,7 +105,7 @@ pub enum TeamStatus {
     Deferred,
 }
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum StageState {
     Running,
@@ -110,7 +114,7 @@ pub enum StageState {
     Stopped,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Stage {
     pub role: Role,
@@ -132,7 +136,7 @@ pub struct Step {
 }
 
 /// Who decided the stages of the current round.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum PlannedBy {
     /// The orchestrator has not answered yet.
@@ -145,7 +149,7 @@ pub enum PlannedBy {
 }
 
 /// Where a line of a team's plan came from.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum RoleSource {
     /// Routed from the profile when the team started.
@@ -157,7 +161,7 @@ pub enum RoleSource {
 }
 
 /// One line of a team's plan: which agent and model takes a stage role.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleLine {
     pub role: Role,
@@ -167,7 +171,7 @@ pub struct RoleLine {
     pub reason: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Team {
     pub id: String,
@@ -194,6 +198,13 @@ pub struct Team {
     /// takes them all as the goal of a new round.
     pub queued: Vec<String>,
     pub created_at: u64,
+}
+
+/// What is stored for a team: its state, and the routing tags a follow-up is routed with.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    team: Team,
+    tags: Vec<String>,
 }
 
 /// What a person asks for when starting a team.
@@ -917,10 +928,94 @@ impl Teams {
         Ok(locked(&run.team).clone())
     }
 
+    /// Write the team's state to the store when it differs from `last`, the state written before.
+    async fn save(&self, run: &Run, last: &mut String) {
+        let saved = Saved {
+            team: locked(&run.team).clone(),
+            tags: run.tags.clone(),
+        };
+        let Ok(json) = serde_json::to_string(&saved) else {
+            return;
+        };
+        if json == *last {
+            return;
+        }
+        let ts = crate::sessions::now_ms() as i64;
+        match self
+            .bus
+            .store()
+            .save_team(saved.team.id.clone(), ts, json.clone())
+            .await
+        {
+            Ok(()) => *last = json,
+            Err(e) => tracing::warn!(team = %saved.team.id, error = %e, "could not save the team"),
+        }
+    }
+
+    /// Read the saved teams back after a daemon restart. A team that was working has no driver
+    /// any more: it and its running stages are stopped, and it can take a new message like any
+    /// ended team. Returns how many teams were read.
+    pub async fn restore(&self) -> usize {
+        let rows = match self.bus.store().teams_async().await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not read the saved teams");
+                return 0;
+            }
+        };
+        let mut n = 0;
+        for json in rows {
+            let Ok(Saved { mut team, tags }) = serde_json::from_str::<Saved>(&json) else {
+                continue;
+            };
+            if !ended(team.status) {
+                team.status = TeamStatus::Stopped;
+                team.detail = Some("the daemon restarted while the team was working".into());
+            }
+            for stage in &mut team.stages {
+                if stage.state == StageState::Running {
+                    stage.state = StageState::Stopped;
+                }
+            }
+            team.queued.clear();
+            let run = Arc::new(Run {
+                tags,
+                profile: team.profile.clone(),
+                routed: Mutex::new(team.roles.clone()),
+                claimed: Mutex::new(BTreeSet::new()),
+                last: Mutex::new(None),
+                stop: AtomicBool::new(false),
+                team: Mutex::new(team.clone()),
+            });
+            let mut last = json;
+            self.save(&run, &mut last).await;
+            locked(&self.runs).insert(team.id, run);
+            n += 1;
+        }
+        n
+    }
+
+    /// Run the rounds, saving the team's state as it changes.
+    async fn drive(self: Arc<Self>, run: Arc<Run>, plan: Plan) {
+        let saver = {
+            let (me, run) = (self.clone(), run.clone());
+            tokio::spawn(async move {
+                let mut last = String::new();
+                loop {
+                    me.save(&run, &mut last).await;
+                    tokio::time::sleep(SAVE_EVERY).await;
+                }
+            })
+        };
+        self.rounds(&run, plan).await;
+        saver.abort();
+        self.save(&run, &mut String::new()).await;
+    }
+
     /// Run rounds until one ends with no message queued: each queued message starts the next.
-    async fn drive(self: Arc<Self>, run: Arc<Run>, mut plan: Plan) {
+    async fn rounds(self: &Arc<Self>, run: &Arc<Run>, mut plan: Plan) {
         loop {
-            let end = self.round(&run, &plan).await;
+            let end = self.round(run, &plan).await;
             *locked(&run.last) = Some(Earlier {
                 goal: plan.goal.clone(),
                 handoffs: end.handoffs,
@@ -935,11 +1030,11 @@ impl Teams {
                     return;
                 }
             }
-            let resolution = match self.route(&run).await {
+            let resolution = match self.route(run).await {
                 Ok(r) => r,
                 Err(e) => {
                     return finish(
-                        &run,
+                        run,
                         TeamStatus::Failed,
                         Some(format!("the next round could not start ({e})")),
                     );
@@ -952,7 +1047,7 @@ impl Teams {
                 team.detail = None;
                 return;
             }
-            plan = begin_round(&run, &mut team, &resolution);
+            plan = begin_round(run, &mut team, &resolution);
         }
     }
 

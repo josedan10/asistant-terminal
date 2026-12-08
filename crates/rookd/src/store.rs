@@ -106,6 +106,15 @@ CREATE TABLE remote_audit (
     // How a session was started (JSON, see `sessions::Recipe`), so `sessions.restart` can run it
     // again after the daemon restarts. NULL for sessions started before this was kept.
     "ALTER TABLE sessions ADD COLUMN recipe TEXT;",
+    // Each team's state (JSON, see `teams::Saved`), so a team can be read again after the daemon
+    // restarts.
+    r"
+CREATE TABLE teams (
+  id         TEXT PRIMARY KEY,
+  data       TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+",
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -224,6 +233,8 @@ enum Cmd {
         String,
         oneshot::Sender<Result<(), StoreError>>,
     ),
+    /// Team id, time, and the team's state (JSON). Replaces what was stored for the id.
+    Team(String, i64, String, oneshot::Sender<Result<(), StoreError>>),
     Audit(Box<AuditEntry>, oneshot::Sender<Result<i64, StoreError>>),
     Plan(
         Box<PlanUsageSnapshot>,
@@ -348,6 +359,30 @@ impl Store {
             .send(Cmd::Recipe(session_id, agent, ts, json, reply))
             .map_err(|_| StoreError::Closed)?;
         rx.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// Store a team's state (JSON) under its id, replacing the last one.
+    pub async fn save_team(&self, id: String, ts: i64, json: String) -> Result<(), StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Cmd::Team(id, ts, json, reply))
+            .map_err(|_| StoreError::Closed)?;
+        rx.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// Every stored team's state (JSON), oldest first.
+    pub fn teams(&self) -> Result<Vec<String>, StoreError> {
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare("SELECT data FROM teams ORDER BY updated_at ASC, id ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub async fn teams_async(&self) -> Result<Vec<String>, StoreError> {
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.teams())
+            .await
+            .map_err(|e| StoreError::Join(e.to_string()))?
     }
 
     /// A session's state and stored recipe; `None` when the store has no such session.
@@ -930,6 +965,18 @@ fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Cmd>, prices: PriceTable
                         .map(|_| ())
                         .map_err(StoreError::from)
                     });
+                let _ = reply.send(result);
+            }
+            Cmd::Team(id, ts, json, reply) => {
+                let result = conn
+                    .execute(
+                        "INSERT INTO teams (id, data, updated_at) VALUES (?1, ?3, ?2)
+                         ON CONFLICT(id) DO UPDATE SET data = excluded.data,
+                                                       updated_at = excluded.updated_at",
+                        params![id, ts, json],
+                    )
+                    .map(|_| ())
+                    .map_err(StoreError::from);
                 let _ = reply.send(result);
             }
             Cmd::Audit(entry, reply) => {
