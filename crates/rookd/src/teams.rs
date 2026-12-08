@@ -7,6 +7,11 @@
 //! (no candidate, it failed, or its reply is not a plan) the coder alone works on the goal, and
 //! the team's `planNote` says why.
 //!
+//! The planner knows the change once it has read the code, so it ends with `NEXT:` and the later
+//! steps that still have work (or `none`). The others are dropped from the round (`dropped`): a
+//! goal that turns out to be a docs edit does not run a tester and a reviewer. The planner can only
+//! drop steps, never add one.
+//!
 //! Every stage's prompt starts with the four roles and the stage's own files, goal and duties. The
 //! reviewer ends with a verdict; open comments send the round back to the coder, tester and
 //! reviewer, in that order, until none is left (at most [`MAX_REVISIONS`] times).
@@ -177,6 +182,8 @@ pub struct Team {
     pub planned_by: PlannedBy,
     /// Why the coder alone runs, when the orchestrator could not plan.
     pub plan_note: Option<String>,
+    /// Steps of the current round the planner found no work for; they do not run.
+    pub dropped: Vec<Step>,
     /// Goals given after the first one, oldest first. The current round works on the last.
     pub follow_ups: Vec<String>,
     /// Messages sent while the team works, oldest first. Before its next step the orchestrator
@@ -267,11 +274,14 @@ fn instruction(role: Role) -> &'static str {
              and plans, does not edit), coder (changes the code and runs git), tester (runs and adds \
              tests), reviewer (reviews the change, does not edit). Every role you add is a full \
              session, so choose the smallest set of roles that gets the goal done: a small or \
-             mechanical goal, such as a commit, a pull request or a rename, needs only the coder. \
+             mechanical goal, such as a commit, a pull request or a rename, needs only the coder, \
+             and so does a change to documentation or other text alone (no tester, no reviewer). \
              Add the planner, tester or reviewer only when it has its own deliverable, and name \
              that deliverable in its task (for example: the files and steps for a change across \
              modules; tests for a case the coder will not cover; a review of a security-sensitive \
-             change). Do not edit files. Reply with only this JSON, no other text: \
+             change). When you cannot tell how big the change is without research, add the \
+             planner: once it has read the code it drops the later steps that have nothing to do. \
+             Do not edit files. Reply with only this JSON, no other text: \
              {\"steps\":[{\"role\":\"coder\",\"task\":\"what the coder does\"}]}"
         }
     }
@@ -340,19 +350,7 @@ pub enum Verdict {
 
 /// The verdict in a reviewer's reply: its last `VERDICT:` line. `None` when it has none.
 pub fn parse_verdict(reply: &str) -> Option<Verdict> {
-    let line = reply.lines().rev().find_map(|l| {
-        let l = l.trim().trim_matches(|c: char| c == '*' || c == '`');
-        let (key, value) = l.split_once(':')?;
-        key.trim_matches(|c: char| c == '*' || c == '`' || c.is_whitespace())
-            .eq_ignore_ascii_case("verdict")
-            .then(|| {
-                value
-                    .trim()
-                    .trim_matches(|c: char| c == '*' || c == '`')
-                    .to_string()
-            })
-    })?;
-    let word = line.to_ascii_lowercase();
+    let word = last_line_value(reply, "verdict")?.to_ascii_lowercase();
     if word.starts_with("approved") {
         Some(Verdict::Approved)
     } else if word.starts_with("comments") {
@@ -360,6 +358,69 @@ pub fn parse_verdict(reply: &str) -> Option<Verdict> {
     } else {
         None
     }
+}
+
+/// The value of the last `key:` line of a reply, without markdown emphasis or code marks.
+fn last_line_value(reply: &str, key: &str) -> Option<String> {
+    reply.lines().rev().find_map(|l| {
+        let l = l.trim().trim_matches(|c: char| c == '*' || c == '`');
+        let (k, value) = l.split_once(':')?;
+        k.trim_matches(|c: char| c == '*' || c == '`' || c.is_whitespace())
+            .eq_ignore_ascii_case(key)
+            .then(|| {
+                value
+                    .trim()
+                    .trim_matches(|c: char| c == '*' || c == '`')
+                    .to_string()
+            })
+    })
+}
+
+/// The later steps a planner says still have work: its last `NEXT:` line, roles separated by
+/// commas or spaces (`NEXT: coder, reviewer`), or `NEXT: none`. `None` when it has no such line
+/// or names anything but the coder, tester or reviewer; then every planned step runs.
+pub fn parse_next(reply: &str) -> Option<BTreeSet<Role>> {
+    let value = last_line_value(reply, "next")?;
+    let words: Vec<String> = value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(|w| {
+            w.trim_matches(|c: char| c == '.' || c == '`')
+                .to_ascii_lowercase()
+        })
+        .filter(|w| !w.is_empty() && w != "and" && w != "the")
+        .collect();
+    if words.is_empty() {
+        return None;
+    }
+    if words == ["none"] {
+        return Some(BTreeSet::new());
+    }
+    words
+        .iter()
+        .map(|w| match w.as_str() {
+            "coder" => Some(Role::Coder),
+            "tester" => Some(Role::Tester),
+            "reviewer" => Some(Role::Reviewer),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the planner is told about the steps after it this round, so it can drop the ones its
+/// research shows have nothing to do. Empty when no step follows it.
+pub fn next_section(later: &[Role]) -> String {
+    if later.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = later.iter().map(|r| r.name()).collect();
+    format!(
+        "\n\nAfter you this round: {}. End your reply with one line, `NEXT:` and those that \
+         still have work once you know the change (for example `NEXT: coder`), or `NEXT: none` \
+         when nothing needs to change. The others do not run. Leave out the tester when no \
+         behaviour changes (documentation or other text only), and the reviewer when the change \
+         is small and low risk.",
+        names.join(", ")
+    )
 }
 
 /// Whether the reviewers' replies leave a comment open. One reviewer asking for changes is
@@ -430,7 +491,10 @@ pub fn orchestrator_prompt(goal: &str, earlier: Option<&Earlier>) -> String {
         prompt.push_str(
             "\n\nThe goal above is a person's new message to this team. Plan what the team does \
              now: keep the steps not done yet, change them, or drop them if the message replaces \
-             them.",
+             them. When the message asks for more changes and the tester or reviewer has not run \
+             yet, put the coder first with the new work and keep them after it, so all the work \
+             is tested and reviewed once. Do not repeat a step that already finished unless the \
+             message needs it again.",
         );
     }
     prompt
@@ -688,6 +752,7 @@ impl Teams {
             steps: Vec::new(),
             planned_by: PlannedBy::Pending,
             plan_note: None,
+            dropped: Vec::new(),
             follow_ups: Vec::new(),
             queued: Vec::new(),
             created_at: crate::sessions::now_ms(),
@@ -891,7 +956,7 @@ impl Teams {
     /// stage fails or stops, or before a step when a message is queued.
     async fn round(self: &Arc<Self>, run: &Arc<Run>, plan: &Plan) -> RoundEnd {
         let mut handoffs: Vec<(Role, String)> = Vec::new();
-        let Some(steps) = self.decide(run, plan).await else {
+        let Some(mut steps) = self.decide(run, plan).await else {
             return RoundEnd::cut(
                 handoffs,
                 &[],
@@ -902,12 +967,13 @@ impl Teams {
         };
         let mut last_review: Vec<String> = Vec::new();
         if let Some(end) = self
-            .pass(run, plan, &steps, &mut handoffs, &mut last_review)
+            .pass(run, plan, &mut steps, &mut handoffs, &mut last_review)
             .await
         {
             return end;
         }
-        // Comments go back to the same roles, in order, until the reviewer leaves none open.
+        // Comments go back to the same roles, in order, until the reviewer leaves none open. A
+        // role the planner dropped is not among them.
         let again: Vec<Role> = [Role::Coder, Role::Tester, Role::Reviewer]
             .into_iter()
             .filter(|r| steps.iter().any(|s| s.role == *r))
@@ -929,7 +995,7 @@ impl Teams {
                 };
             }
             revisions += 1;
-            let left: Vec<Planned> = again
+            let mut left: Vec<Planned> = again
                 .iter()
                 .map(|r| Planned {
                     role: *r,
@@ -937,7 +1003,7 @@ impl Teams {
                 })
                 .collect();
             if let Some(end) = self
-                .pass(run, plan, &left, &mut handoffs, &mut last_review)
+                .pass(run, plan, &mut left, &mut handoffs, &mut last_review)
                 .await
             {
                 return end;
@@ -953,38 +1019,40 @@ impl Teams {
     }
 
     /// Run `steps` in order, each on the agents routed for its role. A reviewer's replies are kept
-    /// in `last_review`. `Some` is the round ending early.
+    /// in `last_review`. The planner's `NEXT:` line drops the later steps it found no work for,
+    /// from `steps` and from the team. `Some` is the round ending early.
     async fn pass(
         self: &Arc<Self>,
         run: &Arc<Run>,
         plan: &Plan,
-        steps: &[Planned],
+        steps: &mut Vec<Planned>,
         handoffs: &mut Vec<(Role, String)>,
         last_review: &mut Vec<String>,
     ) -> Option<RoundEnd> {
-        for (n, step) in steps.iter().enumerate() {
+        let mut n = 0;
+        while n < steps.len() {
+            let (role, task) = (steps[n].role, steps[n].task.clone());
             match self
-                .stage(
-                    run,
-                    plan,
-                    step.role,
-                    step.task.as_deref(),
-                    handoffs,
-                    &steps[n..],
-                )
+                .stage(run, plan, role, task.as_deref(), handoffs, &steps[n..])
                 .await
             {
                 Ok(replies) => {
-                    if step.role == Role::Reviewer {
+                    if role == Role::Reviewer {
                         last_review.clone_from(&replies);
+                    }
+                    if role == Role::Planner
+                        && let Some(keep) = replies.first().and_then(|r| parse_next(r))
+                    {
+                        drop_steps(run, steps, n + 1, &keep);
                     }
                     // One handoff per reply, so each reviewer is cut on its own and one long
                     // review cannot crowd out another.
-                    handoffs.retain(|(r, _)| *r != step.role);
-                    handoffs.extend(replies.into_iter().map(|r| (step.role, r)));
+                    handoffs.retain(|(r, _)| *r != role);
+                    handoffs.extend(replies.into_iter().map(|r| (role, r)));
                 }
                 Err(end) => return Some(end),
             }
+            n += 1;
         }
         None
     }
@@ -1028,7 +1096,11 @@ impl Teams {
         } else {
             picks.into_iter().take(1).collect()
         };
-        let prompt = stage_prompt(role, &plan.goal, task, plan.earlier.as_ref(), handoffs);
+        let mut prompt = stage_prompt(role, &plan.goal, task, plan.earlier.as_ref(), handoffs);
+        if role == Role::Planner {
+            let later: Vec<Role> = left.iter().skip(1).map(|p| p.role).collect();
+            prompt.push_str(&next_section(&later));
+        }
         let mut set = JoinSet::new();
         for pick in picks {
             let (me, run) = (self.clone(), run.clone());
@@ -1317,6 +1389,28 @@ impl RoundEnd {
     }
 }
 
+/// Drop the steps from `from` on whose role is not in `keep`, from the driver's steps and from the
+/// team's plan, and record them in `dropped`. Only drops: a role in `keep` that was not planned
+/// is not added.
+fn drop_steps(run: &Run, steps: &mut Vec<Planned>, from: usize, keep: &BTreeSet<Role>) {
+    let later = steps.split_off(from.min(steps.len()));
+    let (kept, gone): (Vec<Planned>, Vec<Planned>) =
+        later.into_iter().partition(|p| keep.contains(&p.role));
+    steps.extend(kept);
+    if gone.is_empty() {
+        return;
+    }
+    let mut team = locked(&run.team);
+    team.steps
+        .retain(|s| !gone.iter().any(|g| g.role == s.role));
+    team.roles
+        .retain(|l| !gone.iter().any(|g| g.role == l.role));
+    team.dropped.extend(gone.into_iter().map(|p| Step {
+        role: p.role,
+        task: p.task.unwrap_or_default(),
+    }));
+}
+
 fn ended(status: TeamStatus) -> bool {
     matches!(
         status,
@@ -1338,6 +1432,7 @@ fn begin_round(run: &Run, team: &mut Team, resolution: &Resolution) -> Plan {
     team.steps = Vec::new();
     team.planned_by = PlannedBy::Pending;
     team.plan_note = None;
+    team.dropped = Vec::new();
     team.follow_ups.push(goal.clone());
     Plan {
         goal,
@@ -1524,6 +1619,77 @@ mod tests {
         );
         assert!(open(&["ok\nVERDICT: APPROVED", "bug\nVERDICT: COMMENTS"]));
         assert!(!open(&[]));
+    }
+
+    #[test]
+    fn the_planners_next_line_names_the_later_steps_that_still_have_work() {
+        let set = |roles: &[Role]| Some(roles.iter().copied().collect::<BTreeSet<Role>>());
+        assert_eq!(parse_next("Files: a.md\nNEXT: coder"), set(&[Role::Coder]));
+        assert_eq!(
+            parse_next("plan\n**Next:** `coder, reviewer`"),
+            set(&[Role::Coder, Role::Reviewer])
+        );
+        assert_eq!(
+            parse_next("NEXT: the coder and the tester."),
+            set(&[Role::Coder, Role::Tester])
+        );
+        assert_eq!(parse_next("nothing to change\nNEXT: none"), set(&[]));
+        assert_eq!(
+            parse_next("NEXT: none\nchanged my mind\nNEXT: coder tester"),
+            set(&[Role::Coder, Role::Tester]),
+            "the last one counts"
+        );
+        // Anything it cannot read keeps every planned step.
+        assert_eq!(parse_next("a plan with no next line"), None);
+        assert_eq!(parse_next("NEXT:"), None);
+        assert_eq!(parse_next("Next: run the tests"), None);
+        assert_eq!(parse_next("NEXT: coder, planner"), None);
+        assert_eq!(parse_next("NEXT: orchestrator"), None);
+    }
+
+    #[test]
+    fn the_planner_is_told_the_steps_after_it_and_how_to_drop_them() {
+        let s = next_section(&[Role::Coder, Role::Tester, Role::Reviewer]);
+        assert!(
+            s.contains("After you this round: coder, tester, reviewer."),
+            "{s}"
+        );
+        assert!(s.contains("`NEXT: none`"));
+        assert!(s.contains("Leave out the tester when no behaviour changes"));
+        assert_eq!(next_section(&[]), "", "nothing follows, nothing to drop");
+    }
+
+    #[test]
+    fn the_orchestrator_keeps_text_only_goals_to_the_coder_and_a_new_message_before_the_review() {
+        let first = orchestrator_prompt("fix the roadmap", None);
+        assert!(
+            first.contains("documentation or other text alone"),
+            "{first}"
+        );
+        assert!(first.contains("add the planner: once it has read the code it drops"));
+        assert!(!first.contains("put the coder first"));
+        let earlier = Earlier {
+            goal: "add subtract".into(),
+            handoffs: vec![(Role::Coder, "added subtract".into())],
+            cut: Some("a person sent a new message".into()),
+            unfinished: vec![
+                Step {
+                    role: Role::Tester,
+                    task: "test it".into(),
+                },
+                Step {
+                    role: Role::Reviewer,
+                    task: "review it".into(),
+                },
+            ],
+        };
+        let next = orchestrator_prompt("also handle negatives", Some(&earlier));
+        assert!(next.contains("Not done yet:\n- the tester: test it\n- the reviewer: review it"));
+        assert!(
+            next.contains("put the coder first with the new work and keep them after it"),
+            "{next}"
+        );
+        assert!(next.contains("Do not repeat a step that already finished"));
     }
 
     #[test]
