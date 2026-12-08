@@ -12,7 +12,11 @@ import { Markdown } from "./Markdown.tsx";
 import { useMainKeys } from "./mainFocus.ts";
 import { type FetchPage, useTimeline } from "./timeline.ts";
 
-const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour12: false });
+/** A line's time; empty when it is not known (a team's goal has none). */
+const time = (ts: number) => (ts > 0 ? new Date(ts).toLocaleTimeString([], { hour12: false }) : "");
+
+/** What a row shows: a chat line, whatever its key. */
+type Line = Omit<ChatItem, "key">;
 
 const TONE_TEXT: Record<Tone, string> = {
   neutral: "text-hud-ice",
@@ -44,7 +48,7 @@ const GLYPH: Record<Status, { mark: string; text: string; word: string }> = {
 };
 
 /** Your message: gold, on the right. */
-function YouLine({ i }: { i: ChatItem }) {
+function YouLine({ i }: { i: Line }) {
   return (
     <div className="flex justify-end py-1.5 pl-10">
       <div className="max-w-[88%] border border-hud-gold/40 bg-hud-gold/[0.08] px-3 py-2">
@@ -61,7 +65,7 @@ function YouLine({ i }: { i: ChatItem }) {
 }
 
 /** The agent's own words: cyan, on the left, with a cut corner and a bright edge. */
-function AgentLine({ i }: { i: ChatItem }) {
+function AgentLine({ i }: { i: Line }) {
   return (
     <div className="flex py-1.5 pr-10">
       <div className="hud-plate max-w-[92%] border-l-2 border-hud-cyan bg-hud-cyan/[0.06] px-3 py-2">
@@ -78,7 +82,7 @@ function AgentLine({ i }: { i: ChatItem }) {
 }
 
 /** Something the agent did or asked to do: a compact mono line with its outcome. */
-function ActionLine({ i }: { i: ChatItem }) {
+function ActionLine({ i }: { i: Line }) {
   const glyph = i.status ? GLYPH[i.status] : null;
   return (
     <div className="py-0.5 pl-3 pr-10">
@@ -101,17 +105,19 @@ function ActionLine({ i }: { i: ChatItem }) {
 }
 
 /** Rook's own bookkeeping: small, centered, out of the way. */
-function SystemLine({ i }: { i: ChatItem }) {
+function SystemLine({ i }: { i: Line }) {
   return (
     <p
       className={`py-0.5 text-center font-hud text-[10px] tracking-[0.15em] ${i.tone === "neutral" ? "text-hud-dim" : TONE_TEXT[i.tone]}`}
     >
-      <span className="sr-only">System: </span>— {i.label} · {i.text} · {time(i.ts)} —
+      <span className="sr-only">System: </span>— {i.label} · {i.text}
+      {i.ts > 0 ? ` · ${time(i.ts)}` : ""} —
     </p>
   );
 }
 
-const Row = memo(function Row({ i }: { i: ChatItem }) {
+/** One line of a conversation, drawn by who said it. */
+export const Row = memo(function Row({ i }: { i: Line }) {
   switch (i.speaker) {
     case "you":
       return <YouLine i={i} />;
