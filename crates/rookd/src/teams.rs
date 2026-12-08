@@ -280,6 +280,8 @@ fn instruction(role: Role) -> &'static str {
         Role::Reviewer => {
             "You are the reviewer for this goal. Review the change for security, correctness, \
              practices and performance. Reply with findings, most severe first. Do not edit files. \
+             Raise every comment that must be fixed now, in this one reply: the coder gets only \
+             what you list, and each new comment on a later review costs the team another round. \
              End your reply with one line: `VERDICT: APPROVED` when no comment is left open, or \
              `VERDICT: COMMENTS` when you leave any comment that must be fixed."
         }
@@ -457,8 +459,23 @@ fn revision_task(role: Role) -> String {
                          passes and what fails."
             .into(),
         _ => "Review the change again: check that each of your earlier comments is fixed and look \
-              at what the fixes touched. End with `VERDICT: APPROVED` only when no comment is open."
+              at what the fixes touched. Raise only a comment the fixes introduced or one you \
+              missed before that is a bug or a security problem; leave style and extra-test \
+              wishes out. End with `VERDICT: APPROVED` only when no comment is open."
             .into(),
+    }
+}
+
+/// The task a stage's session is listed under: `coder: goal`, and `coder (revision 2/3): goal`
+/// when it answers the reviewer's comments, so the repeated steps of a team can be told apart.
+pub fn session_task(role: Role, revision: u32, goal: &str) -> String {
+    if revision == 0 {
+        format!("{}: {goal}", role.name())
+    } else {
+        format!(
+            "{} (revision {revision}/{MAX_REVISIONS}): {goal}",
+            role.name()
+        )
     }
 }
 
@@ -1071,6 +1088,7 @@ impl Teams {
             .pass(
                 run,
                 plan,
+                0,
                 &mut steps,
                 &mut handoffs,
                 &mut last_review,
@@ -1120,6 +1138,7 @@ impl Teams {
                 .pass(
                     run,
                     plan,
+                    revisions,
                     &mut left,
                     &mut handoffs,
                     &mut last_review,
@@ -1152,10 +1171,12 @@ impl Teams {
     /// from `steps` and from the team. A stage that failed is handed on as a [`failure_note`] and
     /// the later steps still run; the first such role is kept in `failed`. `Some` is the round
     /// ending early (a stop or a queued message).
+    #[allow(clippy::too_many_arguments)] // the round's running state, threaded through each pass
     async fn pass(
         self: &Arc<Self>,
         run: &Arc<Run>,
         plan: &Plan,
+        revision: u32,
         steps: &mut Vec<Planned>,
         handoffs: &mut Vec<(Role, String)>,
         last_review: &mut Vec<String>,
@@ -1163,11 +1184,8 @@ impl Teams {
     ) -> Option<RoundEnd> {
         let mut n = 0;
         while n < steps.len() {
-            let (role, task) = (steps[n].role, steps[n].task.clone());
-            match self
-                .stage(run, plan, role, task.as_deref(), handoffs, &steps[n..])
-                .await
-            {
+            let role = steps[n].role;
+            match self.stage(run, plan, revision, handoffs, &steps[n..]).await {
                 Ok((replies, stage_failed)) => {
                     if stage_failed && failed.is_none() {
                         *failed = Some(role);
@@ -1200,11 +1218,11 @@ impl Teams {
         self: &Arc<Self>,
         run: &Arc<Run>,
         plan: &Plan,
-        role: Role,
-        task: Option<&str>,
+        revision: u32,
         handoffs: &[(Role, String)],
         left: &[Planned],
     ) -> Result<(Vec<String>, bool), RoundEnd> {
+        let (role, task) = (left[0].role, left[0].task.as_deref());
         let cut =
             |status, detail, why: &str| RoundEnd::cut(handoffs.to_vec(), left, status, detail, why);
         let lines = match self.wait_for_picks(run, role).await {
@@ -1246,7 +1264,7 @@ impl Teams {
                 pick,
                 prompt: prompt.clone(),
                 worktree: plan.worktree.clone(),
-                task: format!("{}: {}", role.name(), plan.goal),
+                task: session_task(role, revision, &plan.goal),
                 round: plan.round,
             };
             set.spawn(async move { me.run_stage(&run, slot).await });
@@ -1842,10 +1860,25 @@ mod tests {
     }
 
     #[test]
+    fn a_revision_stage_is_listed_with_its_number() {
+        assert_eq!(session_task(Role::Coder, 0, "g"), "coder: g");
+        assert_eq!(
+            session_task(Role::Reviewer, 2, "g"),
+            format!("reviewer (revision 2/{MAX_REVISIONS}): g")
+        );
+    }
+
+    #[test]
+    fn the_reviewer_is_told_to_raise_every_comment_at_once() {
+        assert!(instruction(Role::Reviewer).contains("every comment that must be fixed"));
+    }
+
+    #[test]
     fn a_revision_task_tells_each_role_what_to_redo() {
         assert!(revision_task(Role::Coder).contains("Fix every one"));
         assert!(revision_task(Role::Tester).contains("Update or add the tests"));
         assert!(revision_task(Role::Reviewer).contains("VERDICT: APPROVED"));
+        assert!(revision_task(Role::Reviewer).contains("leave style"));
         let p = stage_prompt(
             Role::Coder,
             "g",
