@@ -130,8 +130,14 @@ included, written to the audit log (`sync.audit`). Viewers also see what is wait
 action, clipped). Starting sessions and policy changes are not remote commands.
 **5D (schema) done**: the Supabase schema with row level security on every table, secrets in tables no client
 can read, pairing (one-time code, five minutes, one use, hash only), revocation, and 114 assertions run against a
-real Postgres in Docker (`just db-test`, a CI job), mutation-checked. The relay's Postgres store and pairing
-endpoint follow.
+real Postgres in Docker (`just db-test`, a CI job), mutation-checked.
+**5E done**: the relay's Postgres store and the pairing endpoint. With `--database-url` the relay connects as the
+service role (`crates/rook-relay/src/pg.rs`) and a new computer pairs on the existing WebSocket: one `pair` frame
+on `/ws`, one `paired` frame (device id and `rkd_` token), then the relay closes. The code is `rkp_` plus 64 hex,
+five minutes, one use, and only its sha256 is stored. The token is returned once and only its sha256 is kept.
+Unknown, used, and expired codes all close 4401. Five attempts per client address, then one a minute (4429).
+Redeem goes through `redeem_pairing`, which `anon` and `authenticated` cannot execute. A devices file still
+cannot pair (4403). Checked by `cargo test -p rook-relay --test ws`, `just relay-db-test`, and `just db-test`.
 
 - Sync backend (managed, e.g. Supabase): OAuth + MFA, device registry, QR device pairing
 - Daemon sync client: outbound WSS, throttled session snapshots, offline buffer and replay
