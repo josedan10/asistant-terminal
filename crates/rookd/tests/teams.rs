@@ -16,7 +16,7 @@ use rookd::profiles::Profiles;
 use rookd::routing::{Role, RolesConfig};
 use rookd::sessions::Manager;
 use rookd::store::Store;
-use rookd::teams::{PlannedBy, RolesSource, Team, TeamRequest, TeamStatus, Teams};
+use rookd::teams::{PlannedBy, RolesSource, StageState, Team, TeamRequest, TeamStatus, Teams};
 use rookd::worktrees::Worktrees;
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -793,11 +793,9 @@ async fn a_reviewer_that_never_approves_ends_the_team_as_failed() {
     let started = t.start(request(&e)).await.unwrap();
     let end = settled(&t, &started.id).await;
     assert_eq!(end.status, TeamStatus::Failed, "{end:?}");
-    assert!(
-        end.detail
-            .unwrap()
-            .contains("open comments after 3 revisions")
-    );
+    let revisions = rookd::teams::MAX_REVISIONS;
+    let expected = format!("the reviewer still had open comments after {revisions} revisions");
+    assert_eq!(end.detail.as_deref(), Some(expected.as_str()));
     let reviews = end
         .stages
         .iter()
@@ -977,6 +975,10 @@ async fn stop_then_a_message_redirects_the_team_at_once() {
 /// A fake `claude` that answers the orchestrator with `plan`, the planner with `planner` (a reply
 /// file), and runs `otherwise` for every other stage. Calls are appended to `<root>/calls`.
 fn planning_claude(e: &Env, plan: &str, planner: &Path, otherwise: &str) {
+    planning_claude_with_exit(e, plan, planner, 0, otherwise);
+}
+
+fn planning_claude_with_exit(e: &Env, plan: &str, planner: &Path, exit: u8, otherwise: &str) {
     let reply = e.root.join("orchestrator.jsonl");
     std::fs::write(
         &reply,
@@ -990,7 +992,7 @@ fn planning_claude(e: &Env, plan: &str, planner: &Path, otherwise: &str) {
         &e.bin,
         "claude",
         &format!(
-            "printf '%s\\n===\\n' \"$*\" >> '{calls}'\ncase \"$*\" in\n  *'You are the orchestrator'*) cat '{orch}' ;;\n  *'You are the planner'*) cat '{planner}' ;;\n  *) {otherwise} ;;\nesac",
+            "printf '%s\\n===\\n' \"$*\" >> '{calls}'\ncase \"$*\" in\n  *'You are the orchestrator'*) cat '{orch}' ;;\n  *'You are the planner'*) cat '{planner}'; exit {exit} ;;\n  *) {otherwise} ;;\nesac",
             calls = e.root.join("calls").display(),
             orch = reply.display(),
             planner = planner.display(),
@@ -1213,4 +1215,250 @@ esac"#,
         .unwrap();
     assert!(coder.contains("Your task:\nhandle negatives too"));
     assert!(coder.contains("The coder said: Sample project for Rook agent spikes."));
+}
+
+/// Replay each role's reply and let the coder exit with the specified status after replying.
+fn scripted_team(
+    e: &Env,
+    plan: &str,
+    coder: &Path,
+    coder_exit: u8,
+    tester: &Path,
+    reviewers: &[&Path],
+) {
+    let orch = e.root.join("orchestrator.jsonl");
+    std::fs::write(
+        &orch,
+        format!(
+            "{}\n",
+            serde_json::json!({ "type": "result", "subtype": "success", "is_error": false, "result": plan })
+        ),
+    )
+    .unwrap();
+    fake(
+        &e.bin,
+        "claude",
+        &format!(
+            "printf '%s\\n===\\n' \"$*\" >> '{calls}'\ncase \"$*\" in\n  *'You are the orchestrator'*) cat '{orch}' ;;\n  *'You are the coder'*) cat '{coder}'; exit {coder_exit} ;;\n  *) cat '{tester}' ;;\nesac",
+            calls = e.root.join("calls").display(),
+            orch = orch.display(),
+            coder = coder.display(),
+            tester = tester.display(),
+        ),
+    );
+    // The reviewer runs on codex: its n-th reply is the n-th of `reviewers`, the last one after.
+    let seen = e.root.join("reviews");
+    let picks: String = reviewers
+        .iter()
+        .enumerate()
+        .map(|(n, r)| format!("  {n}) cat '{}' ;;\n", r.display()))
+        .collect();
+    let last = reviewers.last().unwrap();
+    fake(
+        &e.bin,
+        "codex",
+        &format!(
+            "n=$(cat '{seen}' 2>/dev/null || echo 0); echo $((n+1)) > '{seen}'\ncase $n in\n{picks}  *) cat '{last}' ;;\nesac",
+            seen = seen.display(),
+            last = last.display(),
+        ),
+    );
+}
+
+const CODER_TESTER_REVIEWER: &str = r#"{"steps":[{"role":"coder","task":"open it"},{"role":"tester","task":"test it"},{"role":"reviewer","task":"review it"}]}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_successful_coder_hands_off_to_the_tester_and_reviewer() {
+    let e = env();
+    let coder = claude_reply(&e, "coder.jsonl", &[], "opened the PR");
+    let tester = claude_reply(&e, "tester.jsonl", &[], "tests pass");
+    let reviewer = codex_reply(&e, "reviewer.jsonl", "fine\nVERDICT: APPROVED");
+    scripted_team(&e, CODER_TESTER_REVIEWER, &coder, 0, &tester, &[&reviewer]);
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let end = settled(&t, &started.id).await;
+
+    assert_eq!(end.status, TeamStatus::Done, "{end:?}");
+    let states: Vec<_> = end.stages.iter().map(|s| (s.role, s.state)).collect();
+    assert_eq!(
+        states,
+        vec![
+            (Role::Orchestrator, StageState::Done),
+            (Role::Coder, StageState::Done),
+            (Role::Tester, StageState::Done),
+            (Role::Reviewer, StageState::Done),
+        ]
+    );
+    let calls = calls(&e);
+    let tester_prompt = calls
+        .iter()
+        .find(|c| c.contains("You are the tester"))
+        .unwrap();
+    assert!(tester_prompt.contains("opened the PR"), "{tester_prompt}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_coder_ends_the_round_when_no_later_stage_is_required() {
+    let e = env();
+    let coder = claude_reply(&e, "coder.jsonl", &[], "could not open the PR");
+    scripted_team(
+        &e,
+        r#"{"steps":[{"role":"coder","task":"open it"}]}"#,
+        &coder,
+        3,
+        &e.root.join("unexpected-tester.jsonl"),
+        &[&e.root.join("unexpected-reviewer.jsonl")],
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let end = settled(&t, &started.id).await;
+
+    assert_eq!(end.status, TeamStatus::Failed, "{end:?}");
+    assert_eq!(end.detail.as_deref(), Some("the coder stage failed"));
+    let states: Vec<_> = end.stages.iter().map(|s| (s.role, s.state)).collect();
+    assert_eq!(
+        states,
+        vec![
+            (Role::Orchestrator, StageState::Done),
+            (Role::Coder, StageState::Failed),
+        ]
+    );
+}
+
+// A coder that exits non-zero after doing its work (the signing failure that left the PR open but
+// the tester and reviewer unrun): its summary is handed on, the later stages run, and the team is
+// failed once they are done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_stage_is_handed_on_and_the_later_stages_still_run() {
+    let e = env();
+    let coder = claude_reply(&e, "coder.jsonl", &[], "opened the PR");
+    let tester = claude_reply(&e, "tester.jsonl", &[], "tests pass");
+    let reviewer = codex_reply(&e, "reviewer.jsonl", "fine\nVERDICT: APPROVED");
+    scripted_team(&e, CODER_TESTER_REVIEWER, &coder, 3, &tester, &[&reviewer]);
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let end = settled(&t, &started.id).await;
+    assert_eq!(end.status, TeamStatus::Failed, "{end:?}");
+    assert_eq!(end.detail.as_deref(), Some("the coder stage failed"));
+    let states: Vec<(Role, StageState)> = end.stages.iter().map(|s| (s.role, s.state)).collect();
+    assert_eq!(
+        states,
+        vec![
+            (Role::Orchestrator, StageState::Done),
+            (Role::Coder, StageState::Failed),
+            (Role::Tester, StageState::Done),
+            (Role::Reviewer, StageState::Done),
+        ]
+    );
+    let calls = calls(&e);
+    let tester_prompt = calls
+        .iter()
+        .find(|c| c.contains("You are the tester"))
+        .unwrap();
+    assert!(
+        tester_prompt.contains("(the coder stage failed)"),
+        "{tester_prompt}"
+    );
+    assert!(tester_prompt.contains("opened the PR"), "{tester_prompt}");
+}
+
+// Revisions still run after a failed stage, and the team stays failed when they approve.
+#[tokio::test(flavor = "multi_thread")]
+async fn revisions_run_after_a_failed_stage_and_the_team_stays_failed() {
+    let e = env();
+    let coder = claude_reply(&e, "coder.jsonl", &[], "opened the PR");
+    let tester = claude_reply(&e, "tester.jsonl", &[], "tests pass");
+    let comments = codex_reply(&e, "r1.jsonl", "fix it\nVERDICT: COMMENTS");
+    let approved = codex_reply(&e, "r2.jsonl", "fine\nVERDICT: APPROVED");
+    scripted_team(
+        &e,
+        CODER_TESTER_REVIEWER,
+        &coder,
+        3,
+        &tester,
+        &[&comments, &approved],
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let end = settled(&t, &started.id).await;
+    assert_eq!(end.status, TeamStatus::Failed, "{end:?}");
+    assert_eq!(end.detail.as_deref(), Some("the coder stage failed"));
+    let ran: Vec<Role> = end.stages.iter().map(|s| s.role).collect();
+    assert_eq!(
+        ran,
+        vec![
+            Role::Orchestrator,
+            Role::Coder,
+            Role::Tester,
+            Role::Reviewer,
+            Role::Coder,
+            Role::Tester,
+            Role::Reviewer,
+        ]
+    );
+}
+
+// A coder that keeps failing while the reviewer keeps commenting: the retry counter is not reset
+// by a failed stage, so the round ends after exactly `MAX_REVISIONS` revisions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_coder_and_a_reviewer_with_comments_stop_after_the_revision_limit() {
+    let e = env();
+    let coder = claude_reply(&e, "coder.jsonl", &[], "opened the PR");
+    let tester = claude_reply(&e, "tester.jsonl", &[], "tests pass");
+    let comments = codex_reply(&e, "r1.jsonl", "fix it\nVERDICT: COMMENTS");
+    scripted_team(&e, CODER_TESTER_REVIEWER, &coder, 3, &tester, &[&comments]);
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let end = settled(&t, &started.id).await;
+    assert_eq!(end.status, TeamStatus::Failed, "{end:?}");
+    let revisions = rookd::teams::MAX_REVISIONS;
+    let expected = format!(
+        "the coder stage failed, and the reviewer still had open comments after {revisions} revisions"
+    );
+    assert_eq!(end.detail.as_deref(), Some(expected.as_str()));
+
+    let mut expected_stages = vec![(Role::Orchestrator, StageState::Done)];
+    for _ in 0..=revisions {
+        expected_stages.extend([
+            (Role::Coder, StageState::Failed),
+            (Role::Tester, StageState::Done),
+            (Role::Reviewer, StageState::Done),
+        ]);
+    }
+    let stages: Vec<_> = end.stages.iter().map(|s| (s.role, s.state)).collect();
+    assert_eq!(stages, expected_stages, "{end:?}");
+}
+
+// A planner that fails does not get to drop the stages after it with its `NEXT:` line: the
+// planned stages still run and the team reports the planner failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_planner_cannot_drop_the_planned_stages() {
+    let e = env();
+    let planner = claude_reply(&e, "planner.jsonl", &[], "Files: none\nNEXT: none");
+    planning_claude_with_exit(
+        &e,
+        EVERY_ROLE,
+        &planner,
+        3,
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
+    );
+    let reviewer = codex_reply(&e, "reviewer.jsonl", "fine\nVERDICT: APPROVED");
+    fake(&e.bin, "codex", &format!("cat '{}'", reviewer.display()));
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let end = settled(&t, &started.id).await;
+    assert_eq!(end.status, TeamStatus::Failed, "{end:?}");
+    assert_eq!(end.detail.as_deref(), Some("the planner stage failed"));
+    let stages: Vec<_> = end.stages.iter().map(|s| (s.role, s.state)).collect();
+    assert_eq!(
+        stages,
+        vec![
+            (Role::Orchestrator, StageState::Done),
+            (Role::Planner, StageState::Failed),
+            (Role::Coder, StageState::Done),
+            (Role::Tester, StageState::Done),
+            (Role::Reviewer, StageState::Done),
+        ]
+    );
+    assert!(end.dropped.is_empty(), "{:?}", end.dropped);
 }

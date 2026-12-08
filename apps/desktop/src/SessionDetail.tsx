@@ -13,6 +13,8 @@ import {
   describeDirectory,
   useDirectoryStatuses,
 } from "./directoryStatus.ts";
+import { FileExplorer } from "./FileExplorer.tsx";
+import type { FilesApi } from "./files.ts";
 import { cost, duration, ended, mb, tokens } from "./format.ts";
 import { ReplyBox } from "./ReplyBox.tsx";
 import { SessionControls } from "./SessionControls.tsx";
@@ -22,7 +24,7 @@ import { Timeline } from "./Timeline.tsx";
 import type { TermHandle, TerminalApi } from "./terminal.ts";
 import type { FetchPage } from "./timeline.ts";
 
-export type Tab = "timeline" | "terminal" | "changes";
+export type Tab = "timeline" | "terminal" | "changes" | "files";
 
 /**
  * One session up close: its timeline, its raw terminal, or what it changed in its folder. Only the open tab is mounted, so a
@@ -41,6 +43,7 @@ export function SessionDetail({
   loadDirectories,
   sharing = tauriSharing,
   changesApi,
+  filesApi,
   initialTab = "timeline",
 }: {
   store: BoardStore;
@@ -57,6 +60,7 @@ export function SessionDetail({
   loadDirectories?: DirectoryLoader;
   sharing?: SharingApi;
   changesApi?: ChangesApi;
+  filesApi?: FilesApi;
   /** The tab it opens on (a new terminal opens on its terminal). */
   initialTab?: Tab;
 }) {
@@ -168,10 +172,13 @@ export function SessionDetail({
         {tabButton("timeline", "Timeline")}
         {tabButton("terminal", "Terminal")}
         {tabButton("changes", "Changes")}
+        {tabButton("files", "Files")}
       </nav>
       <div className="min-h-0 flex-1">
         {tab === "timeline" ? (
           <Timeline sessionId={id} live={live} fetcher={fetcher} />
+        ) : tab === "files" ? (
+          <FileExplorer root={card?.cwd ?? ""} api={filesApi} />
         ) : tab === "changes" ? (
           // Read again when the session changes state (a turn ends, it finishes), not on every event.
           <ChangesView sessionId={id} version={card?.state ?? ""} api={changesApi} />

@@ -16,6 +16,10 @@
 //! reviewer ends with a verdict; open comments send the round back to the coder, tester and
 //! reviewer, in that order, until none is left (at most [`MAX_REVISIONS`] times).
 //!
+//! A stage that fails (a non-zero exit, a signing error) does not end the round: its summary goes
+//! on as a note that starts `(the {role} stage failed)`, the later steps still run, and the team is
+//! failed once they and any revisions are done. Only a stop or a queued message ends a round early.
+//!
 //! Only what a stage said (its summary, or its last reply when that is longer) reaches the next
 //! one, never its transcript; each reviewer's is cut on its own. Reviewers may
 //! run side by side; every other role runs one candidate, so two agents never write to the
@@ -952,8 +956,9 @@ impl Teams {
         }
     }
 
-    /// One round: the orchestrator plans it, then its steps run in order. It ends early when a
-    /// stage fails or stops, or before a step when a message is queued.
+    /// One round: the orchestrator plans it, then its steps run in order. A failed stage is
+    /// handed on and the later steps still run (the team is failed after them). It ends early when
+    /// a stage stops, or before a step when a message is queued.
     async fn round(self: &Arc<Self>, run: &Arc<Run>, plan: &Plan) -> RoundEnd {
         let mut handoffs: Vec<(Role, String)> = Vec::new();
         let Some(mut steps) = self.decide(run, plan).await else {
@@ -966,8 +971,16 @@ impl Teams {
             );
         };
         let mut last_review: Vec<String> = Vec::new();
+        let mut failed: Option<Role> = None;
         if let Some(end) = self
-            .pass(run, plan, &mut steps, &mut handoffs, &mut last_review)
+            .pass(
+                run,
+                plan,
+                &mut steps,
+                &mut handoffs,
+                &mut last_review,
+                &mut failed,
+            )
             .await
         {
             return end;
@@ -989,9 +1002,15 @@ impl Teams {
                     cut: None,
                     unfinished: Vec::new(),
                     status: TeamStatus::Failed,
-                    detail: Some(format!(
-                        "the reviewer still had open comments after {MAX_REVISIONS} revisions"
-                    )),
+                    detail: Some(match failed {
+                        Some(role) => format!(
+                            "the {} stage failed, and the reviewer still had open comments after {MAX_REVISIONS} revisions",
+                            role.name()
+                        ),
+                        None => format!(
+                            "the reviewer still had open comments after {MAX_REVISIONS} revisions"
+                        ),
+                    }),
                 };
             }
             revisions += 1;
@@ -1003,24 +1022,41 @@ impl Teams {
                 })
                 .collect();
             if let Some(end) = self
-                .pass(run, plan, &mut left, &mut handoffs, &mut last_review)
+                .pass(
+                    run,
+                    plan,
+                    &mut left,
+                    &mut handoffs,
+                    &mut last_review,
+                    &mut failed,
+                )
                 .await
             {
                 return end;
             }
         }
+        // A failed stage was handed on and the later steps ran; the team is still failed.
+        let (status, detail) = match failed {
+            Some(role) => (
+                TeamStatus::Failed,
+                Some(format!("the {} stage failed", role.name())),
+            ),
+            None => (TeamStatus::Done, None),
+        };
         RoundEnd {
             handoffs,
             cut: None,
             unfinished: Vec::new(),
-            status: TeamStatus::Done,
-            detail: None,
+            status,
+            detail,
         }
     }
 
     /// Run `steps` in order, each on the agents routed for its role. A reviewer's replies are kept
     /// in `last_review`. The planner's `NEXT:` line drops the later steps it found no work for,
-    /// from `steps` and from the team. `Some` is the round ending early.
+    /// from `steps` and from the team. A stage that failed is handed on as a [`failure_note`] and
+    /// the later steps still run; the first such role is kept in `failed`. `Some` is the round
+    /// ending early (a stop or a queued message).
     async fn pass(
         self: &Arc<Self>,
         run: &Arc<Run>,
@@ -1028,6 +1064,7 @@ impl Teams {
         steps: &mut Vec<Planned>,
         handoffs: &mut Vec<(Role, String)>,
         last_review: &mut Vec<String>,
+        failed: &mut Option<Role>,
     ) -> Option<RoundEnd> {
         let mut n = 0;
         while n < steps.len() {
@@ -1036,11 +1073,15 @@ impl Teams {
                 .stage(run, plan, role, task.as_deref(), handoffs, &steps[n..])
                 .await
             {
-                Ok(replies) => {
+                Ok((replies, stage_failed)) => {
+                    if stage_failed && failed.is_none() {
+                        *failed = Some(role);
+                    }
                     if role == Role::Reviewer {
                         last_review.clone_from(&replies);
                     }
                     if role == Role::Planner
+                        && !stage_failed
                         && let Some(keep) = replies.first().and_then(|r| parse_next(r))
                     {
                         drop_steps(run, steps, n + 1, &keep);
@@ -1058,7 +1099,8 @@ impl Teams {
     }
 
     /// One stage of the round on its routed agents: wait for them, run them, and give back what
-    /// each said. `Err` is the round ending early; `left` is the steps from this one on.
+    /// each said, and whether any of them failed (its reply is then a [`failure_note`]). `Err` is
+    /// the round ending early; `left` is the steps from this one on.
     async fn stage(
         self: &Arc<Self>,
         run: &Arc<Run>,
@@ -1067,7 +1109,7 @@ impl Teams {
         task: Option<&str>,
         handoffs: &[(Role, String)],
         left: &[Planned],
-    ) -> Result<Vec<String>, RoundEnd> {
+    ) -> Result<(Vec<String>, bool), RoundEnd> {
         let cut =
             |status, detail, why: &str| RoundEnd::cut(handoffs.to_vec(), left, status, detail, why);
         let lines = match self.wait_for_picks(run, role).await {
@@ -1124,20 +1166,18 @@ impl Teams {
                 }),
             }
         }
-        if let Some(bad) = outcomes.iter().find(|o| o.state != StageState::Done) {
-            let status = match bad.state {
-                StageState::Stopped => TeamStatus::Stopped,
-                _ => TeamStatus::Failed,
-            };
-            let (detail, why) = if status == TeamStatus::Failed {
-                let why = format!("the {} stage failed", role.name());
-                (Some(why.clone()), why)
-            } else {
-                (None, "a person stopped it".to_string())
-            };
-            return Err(cut(status, detail, &why));
+        if outcomes.iter().any(|o| o.state == StageState::Stopped) {
+            return Err(cut(TeamStatus::Stopped, None, "a person stopped it"));
         }
-        Ok(outcomes.into_iter().map(|o| o.summary).collect())
+        let failed = outcomes.iter().any(|o| o.state == StageState::Failed);
+        let replies = outcomes
+            .into_iter()
+            .map(|o| match o.state {
+                StageState::Failed => failure_note(role, &o.summary),
+                _ => o.summary,
+            })
+            .collect();
+        Ok((replies, failed))
     }
 
     /// The round's steps: the orchestrator's plan, or the coder alone on the goal (without a task)
@@ -1314,9 +1354,23 @@ impl Teams {
             .await
             .map(|p| p.events)
             .unwrap_or_default();
-        let summary = summary_of(&events);
+        let mut summary = summary_of(&events);
+        if state == StageState::Failed && summary.trim().is_empty() {
+            summary = "the session ended failed".to_string();
+        }
         locked(&run.team).stages[index].state = state;
         Outcome { state, summary }
+    }
+}
+
+/// What a failed stage hands on: a first line saying so, then what it said (nothing more when it
+/// said nothing). The line comes first so the handoff cap cuts the summary, not the line.
+fn failure_note(role: Role, summary: &str) -> String {
+    let line = format!("(the {} stage failed)", role.name());
+    if summary.trim().is_empty() {
+        line
+    } else {
+        format!("{line}\n{summary}")
     }
 }
 
@@ -1805,6 +1859,18 @@ mod tests {
         );
         assert!(s.contains("- the coder: write subtract"));
         assert!(!s.contains("drop them"));
+    }
+
+    #[test]
+    fn a_failed_stage_is_handed_on_with_a_first_line_that_says_so() {
+        assert_eq!(
+            failure_note(Role::Coder, "opened the PR"),
+            "(the coder stage failed)\nopened the PR"
+        );
+        assert_eq!(
+            failure_note(Role::Tester, "  "),
+            "(the tester stage failed)"
+        );
     }
 
     #[test]

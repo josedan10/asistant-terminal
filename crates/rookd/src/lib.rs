@@ -13,6 +13,7 @@ pub mod bus;
 pub mod changes;
 pub mod daemon;
 pub mod env;
+pub mod files;
 pub mod models;
 pub mod permission_mcp;
 pub mod plan_sources;

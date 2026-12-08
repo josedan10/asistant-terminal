@@ -364,6 +364,12 @@ struct DirectoryStatusParams {
     paths: Vec<PathBuf>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FilesListParams {
+    path: PathBuf,
+}
+
 fn worktree_error(e: WorktreeError) -> RpcError {
     let code = match &e {
         WorktreeError::Unknown(_) => UNKNOWN_WORKTREE,
@@ -1243,6 +1249,29 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .await
                 .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?;
             Ok(json!({ "directories": list }))
+        }
+        "files.list" => {
+            let FilesListParams { path } = params(p)?;
+            let projects: Vec<PathBuf> = ctx
+                .sessions
+                .projects()
+                .list()
+                .into_iter()
+                .map(|p| p.path)
+                .collect();
+            let worktrees = ctx.sessions.worktrees().cloned();
+            let listing = tokio::task::spawn_blocking(move || {
+                let entries = worktrees.map(|w| w.entries()).unwrap_or_default();
+                let roots = crate::files::worktree_roots(&projects, &entries);
+                crate::files::list(&path, &projects, &roots)
+            })
+            .await
+            .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?
+            .map_err(|e| match e {
+                crate::files::FilesError::Io => RpcError::new(INTERNAL_ERROR, e.to_string()),
+                _ => RpcError::new(INVALID_PARAMS, e.to_string()),
+            })?;
+            Ok(serde_json::to_value(listing).unwrap_or_default())
         }
         "worktrees.remove" => {
             let WorktreeRemoveParams { id, force } = params(p)?;

@@ -904,6 +904,73 @@ async fn project_calls_refuse_bad_input() {
     h.ctx.bus.store().close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn files_list_stays_inside_the_projects() {
+    let mut h = harness();
+    h.hello().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let api = root.join("api");
+    std::fs::create_dir_all(api.join("src")).unwrap();
+    std::fs::write(api.join("README.md"), "x").unwrap();
+    std::fs::create_dir_all(root.join("secret")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("secret"), api.join("escape")).unwrap();
+
+    // Nothing registered allows nothing.
+    let none = h.call("files.list", json!({ "path": api })).await;
+    assert_eq!(code(&none), INVALID_PARAMS, "{none}");
+
+    let added = h
+        .call("projects.add", json!({ "name": "api", "path": api }))
+        .await;
+    assert_eq!(added["result"]["project"]["id"], "api", "{added}");
+
+    let top = h.call("files.list", json!({ "path": api })).await;
+    assert_eq!(top["result"]["path"], api.to_str().unwrap(), "{top}");
+    assert_eq!(top["result"]["parent"], Value::Null);
+    assert_eq!(top["result"]["truncated"], false);
+    assert_eq!(top["result"]["entries"][0]["name"], "src");
+    assert_eq!(top["result"]["entries"][0]["kind"], "dir");
+    assert_eq!(
+        top["result"]["entries"].as_array().unwrap().last().unwrap(),
+        &json!({ "name": "README.md", "kind": "file" })
+    );
+
+    let child = h
+        .call("files.list", json!({ "path": api.join("src") }))
+        .await;
+    assert_eq!(child["result"]["parent"], api.to_str().unwrap(), "{child}");
+    assert_eq!(child["result"]["entries"], json!([]));
+
+    #[cfg(unix)]
+    {
+        assert!(
+            top["result"]["entries"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "name": "escape", "kind": "link" }))
+        );
+        let link = h
+            .call("files.list", json!({ "path": api.join("escape") }))
+            .await;
+        assert_eq!(code(&link), INVALID_PARAMS, "{link}");
+    }
+    for params in [
+        json!({ "path": root }),
+        json!({ "path": api.join("..") }),
+        json!({ "path": "api" }),
+        json!({ "path": api.join("missing") }),
+        json!({ "path": api.join("README.md") }),
+        json!({ "path": api, "extra": 1 }),
+        json!({}),
+    ] {
+        let reply = h.call("files.list", params.clone()).await;
+        assert_eq!(code(&reply), INVALID_PARAMS, "{params} {reply}");
+    }
+    h.ctx.bus.store().close().await;
+}
+
 // 5E: sync.pair refuses bad input before any network, never echoes the code, stores nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_pair_refuses_bad_input_without_echoing_it() {
