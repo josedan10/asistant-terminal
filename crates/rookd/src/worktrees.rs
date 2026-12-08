@@ -461,6 +461,11 @@ impl Worktrees {
             .and_then(|e| e.start.clone())
     }
 
+    /// The registry as it is, without touching git or the disk.
+    pub fn entries(&self) -> Vec<Entry> {
+        self.lock().clone()
+    }
+
     pub fn list(&self) -> Vec<Info> {
         let entries = self.lock().clone();
         entries
