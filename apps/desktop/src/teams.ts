@@ -56,6 +56,8 @@ export interface Team {
   plannedBy: PlannedBy;
   /** Why the coder alone runs, when the orchestrator could not plan. */
   planNote: string | null;
+  /** Steps of the current round the planner found no work for; they do not run. */
+  dropped: Step[];
   /** Goals given after the first, oldest first. */
   followUps: string[];
   /** Messages sent while the team works; the orchestrator takes them before the next step. */
@@ -187,6 +189,14 @@ function parseStep(raw: unknown): Step | null {
   return { role: raw.role, task: raw.task };
 }
 
+const parseSteps = (raw: unknown): Step[] =>
+  Array.isArray(raw)
+    ? raw.flatMap((s) => {
+        const step = parseStep(s);
+        return step ? [step] : [];
+      })
+    : [];
+
 function parseRole(raw: unknown): RoleLine | null {
   if (!isObj(raw) || !isStageRole(raw.role) || !SOURCES.has(String(raw.source))) return null;
   return {
@@ -238,14 +248,10 @@ export function parseTeam(raw: unknown): Team | null {
       const line = parseRole(r);
       return line ? [line] : [];
     }),
-    steps: Array.isArray(raw.steps)
-      ? raw.steps.flatMap((s) => {
-          const step = parseStep(s);
-          return step ? [step] : [];
-        })
-      : [],
+    steps: parseSteps(raw.steps),
     plannedBy: PLANNED_BY.has(String(raw.plannedBy)) ? (raw.plannedBy as PlannedBy) : "pending",
     planNote: typeof raw.planNote === "string" ? raw.planNote : null,
+    dropped: parseSteps(raw.dropped),
     followUps: strings(raw.followUps),
     queued: strings(raw.queued),
   };

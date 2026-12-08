@@ -973,3 +973,244 @@ async fn stop_then_a_message_redirects_the_team_at_once() {
     t.stop(&id).await.unwrap();
     settled(&t, &id).await;
 }
+
+/// A fake `claude` that answers the orchestrator with `plan`, the planner with `planner` (a reply
+/// file), and runs `otherwise` for every other stage. Calls are appended to `<root>/calls`.
+fn planning_claude(e: &Env, plan: &str, planner: &Path, otherwise: &str) {
+    let reply = e.root.join("orchestrator.jsonl");
+    std::fs::write(
+        &reply,
+        format!(
+            "{}\n",
+            serde_json::json!({ "type": "result", "subtype": "success", "is_error": false, "result": plan })
+        ),
+    )
+    .unwrap();
+    fake(
+        &e.bin,
+        "claude",
+        &format!(
+            "printf '%s\\n===\\n' \"$*\" >> '{calls}'\ncase \"$*\" in\n  *'You are the orchestrator'*) cat '{orch}' ;;\n  *'You are the planner'*) cat '{planner}' ;;\n  *) {otherwise} ;;\nesac",
+            calls = e.root.join("calls").display(),
+            orch = reply.display(),
+            planner = planner.display(),
+        ),
+    );
+}
+
+const EVERY_ROLE: &str = r#"{"steps":[{"role":"planner","task":"plan 5E"},{"role":"coder","task":"build 5E"},{"role":"tester","task":"test 5E"},{"role":"reviewer","task":"review 5E"}]}"#;
+
+// The run that wasted two sessions: the orchestrator planned every role, and the planner found the
+// work was a one-line docs change. Its `NEXT: coder` drops the tester and the reviewer, which
+// never start; the team shows what was dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_planner_drops_the_later_steps_its_research_shows_have_nothing_to_do() {
+    let e = env();
+    let planner = claude_reply(
+        &e,
+        "planner.jsonl",
+        &[],
+        "Files: docs/ROADMAP.md\nChange: mark 5E done; the code is already in the tree\nVerify: git diff --check\nNEXT: coder",
+    );
+    planning_claude(
+        &e,
+        EVERY_ROLE,
+        &planner,
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
+    );
+    fake(
+        &e.bin,
+        "codex",
+        "echo 'the reviewer must not run' >&2; exit 9",
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let done = settled(&t, &started.id).await;
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    let ran: Vec<Role> = done.stages.iter().map(|s| s.role).collect();
+    assert_eq!(ran, vec![Role::Orchestrator, Role::Planner, Role::Coder]);
+    let planned: Vec<Role> = done.steps.iter().map(|s| s.role).collect();
+    assert_eq!(planned, vec![Role::Planner, Role::Coder]);
+    let dropped: Vec<(Role, &str)> = done
+        .dropped
+        .iter()
+        .map(|s| (s.role, s.task.as_str()))
+        .collect();
+    assert_eq!(
+        dropped,
+        vec![(Role::Tester, "test 5E"), (Role::Reviewer, "review 5E")]
+    );
+    assert!(
+        done.roles
+            .iter()
+            .all(|l| matches!(l.role, Role::Planner | Role::Coder)),
+        "{:?}",
+        done.roles
+    );
+    // A dropped role cannot be chosen for: it is not in the plan any more.
+    let refused = t
+        .set_role(&started.id, Role::Tester, Some("claude".into()), None)
+        .unwrap_err();
+    assert!(refused.to_string().contains("ended"), "{refused}");
+
+    let calls = calls(&e);
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(
+        calls[1].contains("After you this round: coder, tester, reviewer."),
+        "{}",
+        calls[1]
+    );
+    assert!(calls[2].contains("You are the coder"));
+    assert!(calls[2].contains("From the planner:\nFiles: docs/ROADMAP.md"));
+}
+
+// `NEXT: none` ends the round after the planner: nothing needed changing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planner_that_finds_nothing_to_change_ends_the_round() {
+    let e = env();
+    let planner = claude_reply(
+        &e,
+        "planner.jsonl",
+        &[],
+        "The roadmap already says 5E is done.\nNEXT: none",
+    );
+    planning_claude(&e, EVERY_ROLE, &planner, "exit 9");
+    fake(&e.bin, "codex", "exit 9");
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let done = settled(&t, &started.id).await;
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    let ran: Vec<Role> = done.stages.iter().map(|s| s.role).collect();
+    assert_eq!(ran, vec![Role::Orchestrator, Role::Planner]);
+    assert_eq!(done.dropped.len(), 3);
+}
+
+// A planner with no `NEXT:` line, or one it cannot read, keeps every planned step.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planner_without_a_next_line_keeps_the_plan() {
+    let e = env();
+    let planner = claude_reply(
+        &e,
+        "planner.jsonl",
+        &[],
+        "Files: math.txt\nNext: run the tests",
+    );
+    planning_claude(
+        &e,
+        r#"{"steps":[{"role":"planner","task":"plan it"},{"role":"coder","task":"write it"},{"role":"tester","task":"test it"}]}"#,
+        &planner,
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let done = settled(&t, &started.id).await;
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    let ran: Vec<Role> = done.stages.iter().map(|s| s.role).collect();
+    assert_eq!(
+        ran,
+        vec![Role::Orchestrator, Role::Planner, Role::Coder, Role::Tester]
+    );
+    assert!(done.dropped.is_empty());
+}
+
+// More work asked for while the coder runs, before the tester and reviewer have started: the
+// orchestrator puts a coder first in the next round and keeps the tester and reviewer after it,
+// so each runs once on all the work instead of once per change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_while_the_coder_works_runs_another_coder_before_one_test_and_one_review() {
+    let e = env();
+    let first = e.root.join("first.jsonl");
+    let again = e.root.join("again.jsonl");
+    for (path, plan) in [
+        (
+            &first,
+            r#"{"steps":[{"role":"coder","task":"write subtract"},{"role":"tester","task":"test it"},{"role":"reviewer","task":"review it"}]}"#,
+        ),
+        (
+            &again,
+            r#"{"steps":[{"role":"coder","task":"handle negatives too"},{"role":"tester","task":"test subtract and negatives"},{"role":"reviewer","task":"review both"}]}"#,
+        ),
+    ] {
+        std::fs::write(
+            path,
+            format!(
+                "{}\n",
+                serde_json::json!({ "type": "result", "subtype": "success", "is_error": false, "result": plan })
+            ),
+        )
+        .unwrap();
+    }
+    let release = e.root.join("release-coder");
+    fake(
+        &e.bin,
+        "claude",
+        &format!(
+            r#"printf '%s\n===\n' "$*" >> '{calls}'
+case "$*" in
+  *'You are the orchestrator'*'ALSO-NEGATIVES'*) cat '{again}' ;;
+  *'You are the orchestrator'*) cat '{first}' ;;
+  *'You are the coder'*'write subtract'*) while [ ! -f '{release}' ]; do sleep 0.05; done; cat '{fx}' ;;
+  *) cat '{fx}' ;;
+esac"#,
+            calls = e.root.join("calls").display(),
+            again = again.display(),
+            first = first.display(),
+            release = release.display(),
+            fx = fixture("claude", "basic-tool-call"),
+        ),
+    );
+    let approved = codex_reply(&e, "approved.jsonl", "fine\nVERDICT: APPROVED");
+    fake(&e.bin, "codex", &format!("cat '{}'", approved.display()));
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let id = started.id.clone();
+    wait_until(&t, &id, |t| {
+        t.stages
+            .iter()
+            .any(|s| s.role == Role::Coder && s.session_id.is_some())
+    });
+    let queued = t
+        .follow_up(&id, "ALSO-NEGATIVES: handle negative numbers".into())
+        .await
+        .unwrap();
+    assert_eq!(queued.queued.len(), 1);
+    std::fs::write(&release, "").unwrap();
+
+    let done = wait_until(&t, &id, |t| {
+        t.status != TeamStatus::Running
+            && t.stages
+                .iter()
+                .any(|s| s.round == 1 && s.role == Role::Reviewer)
+    });
+    assert_eq!(done.status, TeamStatus::Done, "{done:?}");
+    let ran: Vec<(Role, u32)> = done.stages.iter().map(|s| (s.role, s.round)).collect();
+    assert_eq!(
+        ran,
+        vec![
+            (Role::Orchestrator, 0),
+            (Role::Coder, 0),
+            (Role::Orchestrator, 1),
+            (Role::Coder, 1),
+            (Role::Tester, 1),
+            (Role::Reviewer, 1),
+        ],
+        "the tester and the reviewer run once, after both coders"
+    );
+    let calls = calls(&e);
+    let orchestrator = calls
+        .iter()
+        .rev()
+        .find(|c| c.contains("You are the orchestrator"))
+        .unwrap();
+    assert!(
+        orchestrator.contains("Not done yet:\n- the tester: test it\n- the reviewer: review it")
+    );
+    assert!(orchestrator.contains("put the coder first with the new work"));
+    let coder = calls
+        .iter()
+        .rev()
+        .find(|c| c.contains("You are the coder"))
+        .unwrap();
+    assert!(coder.contains("Your task:\nhandle negatives too"));
+    assert!(coder.contains("The coder said: Sample project for Rook agent spikes."));
+}

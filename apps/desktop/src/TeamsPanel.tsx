@@ -17,9 +17,11 @@ import { PromptImageChips } from "./PromptImageChips.tsx";
 import { composePrompt, saveImages, usePromptImages } from "./promptImages.ts";
 import { ReplyBox } from "./ReplyBox.tsx";
 import { SessionStats } from "./SessionDetail.tsx";
+import { TeamChat } from "./TeamChat.tsx";
 import { TeamGraph } from "./TeamGraph.tsx";
 import { TerminalView } from "./TerminalView.tsx";
 import { Timeline } from "./Timeline.tsx";
+import { stepsLeft } from "./teamChat.ts";
 import {
   type GraphNode,
   type RoleLine,
@@ -249,23 +251,6 @@ export function TeamsPanel({
             keys={keys ?? ownKeys}
           />
         )}
-        {focusedTeam && (
-          <TeamMessage
-            key={`message-${focusedTeam.id}`}
-            team={focusedTeam}
-            save={save}
-            onSend={async (text) => {
-              setError(null);
-              try {
-                replace(await api.followUp(focusedTeam.id, text));
-                return true;
-              } catch (e) {
-                setError(String(e));
-                return false;
-              }
-            }}
-          />
-        )}
         {teams.length === 0 ? (
           <p className="text-xs text-hud-dim">No teams yet.</p>
         ) : (
@@ -303,17 +288,44 @@ export function TeamsPanel({
           />
         )}
       </section>
-      {selectedTeam && selection && (
-        <StageChat
-          key={selectedTeam.id + selection.node}
-          focus={selection.node}
-          stage={stage}
-          sessionId={stage?.sessionId ?? null}
-          worktree={selectedTeam.worktree}
-          store={store}
-          fetcher={timelineFetcher}
-          controls={controls}
-        />
+      {focusedTeam && (
+        <aside
+          aria-label="team conversation"
+          className="flex min-h-80 w-full min-w-0 flex-col gap-2 border-l border-hud-line p-4 lg:w-96"
+        >
+          <h3 className="font-hud text-[11px] tracking-[0.2em] text-hud-cyan uppercase">
+            Team conversation
+          </h3>
+          <TeamChat key={focusedTeam.id} team={focusedTeam} fetcher={timelineFetcher} />
+          {store &&
+            focusedTeam.stages.map((s) =>
+              s.state === "running" && s.sessionId ? (
+                <StageReply
+                  key={s.sessionId}
+                  store={store}
+                  id={s.sessionId}
+                  role={s.role}
+                  controls={controls}
+                  worktree={focusedTeam.worktree}
+                />
+              ) : null,
+            )}
+          <TeamMessage
+            key={`message-${focusedTeam.id}`}
+            team={focusedTeam}
+            save={save}
+            onSend={async (text) => {
+              setError(null);
+              try {
+                replace(await api.followUp(focusedTeam.id, text));
+                return true;
+              } catch (e) {
+                setError(String(e));
+                return false;
+              }
+            }}
+          />
+        </aside>
       )}
     </div>
   );
@@ -510,7 +522,11 @@ function TeamMessage({
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send();
         }}
-        placeholder={ended ? "Give this team another goal…" : "Redirect this team or add a task…"}
+        placeholder={
+          ended
+            ? "Give this team another goal…"
+            : "Message the orchestrator: redirect or add a task…"
+        }
         className="resize-none border border-hud-line bg-hud-panel px-2 py-1 text-sm text-hud-ice"
       />
       {canAttach && (
@@ -530,11 +546,7 @@ function TeamMessage({
         >
           Send to team
         </button>
-        <span>
-          {ended
-            ? "Starts a new round in the same worktree."
-            : "The orchestrator replans before the next step. Stop the team first to redirect it now."}
-        </span>
+        <span>{hint(team, ended)}</span>
       </div>
       {problem && (
         <p role="alert" className="text-xs text-hud-red">
@@ -543,6 +555,19 @@ function TeamMessage({
       )}
     </form>
   );
+}
+
+/** What sending a message does now, in the words of what is left of the round. */
+function hint(team: Team, ended: boolean): string {
+  if (ended) return "Starts a new round in the same worktree.";
+  const later = stepsLeft(team)
+    .map((s) => s.role)
+    .filter((r) => r === "tester" || r === "reviewer");
+  const before =
+    later.length > 0
+      ? ` More work goes to a coder before the ${later.join(" and the ")}, so they run once.`
+      : "";
+  return `The orchestrator replans before the next step.${before} Stop the team first to redirect it now.`;
 }
 
 /** A node of the flow: a role and which line of it (reviewers can run side by side). */
@@ -748,63 +773,17 @@ function StageStats({ store, id }: { store: BoardStore; id: string }) {
   return card ? <SessionStats card={card} /> : null;
 }
 
-/** The side panel: the stage's conversation (you and the agent), and a reply while it waits. */
-function StageChat({
-  focus,
-  stage,
-  sessionId,
-  worktree,
-  store,
-  fetcher,
-  controls,
-}: {
-  focus: NodeKey;
-  stage: Stage | undefined;
-  sessionId: string | null;
-  /** The team's worktree: images in a reply are saved there. */
-  worktree: string;
-  store?: BoardStore;
-  fetcher?: FetchPage;
-  controls?: Controls;
-}) {
-  const role = focus.split(":")[0];
-  return (
-    <aside
-      aria-label={`${role} conversation`}
-      className="flex min-h-80 w-full min-w-0 flex-col gap-2 border-l border-hud-line p-4 lg:w-96"
-    >
-      <h3 className="font-hud text-[11px] tracking-[0.2em] text-hud-cyan uppercase">
-        {role} conversation
-      </h3>
-      {sessionId === null || !stage ? (
-        <p className="text-xs text-hud-dim">No conversation yet.</p>
-      ) : (
-        <>
-          <div className="min-h-0 flex-1">
-            <Timeline
-              sessionId={sessionId}
-              live={stage.state === "running"}
-              fetcher={fetcher}
-              speakers={["you", "agent"]}
-            />
-          </div>
-          {store && (
-            <StageReply store={store} id={sessionId} controls={controls} worktree={worktree} />
-          )}
-        </>
-      )}
-    </aside>
-  );
-}
-
+/** A reply to a stage that waits for one, under the team's conversation. */
 function StageReply({
   store,
   id,
+  role,
   controls,
   worktree,
 }: {
   store: BoardStore;
   id: string;
+  role: string;
   controls?: Controls;
   worktree: string;
 }) {
@@ -814,9 +793,12 @@ function StageReply({
     (card.agent === "claude" || card.agent === "codex" || card.agent === "grok") &&
     !card.parentId;
   return waiting ? (
-    <ReplyBox
-      onSend={(text) => (controls ?? tauriControls).reply(id, text)}
-      cwd={worktree || undefined}
-    />
+    <section aria-label={`reply to the ${role}`} className="flex flex-col gap-1">
+      <p className="text-xs text-hud-gold">The {role} is waiting for your reply.</p>
+      <ReplyBox
+        onSend={(text) => (controls ?? tauriControls).reply(id, text)}
+        cwd={worktree || undefined}
+      />
+    </section>
   ) : null;
 }

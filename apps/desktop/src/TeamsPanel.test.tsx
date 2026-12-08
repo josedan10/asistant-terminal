@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { BoardStore } from "./board.ts";
 import type { LauncherApi, Models } from "./launcher.ts";
 import { TeamsPanel } from "./TeamsPanel.tsx";
 import type { Team, TeamsApi } from "./teams.ts";
@@ -41,6 +42,7 @@ function team(extra: Partial<Team> = {}): Team {
     steps: [],
     plannedBy: "pending",
     planNote: null,
+    dropped: [],
     followUps: [],
     queued: [],
     ...extra,
@@ -101,9 +103,18 @@ describe("TeamsPanel", () => {
     expect(screen.getAllByText("not started").length).toBe(5);
   });
 
-  it("keeps the conversation in the side panel and the actions in the main view", async () => {
+  it("keeps the team's one conversation in the side panel and a stage's actions in the main view", async () => {
     const started = team({
       stages: [
+        {
+          role: "orchestrator",
+          agent: "claude",
+          model: null,
+          sessionId: "s0",
+          detail: null,
+          state: "done",
+          round: 0,
+        },
         {
           role: "planner",
           agent: "claude",
@@ -115,7 +126,20 @@ describe("TeamsPanel", () => {
         },
       ],
     });
-    const fetcher = vi.fn(async () => page);
+    const fetcher = vi.fn(async (id: string) =>
+      id === "s0"
+        ? {
+            nextBefore: null,
+            events: [
+              ev(1, {
+                type: "message",
+                role: "assistant",
+                text: '{"steps":[{"role":"planner","task":"plan subtract"}]}',
+              }),
+            ] as never,
+          }
+        : page,
+    );
     const a = api([started]);
     render(
       <TeamsPanel
@@ -127,28 +151,36 @@ describe("TeamsPanel", () => {
         zoom={1}
       />,
     );
+    // The conversation is there before any stage is picked: every agent's replies, in order.
+    const side = await screen.findByRole("complementary", { name: "team conversation" });
+    await waitFor(() => expect(side.textContent).toContain("here is the plan"));
+    expect(side.textContent).toContain("add subtract");
+    expect(side.textContent).toContain("ORCHESTRATOR · CLAUDE");
+    expect(side.textContent).toContain("plan subtract");
+    expect(side.textContent).toContain("PLANNER · CLAUDE");
+    expect(side.textContent).not.toContain("please plan");
+    expect(side.textContent).not.toContain("src/lib.rs");
+    // Actions join it on request.
+    fireEvent.click(within(side).getByLabelText("show actions"));
+    expect(side.textContent).toContain("src/lib.rs");
+
     const node = await screen.findByRole("button", { name: "planner stage" });
     await act(async () => fireEvent.click(node));
-    const side = await screen.findByLabelText("planner conversation");
     const main = screen.getByLabelText("planner details");
-    await waitFor(() => expect(side.textContent).toContain("here is the plan"));
-    expect(side.textContent).toContain("please plan");
-    expect(side.textContent).not.toContain("src/lib.rs");
     await waitFor(() => expect(main.textContent).toContain("src/lib.rs"));
     expect(main.textContent).not.toContain("here is the plan");
     expect(main.textContent).toContain("ran long");
   });
 
-  it("says a stage that has not started has no conversation", async () => {
+  it("says a stage that has not started has not started", async () => {
     const a = api();
     render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} zoom={1} />);
     const node = await screen.findByRole("button", { name: "tester stage" });
     await act(async () => fireEvent.click(node));
     expect(screen.getByText("This stage has not started.")).toBeTruthy();
-    expect(screen.getByText("No conversation yet.")).toBeTruthy();
   });
 
-  it("keeps stage details and chat scoped to the expanded team", async () => {
+  it("keeps stage details and the conversation scoped to the expanded team", async () => {
     const teams = api([team(), team({ id: "t2", goal: "another goal" })]);
     const panel = (zoom: number) => (
       <TeamsPanel cwd="/repo" api={teams} launcher={launcher} every={60_000} zoom={zoom} />
@@ -156,14 +188,55 @@ describe("TeamsPanel", () => {
     const { rerender } = render(panel(1));
     fireEvent.click(await screen.findByRole("button", { name: "planner stage" }));
     expect(screen.getByLabelText("planner details")).toBeTruthy();
+    expect(screen.getByLabelText("conversation with team t1")).toBeTruthy();
     rerender(panel(0));
     expect(screen.queryByLabelText("planner details")).toBeNull();
-    expect(screen.queryByLabelText("planner conversation")).toBeNull();
     rerender(panel(1));
-    expect(screen.getByLabelText("planner conversation")).toBeTruthy();
+    expect(screen.getByLabelText("planner details")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "focus team t2" }));
     expect(screen.queryByLabelText("planner details")).toBeNull();
-    expect(screen.queryByLabelText("planner conversation")).toBeNull();
+    expect(screen.queryByLabelText("conversation with team t1")).toBeNull();
+    expect(screen.getByLabelText("conversation with team t2").textContent).toContain(
+      "another goal",
+    );
+  });
+
+  it("offers a reply to a stage that waits for one, under the conversation", async () => {
+    const working = team({
+      stages: [
+        {
+          role: "coder",
+          agent: "claude",
+          model: null,
+          sessionId: "c1",
+          detail: null,
+          state: "running",
+          round: 0,
+        },
+      ],
+    });
+    const store = new BoardStore(() => () => undefined);
+    store.push({
+      type: "snapshot",
+      cards: [card("c1", { state: "waiting_input", agent: "claude" })],
+      seq: 1,
+      version: null,
+    });
+    store.flush();
+    const fetcher = vi.fn(async () => ({ events: [], nextBefore: null }));
+    render(
+      <TeamsPanel
+        cwd="/repo"
+        api={api([working])}
+        launcher={launcher}
+        every={60_000}
+        store={store}
+        timelineFetcher={fetcher}
+      />,
+    );
+    const side = await screen.findByRole("complementary", { name: "team conversation" });
+    expect(within(side).getByLabelText("reply to the coder")).toBeTruthy();
+    expect(within(side).getByText("The coder is waiting for your reply.")).toBeTruthy();
   });
 
   it("starts a team on a goal in the current project", async () => {
@@ -180,6 +253,9 @@ describe("TeamsPanel", () => {
     render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
     const box = await screen.findByLabelText("message to team");
     expect(screen.getByText(/replans before the next step/)).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "team conversation" }).contains(box)).toBe(
+      true,
+    );
     const send = screen.getByRole("button", { name: "Send to team" });
     expect(send.hasAttribute("disabled")).toBe(true);
     fireEvent.change(box, { target: { value: "  use a bigint " } });
