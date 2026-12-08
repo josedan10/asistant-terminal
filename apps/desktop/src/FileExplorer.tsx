@@ -18,7 +18,6 @@ export function FileExplorer({ root, api = tauriFiles }: { root: string; api?: F
   const from = useRef<string | null>(null);
 
   // A new session folder starts the explorer over.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only the root restarts it
   useEffect(() => setPath(root), [root]);
 
   useEffect(() => {
