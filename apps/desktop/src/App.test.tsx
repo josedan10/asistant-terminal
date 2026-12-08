@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import type { BoardStore } from "./board.ts";
@@ -801,6 +801,7 @@ describe("App", () => {
       steps: [],
       plannedBy: "pending" as const,
       planNote: null,
+      dropped: [],
       followUps: [],
       queued: [],
     };
@@ -849,7 +850,9 @@ describe("App", () => {
       expect(teams.getAllByText("checking changes").length).toBeGreaterThan(0);
       const draft = teams.getByRole<HTMLTextAreaElement>("textbox", { name: "team goal" });
       fireEvent.change(draft, { target: { value: "draft goal" } });
-      expect(timelineFetcher).not.toHaveBeenCalled();
+      // Focusing a team opens its conversation, which reads its sessions, but no stage's details.
+      await waitFor(() => expect(timelineFetcher).toHaveBeenCalledWith("r1", null));
+      expect(screen.queryByRole("region", { name: "reviewer details" })).toBeNull();
 
       fireEvent.click(teams.getByRole("button", { name: "Open reviewer session" }));
       expect(await screen.findByRole("region", { name: "session r1" })).toBeTruthy();
@@ -920,6 +923,7 @@ describe("App", () => {
       ],
       plannedBy: "orchestrator" as const,
       planNote: null,
+      dropped: [],
       followUps: [],
       queued: [],
     };
@@ -952,10 +956,12 @@ describe("App", () => {
       expect(current()?.getAttribute("aria-label")).toBe("tester waiting");
       fireEvent.keyDown(window, { key: "k" });
       expect(current()?.getAttribute("aria-label")).toBe("coder running");
-      // Enter selects the highlighted stage: its conversation opens beside the flow, the graph stays.
+      // Enter selects the highlighted stage: its details open under the flow, the graph and the
+      // team's conversation stay.
       (document.activeElement as HTMLElement | null)?.blur();
       fireEvent.keyDown(window, { key: "Enter" });
-      expect(await screen.findByRole("complementary", { name: "coder conversation" })).toBeTruthy();
+      expect(await screen.findByRole("region", { name: "coder details" })).toBeTruthy();
+      expect(screen.getByRole("complementary", { name: "team conversation" })).toBeTruthy();
       expect(screen.getByRole("region", { name: "team graph" })).toBeTruthy();
     } finally {
       list.mockRestore();
