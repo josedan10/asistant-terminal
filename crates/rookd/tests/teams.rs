@@ -1214,3 +1214,120 @@ esac"#,
     assert!(coder.contains("Your task:\nhandle negatives too"));
     assert!(coder.contains("The coder said: Sample project for Rook agent spikes."));
 }
+
+/// A claude that answers each role from its own file; the coder's exits 3 after replying, as a
+/// signing failure or a linger SIGTERM does.
+fn failing_coder_claude(e: &Env, plan: &str, coder: &Path, tester: &Path, reviewers: &[&Path]) {
+    let orch = e.root.join("orchestrator.jsonl");
+    std::fs::write(
+        &orch,
+        format!(
+            "{}\n",
+            serde_json::json!({ "type": "result", "subtype": "success", "is_error": false, "result": plan })
+        ),
+    )
+    .unwrap();
+    fake(
+        &e.bin,
+        "claude",
+        &format!(
+            "printf '%s\\n===\\n' \"$*\" >> '{calls}'\ncase \"$*\" in\n  *'You are the orchestrator'*) cat '{orch}' ;;\n  *'You are the coder'*) cat '{coder}'; exit 3 ;;\n  *) cat '{tester}' ;;\nesac",
+            calls = e.root.join("calls").display(),
+            orch = orch.display(),
+            coder = coder.display(),
+            tester = tester.display(),
+        ),
+    );
+    // The reviewer runs on codex: its n-th reply is the n-th of `reviewers`, the last one after.
+    let seen = e.root.join("reviews");
+    let picks: String = reviewers
+        .iter()
+        .enumerate()
+        .map(|(n, r)| format!("  {n}) cat '{}' ;;\n", r.display()))
+        .collect();
+    let last = reviewers.last().unwrap();
+    fake(
+        &e.bin,
+        "codex",
+        &format!(
+            "n=$(cat '{seen}' 2>/dev/null || echo 0); echo $((n+1)) > '{seen}'\ncase $n in\n{picks}  *) cat '{last}' ;;\nesac",
+            seen = seen.display(),
+            last = last.display(),
+        ),
+    );
+}
+
+const CODER_TESTER_REVIEWER: &str = r#"{"steps":[{"role":"coder","task":"open it"},{"role":"tester","task":"test it"},{"role":"reviewer","task":"review it"}]}"#;
+
+// A coder that exits non-zero after doing its work (the signing failure that left the PR open but
+// the tester and reviewer unrun): its summary is handed on, the later stages run, and the team is
+// failed once they are done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_stage_is_handed_on_and_the_later_stages_still_run() {
+    let e = env();
+    let coder = claude_reply(&e, "coder.jsonl", &[], "opened the PR");
+    let tester = claude_reply(&e, "tester.jsonl", &[], "tests pass");
+    let reviewer = codex_reply(&e, "reviewer.jsonl", "fine\nVERDICT: APPROVED");
+    failing_coder_claude(&e, CODER_TESTER_REVIEWER, &coder, &tester, &[&reviewer]);
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let end = settled(&t, &started.id).await;
+    assert_eq!(end.status, TeamStatus::Failed, "{end:?}");
+    assert_eq!(end.detail.as_deref(), Some("the coder stage failed"));
+    let states: Vec<(Role, rookd::teams::StageState)> =
+        end.stages.iter().map(|s| (s.role, s.state)).collect();
+    assert_eq!(
+        states,
+        vec![
+            (Role::Orchestrator, rookd::teams::StageState::Done),
+            (Role::Coder, rookd::teams::StageState::Failed),
+            (Role::Tester, rookd::teams::StageState::Done),
+            (Role::Reviewer, rookd::teams::StageState::Done),
+        ]
+    );
+    let calls = calls(&e);
+    let tester_prompt = calls
+        .iter()
+        .find(|c| c.contains("You are the tester"))
+        .unwrap();
+    assert!(
+        tester_prompt.contains("(the coder stage failed)"),
+        "{tester_prompt}"
+    );
+    assert!(tester_prompt.contains("opened the PR"), "{tester_prompt}");
+}
+
+// Revisions still run after a failed stage, and the team stays failed when they approve.
+#[tokio::test(flavor = "multi_thread")]
+async fn revisions_run_after_a_failed_stage_and_the_team_stays_failed() {
+    let e = env();
+    let coder = claude_reply(&e, "coder.jsonl", &[], "opened the PR");
+    let tester = claude_reply(&e, "tester.jsonl", &[], "tests pass");
+    let comments = codex_reply(&e, "r1.jsonl", "fix it\nVERDICT: COMMENTS");
+    let approved = codex_reply(&e, "r2.jsonl", "fine\nVERDICT: APPROVED");
+    failing_coder_claude(
+        &e,
+        CODER_TESTER_REVIEWER,
+        &coder,
+        &tester,
+        &[&comments, &approved],
+    );
+    let t = teams(&e, roles("codex"));
+    let started = t.start(request(&e)).await.unwrap();
+    let end = settled(&t, &started.id).await;
+    assert_eq!(end.status, TeamStatus::Failed, "{end:?}");
+    assert_eq!(end.detail.as_deref(), Some("the coder stage failed"));
+    let ran: Vec<Role> = end.stages.iter().map(|s| s.role).collect();
+    assert_eq!(
+        ran,
+        vec![
+            Role::Orchestrator,
+            Role::Coder,
+            Role::Tester,
+            Role::Reviewer,
+            Role::Coder,
+            Role::Tester,
+            Role::Reviewer,
+        ]
+    );
+}
