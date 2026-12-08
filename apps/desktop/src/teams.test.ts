@@ -46,6 +46,15 @@ describe("parseTeam", () => {
     expect(parseTeam(team)?.queued).toEqual([]);
   });
 
+  it("reads the steps the planner dropped, and none from an older daemon", () => {
+    const t = parseTeam({
+      ...team,
+      dropped: [{ role: "tester", task: "test it" }, { role: "orchestrator", task: "x" }, 3],
+    });
+    expect(t?.dropped).toEqual([{ role: "tester", task: "test it" }]);
+    expect(parseTeam(team)?.dropped).toEqual([]);
+  });
+
   it("parses a list and skips what is not a team", () => {
     expect(parseTeams([team, 3, null]).map((t) => t.id)).toEqual(["t1"]);
     expect(parseTeams({})).toEqual([]);
