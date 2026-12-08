@@ -1002,9 +1002,15 @@ impl Teams {
                     cut: None,
                     unfinished: Vec::new(),
                     status: TeamStatus::Failed,
-                    detail: Some(format!(
-                        "the reviewer still had open comments after {MAX_REVISIONS} revisions"
-                    )),
+                    detail: Some(match failed {
+                        Some(role) => format!(
+                            "the {} stage failed, and the reviewer still had open comments after {MAX_REVISIONS} revisions",
+                            role.name()
+                        ),
+                        None => format!(
+                            "the reviewer still had open comments after {MAX_REVISIONS} revisions"
+                        ),
+                    }),
                 };
             }
             revisions += 1;
