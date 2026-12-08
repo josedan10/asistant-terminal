@@ -368,6 +368,12 @@ async fn directories_status(paths: Vec<String>) -> Result<serde_json::Value, Str
     oneshot("directories.status", serde_json::json!({ "paths": paths })).await
 }
 
+/// One folder of a project, one level deep, for the file explorer. rookd checks the path.
+#[tauri::command]
+async fn files_list(path: String) -> Result<serde_json::Value, String> {
+    oneshot("files.list", serde_json::json!({ "path": path })).await
+}
+
 /// Remove a worktree (`force` for one with uncommitted changes).
 #[tauri::command]
 async fn worktree_remove(id: String, force: bool) -> Result<serde_json::Value, String> {
@@ -678,6 +684,7 @@ pub fn run() {
             teams_follow_up,
             worktrees_list,
             directories_status,
+            files_list,
             usage_refresh,
             models_list,
             worktree_remove,
