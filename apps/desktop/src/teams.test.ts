@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTeam, parseTeams } from "./teams.ts";
+import { parseTeam, parseTeams, type Team, teamSessionIds, teamSummary } from "./teams.ts";
 
 const team = {
   id: "t1",
@@ -58,5 +58,27 @@ describe("parseTeam", () => {
   it("parses a list and skips what is not a team", () => {
     expect(parseTeams([team, 3, null]).map((t) => t.id)).toEqual(["t1"]);
     expect(parseTeams({})).toEqual([]);
+  });
+});
+
+describe("teamSessionIds and teamSummary", () => {
+  const parsed = parseTeam({
+    ...team,
+    stages: [
+      { role: "orchestrator", agent: "claude", sessionId: "s0", state: "done", round: 0 },
+      { role: "coder", agent: "claude", sessionId: "s1", state: "running", round: 0 },
+      { role: "coder", agent: "claude", sessionId: null, state: "failed", round: 0 },
+    ],
+    createdAt: 7,
+  }) as Team;
+
+  it("lists the sessions of every stage", () => {
+    expect([...teamSessionIds([parsed])].sort()).toEqual(["s0", "s1"]);
+    expect(parsed.createdAt).toBe(7);
+  });
+
+  it("names the running stages, else counts the stages", () => {
+    expect(teamSummary(parsed)).toBe("3 stages · coder running");
+    expect(teamSummary({ ...parsed, stages: parsed.stages.slice(0, 1) })).toBe("1 stage");
   });
 });

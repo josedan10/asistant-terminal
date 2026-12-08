@@ -57,6 +57,8 @@ export function TeamsPanel({
   onOpenSession,
   keys,
   save = saveImages,
+  onTeams,
+  show,
 }: {
   /** The project a new team works in (a git repository). */
   cwd: string;
@@ -77,6 +79,10 @@ export function TeamsPanel({
   keys?: MutableRefObject<MainKeyHandler | null>;
   /** Writes pasted images to a folder and returns their paths (the goal names them). */
   save?: typeof saveImages;
+  /** Told the teams each time the list is read or changes, so the board can list them. */
+  onTeams?: (teams: Team[]) => void;
+  /** A team to focus (the board's row for it was chosen); `n` makes a repeated choice count. */
+  show?: { id: string; n: number } | null;
 }) {
   const ownKeys = useRef<MainKeyHandler | null>(null);
   const [teams, setTeams] = useState<Team[]>([]);
@@ -88,6 +94,15 @@ export function TeamsPanel({
   const [focus, setFocus] = useState<string | null>(null);
   const [selection, setSelection] = useState<{ teamId: string; node: NodeKey } | null>(null);
   const level = clampZoom(zoom);
+  useEffect(() => {
+    onTeams?.(teams);
+  }, [teams, onTeams]);
+  useEffect(() => {
+    if (show) {
+      setFocus(show.id);
+      setSelection(null);
+    }
+  }, [show]);
   const focused = teams.find((t) => t.id === focus)?.id ?? teams[0]?.id ?? null;
   const focusedTeam = teams.find((t) => t.id === focused);
 

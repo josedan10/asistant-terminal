@@ -63,6 +63,7 @@ import { ShortcutHelp } from "./ShortcutHelp.tsx";
 import { SyncSettings } from "./SyncSettings.tsx";
 import type { SyncApi } from "./sync.ts";
 import { TeamsPanel } from "./TeamsPanel.tsx";
+import { type Team, teamSessionIds } from "./teams.ts";
 import type { FetchPage } from "./timeline.ts";
 
 function StatusLine({ store }: { store: BoardStore }) {
@@ -154,7 +155,11 @@ export function App({
     if (autoOpen && first) setSelected((cur) => cur ?? first);
   }, [autoOpen, first]);
   const cards = useBoard(store, (s) => s.cards);
-  const roots = useMemo(() => rootsByCwd(cards).flatMap(([, ids]) => ids), [cards]);
+  // Each team is one row on the board; the sessions of its steps are opened from the team.
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [showTeam, setShowTeam] = useState<{ id: string; n: number } | null>(null);
+  const hidden = useMemo(() => teamSessionIds(teams), [teams]);
+  const roots = useMemo(() => rootsByCwd(cards, hidden).flatMap(([, ids]) => ids), [cards, hidden]);
   // The keys walk the roots and the subagents under them, in the order the board draws them.
   const nav = useMemo(() => navOrder(cards, roots), [cards, roots]);
   const cursorId = cursor && nav.includes(cursor) ? cursor : (roots[0] ?? null);
@@ -388,6 +393,16 @@ export function App({
             }
             loadDirectories={loadDirectories}
             cursorId={cursorId}
+            teams={teams}
+            onSelectTeam={
+              mouse
+                ? (id) => {
+                    setSelected(null);
+                    setFocus("main");
+                    setShowTeam((cur) => ({ id, n: (cur?.n ?? 0) + 1 }));
+                  }
+                : undefined
+            }
           />
         }
         chat={
@@ -416,6 +431,8 @@ export function App({
                     setSelected(id);
                   }}
                   keys={teamKeys}
+                  onTeams={setTeams}
+                  show={showTeam}
                 />
                 {!selected && <PlansPanel fetcher={plansFetcher} />}
               </>

@@ -129,11 +129,18 @@ export function useBoard<T>(store: BoardStore, select: (s: BoardState) => T): T 
   return useSyncExternalStore(store.subscribe, () => select(store.getSnapshot()));
 }
 
-/** Root sessions grouped by working directory, newest activity first. */
-export function rootsByCwd(cards: ReadonlyMap<string, SessionCard>): [string, string[]][] {
+/**
+ * Root sessions grouped by working directory, newest activity first. `hidden` are sessions the
+ * board shows some other way (a team's stages are shown as the team).
+ */
+export function rootsByCwd(
+  cards: ReadonlyMap<string, SessionCard>,
+  hidden: ReadonlySet<string> = new Set(),
+): [string, string[]][] {
   const groups = new Map<string, SessionCard[]>();
   for (const c of cards.values()) {
     if (c.parentId && cards.has(c.parentId)) continue;
+    if (hidden.has(c.id)) continue;
     const list = groups.get(c.cwd) ?? [];
     list.push(c);
     groups.set(c.cwd, list);
@@ -145,6 +152,46 @@ export function rootsByCwd(cards: ReadonlyMap<string, SessionCard>): [string, st
       cwd,
       list.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)).map((c) => c.id),
     ]);
+}
+
+/** One project's rows on the board: its teams first, then its root sessions. */
+export interface BoardGroup {
+  cwd: string;
+  teams: string[];
+  ids: string[];
+}
+
+/**
+ * The board's groups: root sessions by working directory (a team's own sessions left out), with
+ * each team in the group of its worktree, where its sessions ran. Newest activity first; a group
+ * of teams only goes by the newest team.
+ */
+export function boardGroups(
+  cards: ReadonlyMap<string, SessionCard>,
+  teams: readonly { id: string; worktree: string; createdAt: number }[],
+  hidden: ReadonlySet<string>,
+): BoardGroup[] {
+  const groups = new Map<string, BoardGroup & { newest: number }>();
+  const group = (cwd: string) => {
+    const g = groups.get(cwd) ?? { cwd, teams: [], ids: [], newest: 0 };
+    groups.set(cwd, g);
+    return g;
+  };
+  for (const [cwd, ids] of rootsByCwd(cards, hidden)) {
+    const g = group(cwd);
+    g.ids = ids;
+    g.newest = Math.max(...ids.map((id) => cards.get(id)?.updatedAt ?? 0));
+  }
+  for (const t of [...teams].sort(
+    (a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id),
+  )) {
+    const g = group(t.worktree);
+    g.teams.push(t.id);
+    g.newest = Math.max(g.newest, t.createdAt);
+  }
+  return [...groups.values()]
+    .sort((a, b) => b.newest - a.newest || a.cwd.localeCompare(b.cwd))
+    .map(({ cwd, teams, ids }) => ({ cwd, teams, ids }));
 }
 
 /**

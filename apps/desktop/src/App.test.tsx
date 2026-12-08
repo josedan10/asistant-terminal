@@ -804,6 +804,7 @@ describe("App", () => {
       dropped: [],
       followUps: [],
       queued: [],
+      createdAt: 0,
     };
     const list = vi.spyOn(tauriTeams, "list").mockResolvedValue([
       team,
@@ -926,6 +927,7 @@ describe("App", () => {
       dropped: [],
       followUps: [],
       queued: [],
+      createdAt: 0,
     };
     const list = vi.spyOn(tauriTeams, "list").mockResolvedValue([team]);
     try {

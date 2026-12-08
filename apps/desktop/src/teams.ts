@@ -62,6 +62,23 @@ export interface Team {
   followUps: string[];
   /** Messages sent while the team works; the orchestrator takes them before the next step. */
   queued: string[];
+  /** Unix epoch milliseconds when the team started. */
+  createdAt: number;
+}
+
+/** The sessions the teams started. The board shows each team once, not these. */
+export function teamSessionIds(teams: readonly Team[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const t of teams) for (const s of t.stages) if (s.sessionId) ids.add(s.sessionId);
+  return ids;
+}
+
+/** One line on what a team is doing now: the stage running, else how it ended. */
+export function teamSummary(team: Team): string {
+  const running = team.stages.filter((s) => s.state === "running").map((s) => s.role);
+  const stages = `${team.stages.length} stage${team.stages.length === 1 ? "" : "s"}`;
+  if (running.length > 0) return `${stages} · ${[...new Set(running)].join(", ")} running`;
+  return stages;
 }
 
 /** The round a team is on: 0 for its goal, then one more per follow-up. */
@@ -254,6 +271,7 @@ export function parseTeam(raw: unknown): Team | null {
     dropped: parseSteps(raw.dropped),
     followUps: strings(raw.followUps),
     queued: strings(raw.queued),
+    createdAt: typeof raw.createdAt === "number" ? raw.createdAt : 0,
   };
 }
 
