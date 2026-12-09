@@ -60,7 +60,7 @@
 
 `cwd` and `worktree` must be absolute paths. `stoppedWith` is the step that ended the process tree: `interrupt`, `terminate`, `kill` or `already_exited`. `usage` is `{processes, rssBytes, cpuPct}`, sampled every 2 s.
 
-`isolate` defaults to `true` (see Session safety).
+`isolate` defaults to `true` (see Session safety). `coauthor` (Claude Code only, default on): `false` passes `--settings '{"attribution":{"commit":""}}'`, so Claude Code leaves its `Co-Authored-By` trailer out of the commits it makes.
 
 **Structured sessions** (`adapter`) run the agent on pipes instead of a PTY. Its stdout (NDJSON) goes through the adapter, which publishes normalized events: tool calls and results, permission denials, subagents as child sessions (`<sessionId>:<taskId>`, with `parentId`), plan windows and usage. `sessions.attach` streams the agent's stderr, and `sessions.input` returns -32013. The prompt must not start with `-`, because it is passed as an argument, and `model` must be a plain model id. For Claude Code, usage comes from the final `result.modelUsage`, which includes subagents, and its cost is recorded as reported. If the run ends without a result, the per-message usage is summed and the cost is estimated.
 

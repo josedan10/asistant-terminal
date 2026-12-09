@@ -19,9 +19,11 @@ import {
   useBoard,
   watchBoard,
 } from "./board.ts";
+import { CoauthorSettings } from "./CoauthorSettings.tsx";
 import { CommandBar } from "./CommandBar.tsx";
 import { CurrentDirectory } from "./CurrentDirectory.tsx";
 import { buildCommands } from "./commands.ts";
+import { loadCoauthor, saveCoauthor } from "./commitAttribution.ts";
 import { type Controls, tauriControls } from "./controls.ts";
 import { tauriDirectories, useDirectoryStatuses } from "./directoryStatus.ts";
 import { ended } from "./format.ts";
@@ -134,6 +136,7 @@ export function App({
   const [actionError, setActionError] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
   const [mouse, setMouse] = useState(() => loadInteraction().mouse);
+  const [coauthor, setCoauthor] = useState(() => loadCoauthor());
   const [pane, setPane] = useState(() => loadPane());
   const [zoom, setZoom] = useState(() => loadZoom());
   const [split, setSplit] = useState(() => loadSplit());
@@ -305,6 +308,13 @@ export function App({
           <p className="font-hud text-xs uppercase tracking-[0.15em] text-hud-dim">
             Keys: <span className="text-hud-cyan">{region}</span>
           </p>
+          <CoauthorSettings
+            coauthor={coauthor}
+            onChange={(on) => {
+              setCoauthor(on);
+              saveCoauthor(on);
+            }}
+          />
           <InteractionSettings
             mouse={mouse}
             onChange={(on) => {
@@ -356,6 +366,7 @@ export function App({
       {launching && (
         <Launcher
           api={launcher}
+          coauthor={coauthor}
           onClose={() => setLaunching(false)}
           onLaunched={(id) => {
             setLaunching(false);

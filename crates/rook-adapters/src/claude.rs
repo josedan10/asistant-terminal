@@ -42,6 +42,21 @@ pub fn argv(program: &str, prompt: &str, model: Option<&str>) -> Vec<String> {
     v
 }
 
+/// Claude Code's setting that leaves the `Co-Authored-By` trailer out of the commits it makes (the
+/// `attribution` key; `includeCoAuthoredBy` is the deprecated one).
+pub const NO_COMMIT_TRAILER: &str = r#"{"attribution":{"commit":""}}"#;
+
+/// The argv with the commit trailer left out when `coauthor` is false. The setting goes on the
+/// command line: Rook's isolation reads only project and local settings, and `--settings` still
+/// applies on top of them.
+pub fn with_commit_trailer(argv: &[String], coauthor: bool) -> Vec<String> {
+    let mut v = argv.to_vec();
+    if !coauthor {
+        v.extend(["--settings".to_string(), NO_COMMIT_TRAILER.to_string()]);
+    }
+    v
+}
+
 /// The MCP server Rook gives Claude Code so a permission prompt reaches the approvals inbox.
 pub const PERMISSION_SERVER: &str = "rook-permissions";
 /// The tool on that server Claude asks, as `--permission-prompt-tool` names it.
@@ -586,5 +601,23 @@ impl StreamParser for ClaudeParser {
         let summary = self.result_text.take();
         out.push(self.root(EventKind::Finished { summary }));
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_commit_trailer_setting_is_passed_only_when_switched_off() {
+        let argv = argv("claude", "fix it", Some("claude-sonnet-5-5"));
+        assert_eq!(with_commit_trailer(&argv, true), argv);
+
+        let off = with_commit_trailer(&argv, false);
+        assert_eq!(off[..argv.len()], argv[..]);
+        assert_eq!(off[argv.len()], "--settings");
+        let value: serde_json::Value = serde_json::from_str(&off[argv.len() + 1]).unwrap();
+        assert_eq!(value["attribution"]["commit"], "");
+        assert_eq!(off.len(), argv.len() + 2);
     }
 }

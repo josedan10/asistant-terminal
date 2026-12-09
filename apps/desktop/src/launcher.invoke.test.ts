@@ -68,6 +68,13 @@ describe("what the app sends to the daemon", () => {
     expect(invoke.mock.calls.map((c) => c[1].launch.images)).toEqual([["QUJD"], []]);
   });
 
+  it("tells the daemon whether to keep Claude Code's co-author trailer, on by default", async () => {
+    await tauriLauncher.launch({ ...input("claude"), coauthor: false });
+    await tauriLauncher.launch(input("claude"));
+    const flags = invoke.mock.calls.map((c) => c[1].launch.coauthor);
+    expect(flags).toEqual([false, true]);
+  });
+
   it("sends a reply to its own session", async () => {
     invoke.mockResolvedValue({ sessionId: "s1" });
     await tauriControls.reply("s1", "go on");

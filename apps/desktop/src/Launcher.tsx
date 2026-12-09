@@ -85,10 +85,13 @@ export function Launcher({
   api = tauriLauncher,
   onLaunched,
   onClose,
+  coauthor = true,
 }: {
   api?: LauncherApi;
   onLaunched: (sessionId: string) => void;
   onClose: () => void;
+  /** The "Co-author commits" setting. */
+  coauthor?: boolean;
 }) {
   const [input, setInput] = useState<LaunchInput>(() => ({
     adapter: "claude",
@@ -145,7 +148,7 @@ export function Launcher({
     setBusy(true);
     setError(null);
     try {
-      const r = await api.launch({ ...withImages, model: takesModel ? input.model : "" });
+      const r = await api.launch({ ...withImages, model: takesModel ? input.model : "", coauthor });
       saveDir(input.dir.trim());
       onLaunched(r.sessionId);
     } catch (err) {

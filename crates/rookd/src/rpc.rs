@@ -194,6 +194,9 @@ struct StartParams {
     /// the agent only reads, explains and suggests.
     #[serde(default)]
     assisted: bool,
+    /// Claude Code only. `false` keeps the `Co-Authored-By` trailer out of its commits; absent
+    /// or `true` leaves Claude Code's own choice.
+    coauthor: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -556,6 +559,7 @@ fn valid_model(m: &str) -> bool {
 fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
     let bad = |m: &str| Err(RpcError::new(INVALID_PARAMS, m));
     let prompt = p.prompt.clone();
+    let coauthor = p.coauthor.unwrap_or(true);
     let (agent, argv) = match (p.command, p.adapter) {
         (Some(_), Some(_)) => return bad("give either command or adapter, not both"),
         (None, None) => return bad("command or adapter is required"),
@@ -588,10 +592,12 @@ fn start_params(p: StartParams) -> Result<StartRequest, RpcError> {
             if p.model.as_deref().is_some_and(|m| !valid_model(m)) {
                 return bad("model must be an id like claude-sonnet-5-5");
             }
-            (
-                adapter.agent(),
-                adapter.argv(&prompt, p.model.as_deref(), p.sandbox),
-            )
+            let argv = adapter.argv(&prompt, p.model.as_deref(), p.sandbox);
+            let argv = match adapter {
+                Adapter::Claude => rook_adapters::claude::with_commit_trailer(&argv, coauthor),
+                Adapter::Codex | Adapter::Grok | Adapter::Antigravity => argv,
+            };
+            (adapter.agent(), argv)
         }
     };
     if p.assisted && !(p.conversation && p.adapter.is_some()) {
@@ -1398,5 +1404,38 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
             METHOD_NOT_FOUND,
             format!("unknown method {method}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(extra: serde_json::Value) -> StartRequest {
+        let mut v = serde_json::json!({
+            "adapter": "claude", "prompt": "fix it", "cwd": "/work", "task": "fix it",
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let p: StartParams = serde_json::from_value(v).unwrap();
+        start_params(p).unwrap()
+    }
+
+    #[test]
+    fn coauthor_false_switches_the_commit_trailer_off_for_claude_only() {
+        let on = request(serde_json::json!({}));
+        assert!(!on.argv.contains(&"--settings".to_string()));
+        assert!(
+            !request(serde_json::json!({ "coauthor": true }))
+                .argv
+                .contains(&"--settings".to_string())
+        );
+
+        let off = request(serde_json::json!({ "coauthor": false }));
+        assert!(off.argv.contains(&"--settings".to_string()));
+
+        let codex = request(serde_json::json!({ "adapter": "codex", "coauthor": false }));
+        assert!(!codex.argv.contains(&"--settings".to_string()));
     }
 }
