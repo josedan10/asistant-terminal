@@ -10,7 +10,7 @@ publish = false
 rust-version = "1.100"
 
 [workspace.dependencies]
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 anyhow = "=1.0.105"
 thiserror = "=2.0.21"
