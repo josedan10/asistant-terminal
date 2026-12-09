@@ -30,6 +30,10 @@ begin
                'it expires in five minutes');
   perform t.is((select count(*)::int from public.pairings), 1, 'the owner sees the pairing');
   perform t.is((select device_name from public.pairings), 'Work Mac', 'with the name given');
+  perform t.ok((select p.expires_at = p.created_at + interval '5 minutes'
+                  and p.expires_at = r.expires_at
+                from public.pairings p where p.id = r.pairing_id),
+               'the stored deadline is exactly five minutes after creation and matches the response');
   chash := encode(sha256(convert_to(r.code, 'UTF8')), 'hex');
 
   perform t.as_user(b);
@@ -74,6 +78,12 @@ begin
   perform t.as_service();
   perform t.throws(format('select public.redeem_pairing(%L, %L)', encode(sha256(convert_to(r.code, 'UTF8')), 'hex'), repeat('4c', 32)),
                    '28000', 'an expired code is refused');
+  perform t.as_super();
+  update public.pairings set expires_at = now() where id = r.pairing_id;
+  perform t.as_service();
+  perform t.throws(format('select public.redeem_pairing(%L, %L)', encode(sha256(convert_to(r.code, 'UTF8')), 'hex'), repeat('4c', 32)),
+                   '28000', 'a code is refused at its exact deadline');
+  perform t.is((select count(*)::int from public.devices), 1, 'unknown and expired codes create no devices');
 
   -- The same token hash cannot be used for two devices.
   perform t.as_user(a);
