@@ -55,6 +55,15 @@ describe("parseTeam", () => {
     expect(parseTeam(team)?.dropped).toEqual([]);
   });
 
+  it("preserves stage failure detail and defaults missing detail to null", () => {
+    const planner = team.stages[0];
+    const t = parseTeam({
+      ...team,
+      stages: [planner, { ...planner, role: "coder", state: "failed", detail: "Build failed" }],
+    });
+    expect(t?.stages.map((stage) => stage.detail)).toEqual([null, "Build failed"]);
+  });
+
   it("parses a list and skips what is not a team", () => {
     expect(parseTeams([team, 3, null]).map((t) => t.id)).toEqual(["t1"]);
     expect(parseTeams({})).toEqual([]);
