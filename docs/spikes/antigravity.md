@@ -32,6 +32,19 @@ role, initial_prompt}]`. It spawned a "research" subagent even for a one-line re
 `~/.gemini/antigravity/conversation_summaries.db` table `conversation_parents(conversation_id, parent_id)`
 records the tree.
 
+**A `subagent` step is `DONE` when the subagent is dispatched, not when it has finished** (seen 2026-12-08,
+about 0.4 s). In print mode the parent may then end its turn ("I'll share the findings once it reports back"):
+`agy` exits and cancels the subagent, and the run is a `SUCCESS` with a one-line response and no work done. A parent that
+waits sees a `system_message` step when the subagents report back (the recorded fixture). The `result` carries
+`denied_actions[{action, display_name}]`, such as the `Bash` command a subagent was refused. Rook shows a child as running
+until that `system_message`, stops it (with an error on the run) when the run ends first, and reports `denied_actions`.
+`init.permission_mode` reads `request-review` whatever `--mode` is; `--mode plan` with `--disable-slash-commands` prints
+`warning: --mode plan has no effect while slash command expansion is disabled`, but a run without that flag ended the same way.
+
+To see what `agy` really printed, start `rookd` with `ROOK_RAW_LOG=1`: each structured session's lines are copied to
+`<home>/raw-logs/<session id>.jsonl` (private to the user, 8 MiB at most). The lines are the whole transcript, so keep
+them out of the repository.
+
 ## Approvals
 
 **Security finding: the default print mode edited `NOTES.md` without asking.** Rook must always pass
