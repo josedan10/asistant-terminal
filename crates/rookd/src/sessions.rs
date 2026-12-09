@@ -1716,6 +1716,24 @@ impl Manager {
         lock(&self.sampler).sample(&[]);
     }
 
+    pub fn store(&self) -> &crate::store::Store {
+        self.bus.store()
+    }
+
+    /// The folders that sessions not yet ended work in (the worktree when there is one).
+    pub fn busy_dirs(&self) -> Vec<PathBuf> {
+        lock(&self.sessions)
+            .values()
+            .filter(|l| l.is_running())
+            .map(|l| {
+                l.request
+                    .worktree
+                    .clone()
+                    .unwrap_or_else(|| l.request.cwd.clone())
+            })
+            .collect()
+    }
+
     pub fn live(&self) -> Vec<LiveInfo> {
         let mut v: Vec<LiveInfo> = lock(&self.sessions)
             .values()

@@ -352,6 +352,13 @@ struct WorktreeCreateParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorktreeSweepParams {
+    /// Clear what is at least this old; the timer's six hours when absent. 0 clears everything idle.
+    max_age_secs: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorktreeRemoveParams {
     id: String,
     #[serde(default)]
@@ -1281,6 +1288,13 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?
                 .map_err(worktree_error)?;
             Ok(json!({ "ok": true }))
+        }
+        "worktrees.sweep" => {
+            let WorktreeSweepParams { max_age_secs } = params(p)?;
+            worktrees(ctx)?;
+            let age = max_age_secs.map_or(crate::cleanup::MAX_AGE, std::time::Duration::from_secs);
+            let report = crate::cleanup::run(&ctx.sessions, age).await;
+            Ok(serde_json::to_value(report).unwrap_or_default())
         }
         "sessions.restart" => {
             let SessionParams { session_id } = params(p)?;

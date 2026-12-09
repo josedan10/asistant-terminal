@@ -68,6 +68,19 @@ pub struct DirectoryStatus {
     pub user: String,
 }
 
+/// What one cleanup pass did, by worktree id.
+#[derive(Serialize, Default, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Sweep {
+    pub removed: Vec<String>,
+    /// Old enough, but it has uncommitted changes, so it was left for the user to decide.
+    pub kept_dirty: Vec<String>,
+    /// Old enough, but a session still works in it.
+    pub in_use: Vec<String>,
+    /// Git refused to remove it; the next pass tries again.
+    pub failed: Vec<String>,
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum WorktreeError {
     #[error("{0} is not inside a git repository")]
@@ -481,6 +494,35 @@ impl Worktrees {
                 }
             })
             .collect()
+    }
+
+    /// Remove every worktree created more than `max_age` ago, except those a session in `busy`
+    /// works in and those with uncommitted changes (never forced: a timer must not throw work
+    /// away). Branches go only when merged, as in [`Self::remove`].
+    pub fn sweep(&self, max_age: std::time::Duration, busy: &[PathBuf]) -> Sweep {
+        let cutoff =
+            now_ms().saturating_sub(u64::try_from(max_age.as_millis()).unwrap_or(u64::MAX));
+        let old: Vec<Entry> = self
+            .lock()
+            .iter()
+            .filter(|e| e.created_at <= cutoff)
+            .cloned()
+            .collect();
+        let mut report = Sweep::default();
+        for entry in old {
+            if busy.iter().any(|b| b.starts_with(&entry.path)) {
+                report.in_use.push(entry.id);
+                continue;
+            }
+            match self.remove(&entry.id, false) {
+                Ok(()) => report.removed.push(entry.id),
+                Err(WorktreeError::Dirty(_)) => report.kept_dirty.push(entry.id),
+                // Removed by someone else between the read and now.
+                Err(WorktreeError::Unknown(_)) => {}
+                Err(_) => report.failed.push(entry.id),
+            }
+        }
+        report
     }
 
     /// Remove a worktree. Uncommitted changes need `force`. Its branch is deleted only when it

@@ -290,3 +290,49 @@ fn a_repository_without_commits_shows_everything_as_added() {
     assert_eq!(c.base, None);
     assert!(c.patch.contains("+x\n"));
 }
+
+#[test]
+fn a_sweep_removes_old_clean_worktrees_and_keeps_young_ones() {
+    let e = env();
+    let a = e.wt.create(&e.repo, None).unwrap();
+    let young = e.wt.sweep(std::time::Duration::from_secs(6 * 60 * 60), &[]);
+    assert_eq!(young, Default::default(), "nothing is six hours old yet");
+    assert!(a.path.exists());
+
+    let swept = e.wt.sweep(std::time::Duration::ZERO, &[]);
+    assert_eq!(swept.removed, vec![a.id.clone()]);
+    assert!(!a.path.exists());
+    assert!(e.wt.list().is_empty());
+}
+
+#[test]
+fn a_sweep_never_throws_away_uncommitted_work_or_a_folder_in_use() {
+    let e = env();
+    let dirty = e.wt.create(&e.repo, None).unwrap();
+    std::fs::write(dirty.path.join("scratch.txt"), "x").unwrap();
+    let busy = e.wt.create(&e.repo, None).unwrap();
+    let clean = e.wt.create(&e.repo, None).unwrap();
+
+    // A session working in a subfolder still holds the whole worktree.
+    let inside = busy.path.join("src");
+    let swept = e.wt.sweep(std::time::Duration::ZERO, &[inside]);
+    assert_eq!(swept.removed, vec![clean.id.clone()]);
+    assert_eq!(swept.kept_dirty, vec![dirty.id.clone()]);
+    assert_eq!(swept.in_use, vec![busy.id.clone()]);
+    assert!(dirty.path.join("scratch.txt").is_file());
+    assert!(busy.path.exists());
+    assert!(!clean.path.exists());
+}
+
+#[test]
+fn a_sweep_keeps_the_branch_with_unmerged_commits() {
+    let e = env();
+    let entry = e.wt.create(&e.repo, None).unwrap();
+    std::fs::write(entry.path.join("b.txt"), "two\n").unwrap();
+    git(&entry.path, &["add", "."]);
+    git(&entry.path, &["commit", "-q", "-m", "work"]);
+    let swept = e.wt.sweep(std::time::Duration::ZERO, &[]);
+    assert_eq!(swept.removed, vec![entry.id.clone()]);
+    assert!(!entry.path.exists());
+    assert!(!git(&e.repo, &["branch", "--list", &entry.branch]).is_empty());
+}
