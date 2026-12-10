@@ -129,7 +129,9 @@ export const tauriLauncher: LauncherApi = {
         conversation: true,
         assisted: input.assisted,
         images: (input.images ?? []).map((i) => base64Of(i.dataUrl)),
-        coauthor: input.coauthor ?? true,
+        // Sent only when switched off: on is the daemon's default, and a daemon built before the
+        // setting refuses the field.
+        coauthor: input.coauthor === false ? false : null,
       },
     });
     if (typeof r?.sessionId !== "string") throw new Error("the daemon did not return a session id");

@@ -16,7 +16,9 @@ use rookd::profiles::Profiles;
 use rookd::routing::{Role, RolesConfig};
 use rookd::sessions::Manager;
 use rookd::store::Store;
-use rookd::teams::{PlannedBy, RolesSource, StageState, Team, TeamRequest, TeamStatus, Teams};
+use rookd::teams::{
+    PlannedBy, RoleChoice, RolesSource, StageState, Team, TeamRequest, TeamStatus, Teams,
+};
 use rookd::worktrees::Worktrees;
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -160,6 +162,7 @@ fn request(e: &Env) -> TeamRequest {
         tags: vec![],
         complexity: None,
         profile: None,
+        choices: Vec::new(),
     }
 }
 
@@ -902,8 +905,13 @@ async fn a_message_while_the_team_works_is_planned_before_the_next_step() {
     let calls = calls(&e);
     let orchestrator = &calls[2];
     assert!(orchestrator.contains("You are the orchestrator"));
-    assert!(orchestrator.contains("Goal:\nuse a bigint"));
-    assert!(orchestrator.contains("Goal: add subtract"));
+    assert!(orchestrator.contains(
+        "Goal:\nadd subtract\n\nAdded by the person while the team worked:\nuse a bigint"
+    ));
+    assert!(orchestrator.contains("The work continues, so do not start over"));
+    // The stages of the new round keep the goal the team started with.
+    assert!(calls[4].contains("You are the coder") || calls[4].contains("You are the planner"));
+    assert!(calls[4].contains("Goal:\nadd subtract\n\nAdded by the person"));
     assert!(orchestrator.contains("It ended before every step ran: a person sent a new message."));
     assert!(orchestrator.contains("Not done yet:\n- the coder: write it"));
 }
@@ -1535,4 +1543,115 @@ async fn a_team_that_was_working_is_read_back_stopped() {
 
     first.stop(&started.id).await.unwrap();
     settled(&first, &started.id).await;
+}
+
+// The person picks who takes a role when the team starts. The pick is used instead of the routed
+// one, and a later round keeps it; clearing it goes back to routing. A pick no agent can run
+// refuses the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_chosen_at_the_start_holds_for_later_rounds() {
+    let e = env();
+    orchestrating_claude(
+        &e,
+        r#"{"steps":[{"role":"coder","task":"write subtract"}]}"#,
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
+    );
+    let t = teams(&e, roles("codex"));
+    let mut bad = request(&e);
+    bad.choices = vec![RoleChoice {
+        role: Role::Coder,
+        agent: "cursor".into(),
+        model: None,
+    }];
+    assert!(t.start(bad).await.is_err());
+    assert!(t.list().is_empty());
+
+    let mut chosen = request(&e);
+    chosen.choices = vec![
+        RoleChoice {
+            role: Role::Orchestrator,
+            agent: "claude".into(),
+            model: Some("claude-opus-5-5".into()),
+        },
+        RoleChoice {
+            role: Role::Coder,
+            agent: "claude".into(),
+            model: Some("claude-opus-5-5".into()),
+        },
+    ];
+    let id = t.start(chosen).await.unwrap().id;
+    let first = settled(&t, &id).await;
+    assert_eq!(first.status, TeamStatus::Done, "{first:?}");
+    t.follow_up(&id, "and negatives".into()).await.unwrap();
+    let second = settled(&t, &id).await;
+    assert_eq!(second.status, TeamStatus::Done, "{second:?}");
+    let ran: Vec<(Role, Option<&str>)> = second
+        .stages
+        .iter()
+        .map(|s| (s.role, s.model.as_deref()))
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            (Role::Orchestrator, Some("claude-opus-5-5")),
+            (Role::Coder, Some("claude-opus-5-5"))
+        ]
+        .repeat(2)
+    );
+}
+
+// A message arrives while the coder runs and the orchestrator then cannot plan: the coder takes
+// the new work and the testing already planned still runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_orchestrator_cannot_plan_keeps_the_pending_steps() {
+    let e = env();
+    let plan = e.root.join("plan.jsonl");
+    std::fs::write(
+        &plan,
+        format!(
+            "{}\n",
+            serde_json::json!({ "type": "result", "subtype": "success", "is_error": false,
+                "result": r#"{"steps":[{"role":"coder","task":"write subtract"},{"role":"tester","task":"test it"}]}"# })
+        ),
+    )
+    .unwrap();
+    let release = e.root.join("release-coder");
+    fake(
+        &e.bin,
+        "claude",
+        &format!(
+            r#"case "$*" in
+  *'You are the orchestrator'*'negatives'*) exit 1 ;;
+  *'You are the orchestrator'*) cat '{plan}' ;;
+  *'You are the coder'*'write subtract'*) while [ ! -f '{release}' ]; do sleep 0.05; done; cat '{fx}' ;;
+  *) cat '{fx}' ;;
+esac"#,
+            plan = plan.display(),
+            release = release.display(),
+            fx = fixture("claude", "basic-tool-call"),
+        ),
+    );
+    let t = teams(&e, roles("codex"));
+    let id = t.start(request(&e)).await.unwrap().id;
+    wait_until(&t, &id, |t| {
+        t.stages
+            .iter()
+            .any(|s| s.role == Role::Coder && s.session_id.is_some())
+    });
+    t.follow_up(&id, "negatives".into()).await.unwrap();
+    std::fs::write(&release, "").unwrap();
+    let done = wait_until(&t, &id, |t| {
+        t.status != TeamStatus::Running && t.stages.iter().any(|s| s.round == 1)
+    });
+    let ran: Vec<Role> = done
+        .stages
+        .iter()
+        .filter(|s| s.round == 1)
+        .map(|s| s.role)
+        .collect();
+    assert_eq!(ran, vec![Role::Orchestrator, Role::Coder, Role::Tester]);
+    assert!(
+        done.plan_note.as_deref().unwrap().contains("pending steps"),
+        "{done:?}"
+    );
 }

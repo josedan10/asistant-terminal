@@ -68,11 +68,12 @@ describe("what the app sends to the daemon", () => {
     expect(invoke.mock.calls.map((c) => c[1].launch.images)).toEqual([["QUJD"], []]);
   });
 
-  it("tells the daemon whether to keep Claude Code's co-author trailer, on by default", async () => {
+  it("names the co-author trailer only to switch it off", async () => {
     await tauriLauncher.launch({ ...input("claude"), coauthor: false });
     await tauriLauncher.launch(input("claude"));
     const flags = invoke.mock.calls.map((c) => c[1].launch.coauthor);
-    expect(flags).toEqual([false, true]);
+    // A daemon built before the setting refuses the field, so the default is not sent.
+    expect(flags).toEqual([false, null]);
   });
 
   it("sends a reply to its own session", async () => {

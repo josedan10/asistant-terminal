@@ -16,6 +16,19 @@ export type PlannedBy = "pending" | "orchestrator" | "every";
 /** Agents a stage can run on today (the ones with a structured adapter). */
 export const STAGE_AGENTS = ["claude", "codex", "grok", "antigravity"] as const;
 
+/** Every role a person can choose an agent and model for, in the order they run. */
+export const TEAM_ROLES = ["orchestrator", ...STAGE_ROLES] as const;
+
+/** Who a person chose for a role, over the routed candidate. */
+export interface RoleChoice {
+  role: TeamRole;
+  agent: (typeof STAGE_AGENTS)[number];
+  model: string | null;
+}
+
+/** Who each role would go to right now, when nothing is chosen. */
+export type RoutedPlan = Partial<Record<TeamRole, { agent: string; model: string | null }>>;
+
 export interface RoleLine {
   role: StageRole;
   agent: string | null;
@@ -176,7 +189,10 @@ export function graphNodes(team: Team): GraphNode[] {
 
 export interface TeamsApi {
   list(): Promise<Team[]>;
-  start(goal: string, cwd: string): Promise<Team>;
+  /** The routed candidate of each role, to show what "default" means. Starts nothing. */
+  plan(): Promise<RoutedPlan>;
+  /** `roles` are the ones the person chose; the others are routed. */
+  start(goal: string, cwd: string, roles: RoleChoice[]): Promise<Team>;
   /** Choose who takes a role (`agent: null` goes back to the routed choice). */
   setRole(
     teamId: string,
@@ -284,6 +300,49 @@ export function parseTeams(raw: unknown): Team[] {
     : [];
 }
 
+/** `teams.plan` reply -> the first pick of each role; anything malformed is left out. */
+export function parsePlan(raw: unknown): RoutedPlan {
+  const out: RoutedPlan = {};
+  if (!isObj(raw) || !isObj(raw.roles)) return out;
+  for (const role of TEAM_ROLES) {
+    const assignment = raw.roles[role];
+    const pick = isObj(assignment) && Array.isArray(assignment.picks) ? assignment.picks[0] : null;
+    if (isObj(pick) && typeof pick.agent === "string") {
+      out[role] = { agent: pick.agent, model: typeof pick.model === "string" ? pick.model : null };
+    }
+  }
+  return out;
+}
+
+const CHOICES_KEY = "rook.teams.roles";
+
+/** The roles chosen for the last team, which the next one starts from. */
+export function loadChoices(storage: Pick<Storage, "getItem"> = localStorage): RoleChoice[] {
+  try {
+    const raw: unknown = JSON.parse(storage.getItem(CHOICES_KEY) ?? "[]");
+    if (!Array.isArray(raw)) return [];
+    return TEAM_ROLES.flatMap((role) => {
+      const c: unknown = raw.find((x) => isObj(x) && x.role === role);
+      const agent = isObj(c) ? STAGE_AGENTS.find((a) => a === c.agent) : undefined;
+      if (!isObj(c) || !agent) return [];
+      return [{ role, agent, model: typeof c.model === "string" ? c.model : null }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function saveChoices(
+  choices: RoleChoice[],
+  storage: Pick<Storage, "setItem"> = localStorage,
+): void {
+  try {
+    storage.setItem(CHOICES_KEY, JSON.stringify(choices));
+  } catch {
+    /* remembered choices are a convenience only */
+  }
+}
+
 function teamOrThrow(raw: unknown): Team {
   const team = parseTeam(raw);
   if (!team) throw new Error("the daemon did not return a team");
@@ -294,8 +353,11 @@ export const tauriTeams: TeamsApi = {
   async list() {
     return parseTeams(await invoke("teams_list"));
   },
-  async start(goal, cwd) {
-    return teamOrThrow(await invoke("teams_start", { goal, cwd }));
+  async plan() {
+    return parsePlan(await invoke("teams_plan"));
+  },
+  async start(goal, cwd, roles) {
+    return teamOrThrow(await invoke("teams_start", { goal, cwd, roles }));
   },
   async setRole(teamId, role, agent, model) {
     return teamOrThrow(await invoke("teams_set_role", { teamId, role, agent, model }));

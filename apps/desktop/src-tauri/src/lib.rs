@@ -301,14 +301,30 @@ async fn teams_list() -> Result<serde_json::Value, String> {
     oneshot("teams.list", serde_json::Value::Null).await
 }
 
+/// How a team's roles would be routed right now (`teams.plan`). Nothing is started.
+#[tauri::command]
+async fn teams_plan() -> Result<serde_json::Value, String> {
+    oneshot("teams.plan", serde_json::json!({})).await
+}
+
+/// `teams.start` params. `roles` (who the person chose) is left out when there are none.
+fn team_start_params(goal: &str, cwd: &str, roles: Vec<serde_json::Value>) -> serde_json::Value {
+    let mut params = serde_json::json!({ "goal": goal, "cwd": cwd });
+    if !roles.is_empty() {
+        params["roles"] = roles.into();
+    }
+    params
+}
+
 /// Start a team on a goal in a git repository (`teams.start`).
 #[tauri::command]
-async fn teams_start(goal: String, cwd: String) -> Result<serde_json::Value, String> {
-    oneshot(
-        "teams.start",
-        serde_json::json!({ "goal": goal, "cwd": cwd }),
-    )
-    .await
+async fn teams_start(
+    goal: String,
+    cwd: String,
+    roles: Option<Vec<serde_json::Value>>,
+) -> Result<serde_json::Value, String> {
+    let params = team_start_params(&goal, &cwd, roles.unwrap_or_default());
+    oneshot("teams.start", params).await
 }
 
 /// Choose who takes a stage role of a team; `agent: null` goes back to the routed choice.
@@ -678,6 +694,7 @@ pub fn run() {
             session_changes,
             session_clear_shared,
             teams_list,
+            teams_plan,
             teams_start,
             teams_set_role,
             teams_stop,
@@ -694,4 +711,16 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rook");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_team_start_names_roles_only_when_the_person_chose_some() {
+        let none = super::team_start_params("g", "/repo", Vec::new());
+        assert_eq!(none, serde_json::json!({ "goal": "g", "cwd": "/repo" }));
+        let role = serde_json::json!({ "role": "coder", "agent": "codex", "model": null });
+        let some = super::team_start_params("g", "/repo", vec![role.clone()]);
+        assert_eq!(some["roles"], serde_json::json!([role]));
+    }
 }

@@ -26,7 +26,7 @@ use crate::routing::{Complexity, Role};
 use crate::sessions::{Adapter, Attach, Manager, RefreshError, SessionError, StartRequest};
 use crate::store::Scope;
 use crate::sync::service::{SyncError, SyncService};
-use crate::teams::{TeamError, TeamRequest, Teams};
+use crate::teams::{RoleChoice, TeamError, TeamRequest, Teams};
 use crate::worktrees::WorktreeError;
 
 pub const PARSE_ERROR: i64 = -32700;
@@ -254,6 +254,9 @@ struct TeamStartParams {
     tags: Vec<String>,
     complexity: Option<Complexity>,
     profile: Option<String>,
+    /// Roles the person chose an agent and model for.
+    #[serde(default)]
+    roles: Vec<RoleChoice>,
 }
 
 #[derive(Deserialize)]
@@ -966,6 +969,7 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                 tags,
                 complexity,
                 profile,
+                roles,
             } = params(p)?;
             check_goal(&goal)?;
             if !cwd.is_absolute() {
@@ -982,6 +986,7 @@ async fn call(ctx: &Ctx, conn: &mut ConnState, method: &str, p: Value) -> Result
                     tags,
                     complexity,
                     profile,
+                    choices: roles,
                 })
                 .await
                 .map_err(team_error)?;
@@ -1420,6 +1425,26 @@ mod tests {
             .extend(extra.as_object().unwrap().clone());
         let p: StartParams = serde_json::from_value(v).unwrap();
         start_params(p).unwrap()
+    }
+
+    #[test]
+    fn a_team_start_takes_the_chosen_roles_and_refuses_unknown_fields_in_them() {
+        let parse = |roles: serde_json::Value| {
+            serde_json::from_value::<TeamStartParams>(serde_json::json!({
+                "goal": "g", "cwd": "/repo", "roles": roles,
+            }))
+        };
+        let p = parse(serde_json::json!([{ "role": "coder", "agent": "codex", "model": null }]))
+            .unwrap();
+        assert_eq!(p.roles.len(), 1);
+        assert_eq!(p.roles[0].agent, "codex");
+        assert!(
+            parse(serde_json::json!([{ "role": "coder", "agent": "codex", "argv": [] }])).is_err()
+        );
+        assert!(parse(serde_json::json!([{ "role": "pilot", "agent": "codex" }])).is_err());
+        let none: TeamStartParams =
+            serde_json::from_value(serde_json::json!({ "goal": "g", "cwd": "/repo" })).unwrap();
+        assert!(none.roles.is_empty());
     }
 
     #[test]

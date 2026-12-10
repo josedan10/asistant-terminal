@@ -201,6 +201,7 @@ Progress: **10A done** (backend): role routing per task (profiles from `config/a
 - Review loop: every stage is told the roles and its own files, goal and duties before it starts; reviewer comments send the work back to the same agents (coder, tester, reviewer) until none is open
 - Leaner teams: the orchestrator picks the smallest set of roles; a plan it cannot make runs the coder alone instead of every stage; the planner's files, change and check reach the coder whole, and each reviewer is capped on its own
 - Planner trims the round: its `NEXT:` line drops the later steps its research shows have nothing to do (a docs-only goal runs no tester or reviewer); a message mid-run puts a coder before a tester and reviewer still to come; the desktop shows a team as one conversation, with the message to the orchestrator under it
+- Team setup and continuity: choose the folder and each role's agent and model when starting a team (remembered for the next one, kept across rounds); a message mid-run refines the flow, keeping the goal, the finished work and the pending steps
 - Break one goal into subtasks across agents (rules first, model-assisted later); writes child tasks into the backlog
 - Routing by task type, cost, remaining plan capacity and agent availability; user override always available
 - Cross-agent progress roll-up on board and mobile

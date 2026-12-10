@@ -55,6 +55,7 @@ function api(
 ): TeamsApi & Record<keyof TeamsApi, ReturnType<typeof vi.fn>> {
   return {
     list: vi.fn(async () => teams),
+    plan: vi.fn(async () => ({ coder: { agent: "claude", model: "claude-sonnet-5-5" } })),
     start: vi.fn(async (goal: string) => team({ id: "t2", goal, status: "running" })),
     setRole: vi.fn(async (id: string, role: string, agent: string | null) =>
       team({
@@ -88,7 +89,10 @@ const page: Page = {
 };
 
 describe("TeamsPanel", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+  });
 
   it("draws every role as a node, and several reviewers side by side", async () => {
     const t = team({
@@ -266,7 +270,7 @@ describe("TeamsPanel", () => {
     render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} zoom={1} />);
     fireEvent.change(screen.getByLabelText("team goal"), { target: { value: "  add subtract " } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start team" })));
-    expect(a.start).toHaveBeenCalledWith("add subtract", "/repo");
+    expect(a.start).toHaveBeenCalledWith("add subtract", "/repo", []);
     expect(await screen.findByLabelText("team t2")).toBeTruthy();
   });
 
@@ -274,7 +278,7 @@ describe("TeamsPanel", () => {
     const a = api();
     render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
     const box = await screen.findByLabelText("message to team");
-    expect(screen.getByText(/replans before the next step/)).toBeTruthy();
+    expect(screen.getByText(/adds this to the plan before the next step/)).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "team conversation" }).contains(box)).toBe(
       true,
     );
@@ -301,7 +305,9 @@ describe("TeamsPanel", () => {
     fireEvent.change(box, { target: { value: "open the pull request" } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send to team" })));
     expect(a.followUp).toHaveBeenCalledWith("t1", "open the pull request");
-    await waitFor(() => expect(screen.getByText(/replans before the next step/)).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText(/adds this to the plan before the next step/)).toBeTruthy(),
+    );
     expect(screen.queryByLabelText("queued messages")).toBeNull();
   });
 
@@ -340,6 +346,7 @@ describe("TeamsPanel", () => {
     expect(a.start).toHaveBeenCalledWith(
       "match this design\n\nRead these image files:\n- /repo/.rook/attachments/a.png",
       "/repo",
+      [],
     );
     expect(screen.queryByAltText("shot.png")).toBeNull();
   });
@@ -387,6 +394,66 @@ describe("TeamsPanel", () => {
     render(<TeamsPanel cwd="" api={api([])} launcher={launcher} every={60_000} />);
     expect(screen.getByRole("button", { name: "Start team" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByText("Choose a project directory first.")).toBeTruthy();
+  });
+
+  it("starts in the folder picked, which need not be the current project", async () => {
+    const a = api([]);
+    const pickFolder = vi.fn(async () => "/other");
+    render(
+      <TeamsPanel cwd="/repo" api={a} launcher={{ ...launcher, pickFolder }} every={60_000} />,
+    );
+    const folder = screen.getByLabelText<HTMLInputElement>("Folder");
+    expect(folder.value).toBe("/repo");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Browse…" })));
+    expect(pickFolder).toHaveBeenCalledWith("/repo");
+    expect(folder.value).toBe("/other");
+    expect(screen.getByText("Works in /other on its own branch.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("team goal"), { target: { value: "go" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start team" })));
+    expect(a.start).toHaveBeenCalledWith("go", "/other", []);
+  });
+
+  it("takes a typed folder when there is no current project", async () => {
+    const a = api([]);
+    render(<TeamsPanel cwd="" api={a} launcher={launcher} every={60_000} />);
+    fireEvent.change(screen.getByLabelText("Folder"), { target: { value: " /typed " } });
+    fireEvent.change(screen.getByLabelText("team goal"), { target: { value: "go" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start team" })));
+    expect(a.start).toHaveBeenCalledWith("go", "/typed", []);
+  });
+
+  it("starts with the agents and models chosen, and remembers them", async () => {
+    const a = api([]);
+    const view = render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "Agents and models" })),
+    );
+    expect(
+      screen.getByRole("option", { name: "Default: claude · claude-sonnet-5-5" }),
+    ).toBeTruthy();
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("coder agent"), { target: { value: "claude" } });
+    });
+    fireEvent.change(screen.getByLabelText("coder model"), {
+      target: { value: "claude-opus-5-5" },
+    });
+    // Grok picks its own model, so none is offered.
+    fireEvent.change(screen.getByLabelText("tester agent"), { target: { value: "grok" } });
+    expect(screen.queryByLabelText("tester model")).toBeNull();
+    fireEvent.change(screen.getByLabelText("team goal"), { target: { value: "go" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start team" })));
+    const chosen = [
+      { role: "coder", agent: "claude", model: "claude-opus-5-5" },
+      { role: "tester", agent: "grok", model: null },
+    ];
+    expect(a.start).toHaveBeenCalledWith("go", "/repo", chosen);
+
+    view.unmount();
+    render(<TeamsPanel cwd="/repo" api={a} launcher={launcher} every={60_000} />);
+    fireEvent.click(screen.getByRole("button", { name: "Agents and models (2 chosen)" }));
+    expect(screen.getByLabelText<HTMLSelectElement>("coder agent").value).toBe("claude");
+    fireEvent.click(screen.getByRole("button", { name: "Use the defaults" }));
+    expect(screen.getByLabelText<HTMLSelectElement>("coder agent").value).toBe("");
   });
 
   it("switches the agent and model of a role that has not started", async () => {

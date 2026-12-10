@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { parseTeam, parseTeams, type Team, teamSessionIds, teamSummary } from "./teams.ts";
+import {
+  loadChoices,
+  parsePlan,
+  parseTeam,
+  parseTeams,
+  saveChoices,
+  type Team,
+  teamSessionIds,
+  teamSummary,
+} from "./teams.ts";
 
 const team = {
   id: "t1",
@@ -89,5 +98,39 @@ describe("teamSessionIds and teamSummary", () => {
   it("names the running stages, else counts the stages", () => {
     expect(teamSummary(parsed)).toBe("3 stages · coder running");
     expect(teamSummary({ ...parsed, stages: parsed.stages.slice(0, 1) })).toBe("1 stage");
+  });
+});
+
+describe("choosing who takes a role", () => {
+  it("reads the first pick of each role from a plan and drops what is malformed", () => {
+    const raw = {
+      roles: {
+        orchestrator: { picks: [{ agent: "claude", model: null }] },
+        coder: { picks: [{ agent: "codex", model: "gpt" }, { agent: "claude" }] },
+        tester: { picks: [] },
+        reviewer: "nope",
+      },
+    };
+    expect(parsePlan(raw)).toEqual({
+      orchestrator: { agent: "claude", model: null },
+      coder: { agent: "codex", model: "gpt" },
+    });
+    expect(parsePlan(null)).toEqual({});
+  });
+
+  it("keeps the choices for the next team and ignores stored junk", () => {
+    let stored = "";
+    const storage = {
+      getItem: () => stored,
+      setItem: (_: string, v: string) => {
+        stored = v;
+      },
+    };
+    saveChoices([{ role: "coder", agent: "codex", model: null }], storage);
+    expect(loadChoices(storage)).toEqual([{ role: "coder", agent: "codex", model: null }]);
+    stored = JSON.stringify([{ role: "coder", agent: "cursor" }, { role: "pilot" }, 3]);
+    expect(loadChoices(storage)).toEqual([]);
+    stored = "not json";
+    expect(loadChoices(storage)).toEqual([]);
   });
 });
