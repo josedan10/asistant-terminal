@@ -28,6 +28,9 @@
 //! orchestrator plans a new round with the message and what is left of the current one, so it can
 //! keep, change or drop the steps not done yet. Every round runs in the same worktree.
 //!
+//! A person can choose who takes any role, when the team starts or before the role's stage does.
+//! A choice holds for later rounds too, until it is cleared.
+//!
 //! A team's state is saved to the store as it changes. After a daemon restart the teams are read
 //! back (see [`Teams::restore`]): the whole flow stays readable, and a team that was working is
 //! stopped (its run ended with the daemon) and can take a new message. The stage sessions stay in
@@ -200,11 +203,25 @@ pub struct Team {
     pub created_at: u64,
 }
 
-/// What is stored for a team: its state, and the routing tags a follow-up is routed with.
+/// Who a person chose for a role, over the routed candidate.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoleChoice {
+    pub role: Role,
+    pub agent: String,
+    pub model: Option<String>,
+}
+
+type Choices = BTreeMap<Role, RoleChoice>;
+
+/// What is stored for a team: its state, the routing tags a follow-up is routed with, and the
+/// roles a person chose.
 #[derive(Serialize, Deserialize)]
 struct Saved {
     team: Team,
     tags: Vec<String>,
+    #[serde(default)]
+    choices: Vec<RoleChoice>,
 }
 
 /// What a person asks for when starting a team.
@@ -215,6 +232,8 @@ pub struct TeamRequest {
     pub tags: Vec<String>,
     pub complexity: Option<Complexity>,
     pub profile: Option<String>,
+    /// Roles the person chose an agent and model for; the others are routed.
+    pub choices: Vec<RoleChoice>,
 }
 
 /// One team's shared state. The driver task and the control calls both touch it.
@@ -226,6 +245,8 @@ struct Run {
     profile: String,
     /// The plan as it was routed at the start of the round, so clearing a choice can restore it.
     routed: Mutex<Vec<RoleLine>>,
+    /// The roles a person chose, applied over the routed plan in every round.
+    choices: Mutex<Choices>,
     /// Roles whose stage has started this round. Taken under the team lock, so a choice cannot
     /// land after it.
     claimed: Mutex<BTreeSet<Role>>,
@@ -624,6 +645,71 @@ fn valid_model(m: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-[]".contains(c))
 }
 
+/// Whether a chosen agent can run a stage, and its model is one it accepts.
+fn check_choice(agent: &str, model: Option<&str>) -> Result<(), TeamError> {
+    let adapter = adapter_for(agent).map_err(TeamError::Invalid)?;
+    if let Some(m) = model {
+        if !adapter.takes_model() {
+            return Err(TeamError::Invalid(format!("{agent} picks its own model")));
+        }
+        if !valid_model(m) {
+            return Err(TeamError::Invalid(
+                "model must be an id like claude-sonnet-5-5".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The choices of a start request, checked: each role once, on an agent that can run it.
+fn checked_choices(choices: Vec<RoleChoice>) -> Result<Choices, TeamError> {
+    let mut out = Choices::new();
+    for c in choices {
+        check_choice(&c.agent, c.model.as_deref())?;
+        let role = c.role;
+        if out.insert(role, c).is_some() {
+            return Err(TeamError::Invalid(format!(
+                "the {} is chosen twice",
+                role.name()
+            )));
+        }
+    }
+    Ok(out)
+}
+
+fn chosen_line(c: &RoleChoice) -> RoleLine {
+    RoleLine {
+        role: c.role,
+        agent: Some(c.agent.clone()),
+        model: c.model.clone(),
+        source: RoleSource::Chosen,
+        reason: None,
+    }
+}
+
+/// The routed plan with the person's choices in place of the stage roles they cover.
+fn with_choices(mut lines: Vec<RoleLine>, choices: &Choices) -> Vec<RoleLine> {
+    for c in choices.values().filter(|c| STAGES.contains(&c.role)) {
+        lines.retain(|l| l.role != c.role);
+        lines.push(chosen_line(c));
+    }
+    lines.sort_by_key(|l| l.role);
+    lines
+}
+
+/// Who plans a round: the person's choice, else what routing picked.
+fn orchestrator_for(resolution: &Resolution, choices: &Choices) -> Result<Candidate, String> {
+    match choices.get(&Role::Orchestrator) {
+        Some(c) => Ok(Candidate {
+            agent: c.agent.clone(),
+            model: c.model.clone(),
+            effort: None,
+            for_tags: None,
+        }),
+        None => orchestrator_of(resolution),
+    }
+}
+
 /// How one stage's session is started: the agent's own command, in the worktree, with the role's
 /// sandbox (Codex only; Claude's tools follow its permission settings).
 pub fn stage_request(
@@ -755,6 +841,8 @@ impl Teams {
         let tags = routing::routing_tags(&req.tags, req.complexity);
         let capacity = self.capacity().await?;
         let resolution = routing::resolve(&cfg, req.profile.as_deref(), &tags, &capacity)?;
+        // Checked before the worktree is made, so a refused start leaves nothing behind.
+        let choices = checked_choices(req.choices)?;
         let worktrees = self
             .sessions
             .worktrees()
@@ -780,7 +868,7 @@ impl Teams {
             detail: None,
             worktree: entry.path.clone(),
             stages: Vec::new(),
-            roles: routed.clone(),
+            roles: with_choices(routed.clone(), &choices),
             steps: Vec::new(),
             planned_by: PlannedBy::Pending,
             plan_note: None,
@@ -789,7 +877,9 @@ impl Teams {
             queued: Vec::new(),
             created_at: crate::sessions::now_ms(),
         };
+        let orchestrator = orchestrator_for(&resolution, &choices);
         let run = Arc::new(Run {
+            choices: Mutex::new(choices),
             team: Mutex::new(team.clone()),
             stop: AtomicBool::new(false),
             tags,
@@ -802,7 +892,7 @@ impl Teams {
         let plan = Plan {
             goal: req.goal,
             worktree: entry.path,
-            orchestrator: orchestrator_of(&resolution),
+            orchestrator,
             round: 0,
             earlier: None,
         };
@@ -859,7 +949,7 @@ impl Teams {
 
     /// Choose who takes a stage role: `agent` (and `model`) for it, or `None` to go back to the
     /// routed choice. Only a role whose stage has not started can change, and only while the team
-    /// runs or is waiting for a role.
+    /// runs or is waiting for a role. The choice holds for later rounds.
     pub fn set_role(
         &self,
         id: &str,
@@ -873,27 +963,15 @@ impl Teams {
                 "only the planner, coder, tester and reviewer have stages".into(),
             ));
         }
-        let lines: Vec<RoleLine> = match agent.as_deref() {
+        let choice = match agent {
             Some(agent) => {
-                let adapter = adapter_for(agent).map_err(TeamError::Invalid)?;
-                if let Some(m) = model.as_deref() {
-                    if !adapter.takes_model() {
-                        return Err(TeamError::Invalid(format!("{agent} picks its own model")));
-                    }
-                    if !valid_model(m) {
-                        return Err(TeamError::Invalid(
-                            "model must be an id like claude-sonnet-5-5".into(),
-                        ));
-                    }
-                }
-                vec![RoleLine {
-                    role,
-                    agent: Some(agent.to_string()),
-                    model,
-                    source: RoleSource::Chosen,
-                    reason: None,
-                }]
+                check_choice(&agent, model.as_deref())?;
+                Some(RoleChoice { role, agent, model })
             }
+            None => None,
+        };
+        let lines: Vec<RoleLine> = match &choice {
+            Some(c) => vec![chosen_line(c)],
             None => locked(&run.routed)
                 .iter()
                 .filter(|l| l.role == role)
@@ -918,6 +996,10 @@ impl Teams {
                 role.name()
             )));
         }
+        match choice {
+            Some(c) => locked(&run.choices).insert(role, c),
+            None => locked(&run.choices).remove(&role),
+        };
         team.roles.retain(|l| l.role != role);
         team.roles.extend(lines);
         team.roles.sort_by_key(|l| l.role);
@@ -950,6 +1032,7 @@ impl Teams {
         let saved = Saved {
             team: locked(&run.team).clone(),
             tags: run.tags.clone(),
+            choices: locked(&run.choices).values().cloned().collect(),
         };
         let Ok(json) = serde_json::to_string(&saved) else {
             return;
@@ -982,7 +1065,12 @@ impl Teams {
         };
         let mut n = 0;
         for json in rows {
-            let Ok(Saved { mut team, tags }) = serde_json::from_str::<Saved>(&json) else {
+            let Ok(Saved {
+                mut team,
+                tags,
+                choices,
+            }) = serde_json::from_str::<Saved>(&json)
+            else {
                 continue;
             };
             if !ended(team.status) {
@@ -999,6 +1087,7 @@ impl Teams {
                 tags,
                 profile: team.profile.clone(),
                 routed: Mutex::new(team.roles.clone()),
+                choices: Mutex::new(choices.into_iter().map(|c| (c.role, c)).collect()),
                 claimed: Mutex::new(BTreeSet::new()),
                 last: Mutex::new(None),
                 stop: AtomicBool::new(false),
@@ -1586,16 +1675,17 @@ fn ended(status: TeamStatus) -> bool {
 }
 
 /// Start the next round, under the team's lock: every queued message is its goal, the roles are
-/// routed again, and nothing of the last round's plan is left.
+/// routed again (the person's choices still apply), and nothing of the last round's plan is left.
 fn begin_round(run: &Run, team: &mut Team, resolution: &Resolution) -> Plan {
     let routed = plan_lines(resolution);
     let goal = std::mem::take(&mut team.queued).join("\n\n");
     locked(&run.claimed).clear();
+    let choices = locked(&run.choices).clone();
     *locked(&run.routed) = routed.clone();
     run.stop.store(false, Ordering::SeqCst);
     team.status = TeamStatus::Running;
     team.detail = None;
-    team.roles = routed;
+    team.roles = with_choices(routed, &choices);
     team.steps = Vec::new();
     team.planned_by = PlannedBy::Pending;
     team.plan_note = None;
@@ -1604,7 +1694,7 @@ fn begin_round(run: &Run, team: &mut Team, resolution: &Resolution) -> Plan {
     Plan {
         goal,
         worktree: team.worktree.clone(),
-        orchestrator: orchestrator_of(resolution),
+        orchestrator: orchestrator_for(resolution, &choices),
         round: team.follow_ups.len() as u32,
         earlier: locked(&run.last).clone(),
     }
@@ -2087,6 +2177,64 @@ mod tests {
             "{:?}",
             reviewer.argv
         );
+    }
+
+    #[test]
+    fn a_choice_replaces_the_routed_lines_of_its_role_only() {
+        let routed = |role, agent: &str| RoleLine {
+            role,
+            agent: Some(agent.into()),
+            model: None,
+            source: RoleSource::Routed,
+            reason: None,
+        };
+        let choices = checked_choices(vec![
+            RoleChoice {
+                role: Role::Reviewer,
+                agent: "claude".into(),
+                model: Some("claude-opus-5-5".into()),
+            },
+            // The orchestrator has no stage line.
+            RoleChoice {
+                role: Role::Orchestrator,
+                agent: "codex".into(),
+                model: None,
+            },
+        ])
+        .unwrap();
+        let lines = with_choices(
+            vec![
+                routed(Role::Coder, "claude"),
+                routed(Role::Reviewer, "codex"),
+                routed(Role::Reviewer, "grok"),
+            ],
+            &choices,
+        );
+        let got: Vec<(Role, &str, RoleSource)> = lines
+            .iter()
+            .map(|l| (l.role, l.agent.as_deref().unwrap(), l.source))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (Role::Coder, "claude", RoleSource::Routed),
+                (Role::Reviewer, "claude", RoleSource::Chosen),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_choice_that_cannot_run_is_refused() {
+        let choice = |agent: &str, model: Option<&str>| RoleChoice {
+            role: Role::Coder,
+            agent: agent.into(),
+            model: model.map(String::from),
+        };
+        let err = |c: Vec<RoleChoice>| checked_choices(c).unwrap_err().to_string();
+        assert!(err(vec![choice("cursor", None)]).contains("no structured adapter"));
+        assert!(err(vec![choice("grok", Some("grok-4"))]).contains("picks its own model"));
+        assert!(err(vec![choice("claude", Some("--yolo"))]).contains("model must be an id"));
+        assert!(err(vec![choice("claude", None), choice("codex", None)]).contains("chosen twice"));
     }
 
     #[test]

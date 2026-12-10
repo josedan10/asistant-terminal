@@ -16,7 +16,9 @@ use rookd::profiles::Profiles;
 use rookd::routing::{Role, RolesConfig};
 use rookd::sessions::Manager;
 use rookd::store::Store;
-use rookd::teams::{PlannedBy, RolesSource, StageState, Team, TeamRequest, TeamStatus, Teams};
+use rookd::teams::{
+    PlannedBy, RoleChoice, RolesSource, StageState, Team, TeamRequest, TeamStatus, Teams,
+};
 use rookd::worktrees::Worktrees;
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -160,6 +162,7 @@ fn request(e: &Env) -> TeamRequest {
         tags: vec![],
         complexity: None,
         profile: None,
+        choices: Vec::new(),
     }
 }
 
@@ -1535,4 +1538,59 @@ async fn a_team_that_was_working_is_read_back_stopped() {
 
     first.stop(&started.id).await.unwrap();
     settled(&first, &started.id).await;
+}
+
+// The person picks who takes a role when the team starts. The pick is used instead of the routed
+// one, and a later round keeps it; clearing it goes back to routing. A pick no agent can run
+// refuses the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_chosen_at_the_start_holds_for_later_rounds() {
+    let e = env();
+    orchestrating_claude(
+        &e,
+        r#"{"steps":[{"role":"coder","task":"write subtract"}]}"#,
+        &format!("cat '{}'", fixture("claude", "basic-tool-call")),
+    );
+    let t = teams(&e, roles("codex"));
+    let mut bad = request(&e);
+    bad.choices = vec![RoleChoice {
+        role: Role::Coder,
+        agent: "cursor".into(),
+        model: None,
+    }];
+    assert!(t.start(bad).await.is_err());
+    assert!(t.list().is_empty());
+
+    let mut chosen = request(&e);
+    chosen.choices = vec![
+        RoleChoice {
+            role: Role::Orchestrator,
+            agent: "claude".into(),
+            model: Some("claude-opus-5-5".into()),
+        },
+        RoleChoice {
+            role: Role::Coder,
+            agent: "claude".into(),
+            model: Some("claude-opus-5-5".into()),
+        },
+    ];
+    let id = t.start(chosen).await.unwrap().id;
+    let first = settled(&t, &id).await;
+    assert_eq!(first.status, TeamStatus::Done, "{first:?}");
+    t.follow_up(&id, "and negatives".into()).await.unwrap();
+    let second = settled(&t, &id).await;
+    assert_eq!(second.status, TeamStatus::Done, "{second:?}");
+    let ran: Vec<(Role, Option<&str>)> = second
+        .stages
+        .iter()
+        .map(|s| (s.role, s.model.as_deref()))
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            (Role::Orchestrator, Some("claude-opus-5-5")),
+            (Role::Coder, Some("claude-opus-5-5"))
+        ]
+        .repeat(2)
+    );
 }
