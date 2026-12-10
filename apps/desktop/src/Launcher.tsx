@@ -12,11 +12,9 @@ import {
   tauriLauncher,
   type Worktree,
 } from "./launcher.ts";
+import { ModelSelect } from "./ModelSelect.tsx";
 import { PromptImageChips } from "./PromptImageChips.tsx";
 import { usePromptImages } from "./promptImages.ts";
-
-/** The dropdown value that means "let me type an id". */
-const OTHER = "\u0000other";
 
 const field =
   "w-full rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-sm text-neutral-100";
@@ -106,7 +104,6 @@ export function Launcher({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [models, setModels] = useState<Models>(NO_MODELS);
-  const [typing, setTyping] = useState(false);
   useEffect(() => {
     let alive = true;
     api
@@ -120,9 +117,6 @@ export function Launcher({
   const set = <K extends keyof LaunchInput>(k: K, v: LaunchInput[K]) =>
     setInput((cur) => ({ ...cur, [k]: v }));
   const takesModel = ADAPTERS.find((a) => a.id === input.adapter)?.takesModel ?? false;
-  const choices = models[input.adapter];
-  const known = choices.some((m) => m.id === input.model);
-  const selected = typing || (input.model !== "" && !known) ? OTHER : input.model;
   const withImages = { ...input, images: pics.images };
   const invalid = problem(withImages);
 
@@ -181,10 +175,9 @@ export function Launcher({
           <select
             className={field}
             value={input.adapter}
-            onChange={(e) => {
-              setTyping(false);
-              setInput((cur) => ({ ...cur, adapter: e.target.value as AdapterId, model: "" }));
-            }}
+            onChange={(e) =>
+              setInput((cur) => ({ ...cur, adapter: e.target.value as AdapterId, model: "" }))
+            }
           >
             {ADAPTERS.map((a) => (
               <option key={a.id} value={a.id}>
@@ -194,38 +187,13 @@ export function Launcher({
           </select>
         </label>
         {takesModel && (
-          <div className="flex flex-col gap-1">
-            <label className="flex flex-col gap-1 text-xs text-neutral-400">
-              Model
-              <select
-                className={field}
-                value={selected}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setTyping(v === OTHER);
-                  set("model", v === OTHER ? "" : v);
-                }}
-              >
-                <option value="">Default (the agent's choice)</option>
-                {choices.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label === m.id ? m.id : `${m.label} (${m.id})`}
-                    {m.source === "recent" ? " · used before" : ""}
-                  </option>
-                ))}
-                <option value={OTHER}>Other…</option>
-              </select>
-            </label>
-            {selected === OTHER && (
-              <input
-                className={field}
-                aria-label="Model id"
-                value={input.model}
-                placeholder="model id, for example claude-sonnet-5-5"
-                onChange={(e) => set("model", e.target.value)}
-              />
-            )}
-          </div>
+          <ModelSelect
+            // Another agent has other models, so "Other…" does not carry over.
+            key={input.adapter}
+            choices={models[input.adapter]}
+            value={input.model}
+            onChange={(model) => set("model", model)}
+          />
         )}
         <div className="flex flex-col gap-1 text-xs text-neutral-400">
           <label htmlFor="launcher-dir">Project directory</label>

@@ -8,8 +8,10 @@ import { clampZoom, ZOOM_MAX, ZOOM_MIN } from "./interaction.ts";
 import {
   type AdapterId,
   type LauncherApi,
+  loadDir,
   type Models,
   NO_MODELS,
+  saveDir,
   tauriLauncher,
 } from "./launcher.ts";
 import type { MainKeyHandler } from "./mainFocus.ts";
@@ -19,16 +21,20 @@ import { ReplyBox } from "./ReplyBox.tsx";
 import { SessionStats } from "./SessionDetail.tsx";
 import { TeamChat } from "./TeamChat.tsx";
 import { TeamGraph } from "./TeamGraph.tsx";
+import { TeamFolder, TeamRoles } from "./TeamSetup.tsx";
 import { TerminalView } from "./TerminalView.tsx";
 import { Timeline } from "./Timeline.tsx";
 import { stepsLeft } from "./teamChat.ts";
 import {
   type GraphNode,
+  loadChoices,
+  type RoleChoice,
   type RoleLine,
   STAGE_AGENTS,
   STAGE_ROLES,
   type Stage,
   type StageRole,
+  saveChoices,
   type Team,
   type TeamsApi,
   tauriTeams,
@@ -60,10 +66,10 @@ export function TeamsPanel({
   onTeams,
   show,
 }: {
-  /** The project a new team works in (a git repository). */
+  /** The current project: the folder a new team starts in unless another is chosen. */
   cwd: string;
   api?: TeamsApi;
-  launcher?: Pick<LauncherApi, "models">;
+  launcher?: Pick<LauncherApi, "models" | "pickFolder">;
   every?: number;
   /** The live board, to show each stage's session next to it. */
   store?: BoardStore;
@@ -88,6 +94,11 @@ export function TeamsPanel({
   const [teams, setTeams] = useState<Team[]>([]);
   const [models, setModels] = useState<Models>(NO_MODELS);
   const [goal, setGoal] = useState("");
+  // The folder follows the current project until a person types or picks one.
+  const [chosenDir, setChosenDir] = useState<string | null>(null);
+  const dir = chosenDir ?? (cwd || loadDir());
+  const folder = dir.trim();
+  const [choices, setChoices] = useState<RoleChoice[]>(() => loadChoices());
   const pics = usePromptImages();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -166,13 +177,15 @@ export function TeamsPanel({
   const empty = goal.trim() === "" && pics.images.length === 0;
   const start = async (e: FormEvent) => {
     e.preventDefault();
-    if (busy || empty || cwd === "") return;
+    if (busy || empty || folder === "") return;
     setBusy(true);
     setError(null);
     try {
       // Images are files in the project's ignored attachments folder; the goal names them.
-      const paths = pics.images.length > 0 ? await save(cwd, pics.images) : [];
-      const team = await api.start(composePrompt(goal.trim(), paths), cwd);
+      const paths = pics.images.length > 0 ? await save(folder, pics.images) : [];
+      const team = await api.start(composePrompt(goal.trim(), paths), folder, choices);
+      saveDir(folder);
+      saveChoices(choices);
       setTeams((cur) => [team, ...cur]);
       setFocus(team.id);
       setSelection(null);
@@ -215,9 +228,9 @@ export function TeamsPanel({
         <form
           aria-label="start team"
           onSubmit={(e) => void start(e)}
-          onPaste={cwd ? pics.onPaste : undefined}
-          onDragOver={cwd ? pics.onDragOver : undefined}
-          onDrop={cwd ? pics.onDrop : undefined}
+          onPaste={folder ? pics.onPaste : undefined}
+          onDragOver={folder ? pics.onDragOver : undefined}
+          onDrop={folder ? pics.onDrop : undefined}
           className="flex flex-col gap-1"
         >
           <textarea
@@ -228,7 +241,14 @@ export function TeamsPanel({
             placeholder="A goal for a team of agents…"
             className="resize-none border border-hud-line bg-hud-panel px-2 py-1 text-sm text-hud-ice"
           />
-          {cwd !== "" && (
+          <TeamFolder
+            dir={dir}
+            onDir={setChosenDir}
+            pickFolder={launcher.pickFolder}
+            onError={setError}
+          />
+          <TeamRoles api={api} models={models} choices={choices} onChoices={setChoices} />
+          {folder !== "" && (
             <PromptImageChips
               images={pics.images}
               error={pics.error}
@@ -240,15 +260,15 @@ export function TeamsPanel({
           <div className="flex items-center gap-2 text-xs text-hud-dim">
             <button
               type="submit"
-              disabled={busy || empty || cwd === ""}
+              disabled={busy || empty || folder === ""}
               className="border border-hud-cyan/60 px-2 py-0.5 text-hud-cyan hover:bg-hud-cyan/10 disabled:opacity-40"
             >
               Start team
             </button>
             <span>
-              {cwd === ""
+              {folder === ""
                 ? "Choose a project directory first."
-                : `Works in ${cwd} on its own branch.`}
+                : `Works in ${folder} on its own branch.`}
             </span>
           </div>
         </form>
@@ -582,7 +602,7 @@ function hint(team: Team, ended: boolean): string {
     later.length > 0
       ? ` More work goes to a coder before the ${later.join(" and the ")}, so they run once.`
       : "";
-  return `The orchestrator replans before the next step.${before} Stop the team first to redirect it now.`;
+  return `The work continues: the orchestrator adds this to the plan before the next step.${before} Stop the team first to redirect it now.`;
 }
 
 /** A node of the flow: a role and which line of it (reviewers can run side by side). */
