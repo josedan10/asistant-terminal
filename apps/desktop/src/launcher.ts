@@ -22,6 +22,8 @@ export interface LaunchInput {
   assisted: boolean;
   /** Pasted or dropped images; they are saved in the session's folder and named in the prompt. */
   images?: PromptImage[];
+  /** Claude Code's `Co-Authored-By` trailer on its commits; absent means on. */
+  coauthor?: boolean;
 }
 
 export interface Worktree {
@@ -127,6 +129,7 @@ export const tauriLauncher: LauncherApi = {
         conversation: true,
         assisted: input.assisted,
         images: (input.images ?? []).map((i) => base64Of(i.dataUrl)),
+        coauthor: input.coauthor ?? true,
       },
     });
     if (typeof r?.sessionId !== "string") throw new Error("the daemon did not return a session id");

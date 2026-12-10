@@ -74,6 +74,9 @@ pub struct Launch {
     /// Pasted images (base64). They are saved in the session's folder and named in the prompt.
     #[serde(default)]
     pub images: Vec<String>,
+    /// Claude Code only: `false` leaves the `Co-Authored-By` trailer out of its commits.
+    #[serde(default)]
+    pub coauthor: Option<bool>,
 }
 
 /// `sessions.start` params for a launch running in `cwd`; `prompt` is the text sent to the agent.
@@ -102,6 +105,9 @@ pub fn start_params(l: &Launch, cwd: &str, prompt: &str) -> Value {
     // Without this it would start read-only. Assisted mode still pins it to read-only.
     if l.adapter == "codex" {
         p["sandbox"] = "workspace-write".into();
+    }
+    if let Some(coauthor) = l.coauthor {
+        p["coauthor"] = coauthor.into();
     }
     p
 }
@@ -239,6 +245,7 @@ mod tests {
             conversation: false,
             assisted: false,
             images: Vec::new(),
+            coauthor: None,
         };
         assert!(
             start_params(&l, "/w", &l.prompt)
@@ -285,6 +292,25 @@ mod tests {
         )
         .unwrap();
         assert!(parsed.assisted);
+    }
+
+    #[test]
+    fn coauthor_is_sent_only_when_the_launcher_decided_it() {
+        let mut l = Launch {
+            adapter: "claude".into(),
+            prompt: "hi".into(),
+            dir: "/w".into(),
+            model: None,
+            worktree: false,
+            base: None,
+            conversation: false,
+            assisted: false,
+            images: Vec::new(),
+            coauthor: None,
+        };
+        assert!(start_params(&l, "/w", &l.prompt).get("coauthor").is_none());
+        l.coauthor = Some(false);
+        assert_eq!(start_params(&l, "/w", &l.prompt)["coauthor"], json!(false));
     }
 
     #[test]
@@ -382,6 +408,7 @@ mod tests {
             conversation: false,
             assisted: false,
             images: Vec::new(),
+            coauthor: None,
         }
     }
 

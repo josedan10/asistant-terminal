@@ -11,6 +11,7 @@ pub mod board;
 pub mod board_feed;
 pub mod bus;
 pub mod changes;
+pub mod cleanup;
 pub mod daemon;
 pub mod env;
 pub mod files;

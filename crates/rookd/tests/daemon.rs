@@ -491,6 +491,17 @@ fn worktrees_over_the_socket() {
         matches!(relative, Err(ClientError::Rpc { code: -32602, .. })),
         "{relative:?}"
     );
+    // The sweep keeps what has uncommitted changes, however old.
+    let kept = c
+        .call("worktrees.sweep", json!({ "maxAgeSecs": 0 }))
+        .unwrap();
+    assert_eq!(kept["worktrees"]["keptDirty"], json!([id]));
+    assert!(path.exists());
+    let bad = c.call("worktrees.sweep", json!({ "maxAge": 1 }));
+    assert!(
+        matches!(bad, Err(ClientError::Rpc { code: -32602, .. })),
+        "{bad:?}"
+    );
     let dirty = c.call("worktrees.remove", json!({ "id": id }));
     assert!(
         matches!(dirty, Err(ClientError::Rpc { code: -32602, .. })),

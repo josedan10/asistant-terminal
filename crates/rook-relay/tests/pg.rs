@@ -187,6 +187,30 @@ async fn expired_and_unknown_codes_are_refused_by_the_database() {
 }
 
 #[tokio::test]
+async fn the_default_address_limit_blocks_a_valid_code_after_five_wrong_codes() {
+    let Some(db) = db().await else { return };
+    let valid_code = code(8);
+    db.seed(&valid_code, 5).await;
+    let addr = db.relay().await;
+
+    for n in 100..105 {
+        assert_eq!(
+            pair(addr, &code(n)).await,
+            Err(Some(close::UNAUTHORIZED)),
+            "wrong code on attempt {}",
+            n - 99
+        );
+    }
+    assert_eq!(pair(addr, &valid_code).await, Err(Some(close::LIMIT)));
+
+    let fresh_addr = db.relay().await;
+    assert!(
+        pair(fresh_addr, &valid_code).await.is_ok(),
+        "the rate-limited request did not consume the valid code"
+    );
+}
+
+#[tokio::test]
 async fn a_revoked_device_cannot_sign_in() {
     let Some(db) = db().await else { return };
     db.seed(&code(3), 5).await;

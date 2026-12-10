@@ -145,6 +145,12 @@ async fn serve(paths: &Paths) -> anyhow::Result<()> {
         std::time::Duration::from_secs(2),
         shutdown_rx.clone(),
     ));
+    tokio::spawn(crate::cleanup::watch(
+        manager.clone(),
+        crate::cleanup::EVERY,
+        crate::cleanup::MAX_AGE,
+        shutdown_rx.clone(),
+    ));
     server::serve(listener, owner, ctx, shutdown_rx).await;
     sync.shutdown().await;
     manager.stop_all().await;
