@@ -28,6 +28,10 @@
 //! orchestrator plans a new round with the message and what is left of the current one, so it can
 //! keep, change or drop the steps not done yet. Every round runs in the same worktree.
 //!
+//! A message sent while the team works continues the flow rather than replacing it: the round it
+//! starts keeps the goal and adds the message to it, hands on what finished stages said, and keeps
+//! the pending steps when the orchestrator cannot plan.
+//!
 //! A person can choose who takes any role, when the team starts or before the role's stage does.
 //! A choice holds for later rounds too, until it is cleared.
 //!
@@ -264,6 +268,8 @@ pub struct Earlier {
     pub cut: Option<String>,
     /// The steps that did not finish, in order (the task is empty when there was no plan).
     pub unfinished: Vec<Step>,
+    /// The next round continues this one: a person added to it while the team worked.
+    pub live: bool,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -509,10 +515,11 @@ fn earlier_section(earlier: Option<&Earlier>) -> String {
     let Some(e) = earlier else {
         return String::new();
     };
-    let mut out = format!(
-        "\n\nEarlier on this team (same worktree):\nGoal: {}",
-        e.goal
-    );
+    let mut out = "\n\nEarlier on this team (same worktree):".to_string();
+    // A round that continues this one already has its goal as the start of its own.
+    if !e.live {
+        out.push_str(&format!("\nGoal: {}", e.goal));
+    }
     for (from, text) in &e.handoffs {
         out.push_str(&format!("\nThe {} said: {}", from.name(), short(text)));
     }
@@ -540,7 +547,18 @@ pub fn orchestrator_prompt(goal: &str, earlier: Option<&Earlier>) -> String {
         instruction(Role::Orchestrator),
         earlier_section(earlier)
     );
-    if earlier.is_some_and(|e| !e.unfinished.is_empty()) {
+    if earlier.is_some_and(|e| e.live) {
+        prompt.push_str(
+            "\n\nThe team is in the middle of this work and a person added instructions (the \
+             last part of the goal). The work continues, so do not start over. From what has \
+             finished and what is not done yet, plan the steps still to run: keep the pending \
+             steps and refine their tasks, add a step when the new instructions need one, and \
+             drop one only when they replace it. When they ask for more changes, put the coder \
+             first with the new work, and keep the tester and reviewer after it when they have \
+             not run or the change needs them again. Do not repeat a finished step unless the \
+             new instructions need it.",
+        );
+    } else if earlier.is_some_and(|e| !e.unfinished.is_empty()) {
         prompt.push_str(
             "\n\nThe goal above is a person's new message to this team. Plan what the team does \
              now: keep the steps not done yet, change them, or drop them if the message replaces \
@@ -890,6 +908,7 @@ impl Teams {
         });
         locked(&self.runs).insert(id, run.clone());
         let plan = Plan {
+            title: req.goal.clone(),
             goal: req.goal,
             worktree: entry.path,
             orchestrator,
@@ -938,7 +957,7 @@ impl Teams {
             }
             if let Some(resolution) = resolution.take() {
                 team.queued.push(goal);
-                let plan = begin_round(&run, &mut team, &resolution);
+                let plan = begin_round(&run, &mut team, &resolution, false);
                 let out = team.clone();
                 drop(team);
                 tokio::spawn(self.clone().drive(run, plan));
@@ -1089,7 +1108,7 @@ impl Teams {
                 routed: Mutex::new(team.roles.clone()),
                 choices: Mutex::new(choices.into_iter().map(|c| (c.role, c)).collect()),
                 claimed: Mutex::new(BTreeSet::new()),
-                last: Mutex::new(None),
+                last: Mutex::new(Some(restored(&team))),
                 stop: AtomicBool::new(false),
                 team: Mutex::new(team.clone()),
             });
@@ -1122,11 +1141,20 @@ impl Teams {
     async fn rounds(self: &Arc<Self>, run: &Arc<Run>, mut plan: Plan) {
         loop {
             let end = self.round(run, &plan).await;
+            // What an earlier part of the same flow said still holds for a role that did not
+            // speak again.
+            let mut handoffs = match &plan.earlier {
+                Some(e) if e.live => e.handoffs.clone(),
+                _ => Vec::new(),
+            };
+            handoffs.retain(|(r, _)| !end.handoffs.iter().any(|(n, _)| n == r));
+            handoffs.extend(end.handoffs);
             *locked(&run.last) = Some(Earlier {
                 goal: plan.goal.clone(),
-                handoffs: end.handoffs,
+                handoffs,
                 cut: end.cut,
                 unfinished: end.unfinished,
+                live: false,
             });
             {
                 let mut team = locked(&run.team);
@@ -1153,7 +1181,9 @@ impl Teams {
                 team.detail = None;
                 return;
             }
-            plan = begin_round(run, &mut team, &resolution);
+            // A message after a stop redirects the team; any other continues its work.
+            let live = !run.stop.load(Ordering::SeqCst);
+            plan = begin_round(run, &mut team, &resolution, live);
         }
     }
 
@@ -1353,7 +1383,7 @@ impl Teams {
                 pick,
                 prompt: prompt.clone(),
                 worktree: plan.worktree.clone(),
-                task: session_task(role, revision, &plan.goal),
+                task: session_task(role, revision, &plan.title),
                 round: plan.round,
             };
             set.spawn(async move { me.run_stage(&run, slot).await });
@@ -1386,16 +1416,29 @@ impl Teams {
     /// when it cannot plan. The plan is written to the team, and role lines it left out are
     /// dropped. `None` when the team is stopped meanwhile.
     async fn decide(&self, run: &Run, plan: &Plan) -> Option<Vec<Planned>> {
+        // Without a plan the coder takes the goal. In a round that continues another, the
+        // testing and review still pending are not lost with it.
         let coder_alone = |why: String| {
-            let steps = vec![Planned {
+            let mut steps = vec![Planned {
                 role: Role::Coder,
                 task: None,
             }];
-            (
-                steps,
-                PlannedBy::Every,
-                Some(format!("{why}; the coder works on the goal alone")),
-            )
+            let pending = plan.earlier.iter().filter(|e| e.live);
+            steps.extend(
+                pending
+                    .flat_map(|e| &e.unfinished)
+                    .filter(|s| matches!(s.role, Role::Tester | Role::Reviewer))
+                    .map(|s| Planned {
+                        role: s.role,
+                        task: (!s.task.is_empty()).then(|| s.task.clone()),
+                    }),
+            );
+            let note = if steps.len() == 1 {
+                format!("{why}; the coder works on the goal alone")
+            } else {
+                format!("{why}; the coder takes the goal, then the pending steps run")
+            };
+            (steps, PlannedBy::Every, Some(note))
         };
         let (steps, by, note) = match &plan.orchestrator {
             Err(why) => coder_alone(why.clone()),
@@ -1404,7 +1447,7 @@ impl Teams {
                     return None;
                 }
                 let prompt = orchestrator_prompt(&plan.goal, plan.earlier.as_ref());
-                let task = format!("orchestrator: {}", plan.goal);
+                let task = format!("orchestrator: {}", plan.title);
                 let slot = Slot {
                     role: Role::Orchestrator,
                     pick: pick.clone(),
@@ -1578,7 +1621,10 @@ fn failure_note(role: Role, summary: &str) -> String {
 
 /// What the driver needs, fixed when a round starts.
 struct Plan {
+    /// What the round's prompts work on.
     goal: String,
+    /// What its sessions are listed under: the goal, or the messages that started the round.
+    title: String,
     worktree: PathBuf,
     /// Who plans the round, or why no one can.
     orchestrator: Result<Candidate, String>,
@@ -1676,9 +1722,18 @@ fn ended(status: TeamStatus) -> bool {
 
 /// Start the next round, under the team's lock: every queued message is its goal, the roles are
 /// routed again (the person's choices still apply), and nothing of the last round's plan is left.
-fn begin_round(run: &Run, team: &mut Team, resolution: &Resolution) -> Plan {
+/// A `live` round continues the one before it, so it keeps that goal and adds the messages.
+fn begin_round(run: &Run, team: &mut Team, resolution: &Resolution, live: bool) -> Plan {
     let routed = plan_lines(resolution);
-    let goal = std::mem::take(&mut team.queued).join("\n\n");
+    let message = std::mem::take(&mut team.queued).join("\n\n");
+    let earlier = locked(&run.last).clone().map(|e| Earlier { live, ..e });
+    let goal = match &earlier {
+        Some(e) if e.live => format!(
+            "{}\n\nAdded by the person while the team worked:\n{message}",
+            e.goal
+        ),
+        _ => message.clone(),
+    };
     locked(&run.claimed).clear();
     let choices = locked(&run.choices).clone();
     *locked(&run.routed) = routed.clone();
@@ -1690,13 +1745,38 @@ fn begin_round(run: &Run, team: &mut Team, resolution: &Resolution) -> Plan {
     team.planned_by = PlannedBy::Pending;
     team.plan_note = None;
     team.dropped = Vec::new();
-    team.follow_ups.push(goal.clone());
+    team.follow_ups.push(message.clone());
     Plan {
         goal,
+        title: message,
         worktree: team.worktree.clone(),
         orchestrator: orchestrator_for(resolution, &choices),
         round: team.follow_ups.len() as u32,
-        earlier: locked(&run.last).clone(),
+        earlier,
+    }
+}
+
+/// What a team read back after a restart remembers of its last round: the goal and the steps that
+/// did not finish. What the stages said is only in their sessions.
+fn restored(team: &Team) -> Earlier {
+    let round = team.follow_ups.len() as u32;
+    let unfinished: Vec<Step> = team
+        .steps
+        .iter()
+        .filter(|s| {
+            !team
+                .stages
+                .iter()
+                .any(|g| g.round == round && g.role == s.role && g.state == StageState::Done)
+        })
+        .cloned()
+        .collect();
+    Earlier {
+        goal: team.follow_ups.last().unwrap_or(&team.goal).clone(),
+        handoffs: Vec::new(),
+        cut: (!unfinished.is_empty()).then(|| "the team did not get to them".to_string()),
+        unfinished,
+        live: false,
     }
 }
 
@@ -1939,6 +2019,7 @@ mod tests {
                     task: "review it".into(),
                 },
             ],
+            ..Earlier::default()
         };
         let next = orchestrator_prompt("also handle negatives", Some(&earlier));
         assert!(next.contains("Not done yet:\n- the tester: test it\n- the reviewer: review it"));
@@ -2060,6 +2141,7 @@ mod tests {
                     task: String::new(),
                 },
             ],
+            ..Earlier::default()
         };
         let p = orchestrator_prompt("use a bigint instead", Some(&earlier));
         assert!(p.contains("Goal:\nuse a bigint instead"));
@@ -2077,6 +2159,24 @@ mod tests {
         );
         assert!(s.contains("- the coder: write subtract"));
         assert!(!s.contains("drop them"));
+    }
+
+    #[test]
+    fn a_round_that_continues_one_is_planned_as_a_refinement_and_states_its_goal_once() {
+        let earlier = Earlier {
+            goal: "add subtract".into(),
+            handoffs: vec![(Role::Coder, "added subtract".into())],
+            live: true,
+            ..Earlier::default()
+        };
+        // Even with nothing left to do, the orchestrator is told the work continues.
+        let p = orchestrator_prompt("add subtract\n\nalso negatives", Some(&earlier));
+        assert!(
+            p.contains("The work continues, so do not start over"),
+            "{p}"
+        );
+        assert!(p.contains("The coder said: added subtract"));
+        assert_eq!(p.matches("add subtract").count(), 1, "{p}");
     }
 
     #[test]
@@ -2235,6 +2335,48 @@ mod tests {
         assert!(err(vec![choice("grok", Some("grok-4"))]).contains("picks its own model"));
         assert!(err(vec![choice("claude", Some("--yolo"))]).contains("model must be an id"));
         assert!(err(vec![choice("claude", None), choice("codex", None)]).contains("chosen twice"));
+    }
+
+    #[test]
+    fn a_restored_team_remembers_its_goal_and_the_steps_not_done() {
+        let step = |role, task: &str| Step {
+            role,
+            task: task.into(),
+        };
+        let stage = |role, round| Stage {
+            role,
+            agent: "claude".into(),
+            model: None,
+            session_id: None,
+            state: StageState::Done,
+            detail: None,
+            round,
+        };
+        let team = Team {
+            id: "t".into(),
+            goal: "add subtract".into(),
+            profile: "p".into(),
+            reason: "r".into(),
+            status: TeamStatus::Stopped,
+            detail: None,
+            worktree: PathBuf::from("/wt"),
+            stages: vec![stage(Role::Coder, 1), stage(Role::Tester, 0)],
+            roles: Vec::new(),
+            steps: vec![step(Role::Coder, "code"), step(Role::Tester, "test")],
+            planned_by: PlannedBy::Orchestrator,
+            plan_note: None,
+            dropped: Vec::new(),
+            follow_ups: vec!["negatives too".into()],
+            queued: Vec::new(),
+            created_at: 0,
+        };
+        let e = restored(&team);
+        assert_eq!(e.goal, "negatives too");
+        assert_eq!(
+            e.unfinished,
+            vec![step(Role::Tester, "test")],
+            "a stage of an earlier round does not finish this one's step"
+        );
     }
 
     #[test]

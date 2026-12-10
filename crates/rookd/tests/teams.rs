@@ -905,8 +905,13 @@ async fn a_message_while_the_team_works_is_planned_before_the_next_step() {
     let calls = calls(&e);
     let orchestrator = &calls[2];
     assert!(orchestrator.contains("You are the orchestrator"));
-    assert!(orchestrator.contains("Goal:\nuse a bigint"));
-    assert!(orchestrator.contains("Goal: add subtract"));
+    assert!(orchestrator.contains(
+        "Goal:\nadd subtract\n\nAdded by the person while the team worked:\nuse a bigint"
+    ));
+    assert!(orchestrator.contains("The work continues, so do not start over"));
+    // The stages of the new round keep the goal the team started with.
+    assert!(calls[4].contains("You are the coder") || calls[4].contains("You are the planner"));
+    assert!(calls[4].contains("Goal:\nadd subtract\n\nAdded by the person"));
     assert!(orchestrator.contains("It ended before every step ran: a person sent a new message."));
     assert!(orchestrator.contains("Not done yet:\n- the coder: write it"));
 }
@@ -1592,5 +1597,61 @@ async fn a_role_chosen_at_the_start_holds_for_later_rounds() {
             (Role::Coder, Some("claude-opus-5-5"))
         ]
         .repeat(2)
+    );
+}
+
+// A message arrives while the coder runs and the orchestrator then cannot plan: the coder takes
+// the new work and the testing already planned still runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_orchestrator_cannot_plan_keeps_the_pending_steps() {
+    let e = env();
+    let plan = e.root.join("plan.jsonl");
+    std::fs::write(
+        &plan,
+        format!(
+            "{}\n",
+            serde_json::json!({ "type": "result", "subtype": "success", "is_error": false,
+                "result": r#"{"steps":[{"role":"coder","task":"write subtract"},{"role":"tester","task":"test it"}]}"# })
+        ),
+    )
+    .unwrap();
+    let release = e.root.join("release-coder");
+    fake(
+        &e.bin,
+        "claude",
+        &format!(
+            r#"case "$*" in
+  *'You are the orchestrator'*'negatives'*) exit 1 ;;
+  *'You are the orchestrator'*) cat '{plan}' ;;
+  *'You are the coder'*'write subtract'*) while [ ! -f '{release}' ]; do sleep 0.05; done; cat '{fx}' ;;
+  *) cat '{fx}' ;;
+esac"#,
+            plan = plan.display(),
+            release = release.display(),
+            fx = fixture("claude", "basic-tool-call"),
+        ),
+    );
+    let t = teams(&e, roles("codex"));
+    let id = t.start(request(&e)).await.unwrap().id;
+    wait_until(&t, &id, |t| {
+        t.stages
+            .iter()
+            .any(|s| s.role == Role::Coder && s.session_id.is_some())
+    });
+    t.follow_up(&id, "negatives".into()).await.unwrap();
+    std::fs::write(&release, "").unwrap();
+    let done = wait_until(&t, &id, |t| {
+        t.status != TeamStatus::Running && t.stages.iter().any(|s| s.round == 1)
+    });
+    let ran: Vec<Role> = done
+        .stages
+        .iter()
+        .filter(|s| s.round == 1)
+        .map(|s| s.role)
+        .collect();
+    assert_eq!(ran, vec![Role::Orchestrator, Role::Coder, Role::Tester]);
+    assert!(
+        done.plan_note.as_deref().unwrap().contains("pending steps"),
+        "{done:?}"
     );
 }
