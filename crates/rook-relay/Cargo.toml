@@ -16,7 +16,7 @@ thiserror.workspace = true
 rook-protocol = { path = "../rook-protocol" }
 base64 = "=0.23.1"
 getrandom = "=0.4.3"
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
@@ -24,9 +24,9 @@ tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std", "json"] }
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
-tokio-postgres = { version = "=0.7.18", default-features = false }
+tokio-postgres = { version = "=0.7.19", default-features = false }
 tokio-postgres-rustls = "=0.14.0"
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "=0.8.5"
 rustls-pki-types = { version = "=1.16.0", features = ["std"] }
 
