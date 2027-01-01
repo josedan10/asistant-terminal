@@ -13,7 +13,7 @@ rust-version = "1.100"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 anyhow = "=1.0.105"
-thiserror = "=2.0.21"
+thiserror = "=2.0.24"
 clap = { version = "=4.6.10", features = ["derive"] }
 ts-rs = "=12.0.1"
 insta = { version = "=1.49.0", features = ["json"] }
